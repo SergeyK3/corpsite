@@ -64,6 +64,39 @@ def _fixture_user_evidence(conn: Connection, row: dict[str, Any]) -> str | None:
             f"unit {ref['unit_name']}, group {ref['group_name']}; no employee or login")
 
 
+def _fixture_org_evidence(conn: Connection, kind: str, row: dict[str, Any]) -> str | None:
+    """Require the fixture's group, unit and both role codes to match."""
+    import re
+    if kind == 'org_unit':
+        match = re.fullmatch(r'pytest_unit_([0-9a-f]{8})', row['name'])
+        if not match:
+            return None
+        related = conn.execute(text('''SELECT group_name FROM public.deps_group
+            WHERE group_id=:id'''), {'id': row['group_id']}).scalar_one_or_none()
+        if related != f'pytest_group_{match[1]}':
+            return None
+    elif kind == 'department_group':
+        match = re.fullmatch(r'pytest_group_([0-9a-f]{8})', row['group_name'])
+        if not match:
+            return None
+        related = conn.scalar(text('''SELECT count(*) FROM public.org_units
+            WHERE group_id=:id AND name=:name'''),
+            {'id': row['group_id'], 'name': f'pytest_unit_{match[1]}'})
+        if related != 1:
+            return None
+    else:
+        return None
+    suffix = match[1]
+    codes = set(conn.execute(text('''SELECT code FROM public.roles
+        WHERE code IN (:executor,:initiator)'''),
+        {'executor': f'pytest_executor_{suffix}',
+         'initiator': f'pytest_initiator_{suffix}'}).scalars())
+    if codes != {f'pytest_executor_{suffix}', f'pytest_initiator_{suffix}'}:
+        return None
+    return (f'tests/conftest.py seed fixture: matching pytest_group_{suffix}, '
+            f'pytest_unit_{suffix} and both pytest role codes')
+
+
 def _hash(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str,
         ensure_ascii=False).encode()).hexdigest()
@@ -157,6 +190,7 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
                 ORDER BY application_id'''), {'id': user['user_id']}).scalars().all()
             user['application_ids'] = list(applications)
         detail['users'] = users
+        detail['origin_evidence'] = _fixture_org_evidence(conn, kind, row)
         if users:
             blockers.append('Связанные учётные записи требуют отдельного безопасного удаления; сотрудники и пользователи не удаляются вместе с подразделением')
         marked = bool(unit['is_test_marked'])
@@ -265,6 +299,7 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
                 counts[f'logical:{child}.medical_specialty_id'] = amount
                 blockers.append(f'{child}.medical_specialty_id: {amount}')
     elif kind == 'department_group':
+        detail['origin_evidence'] = _fixture_org_evidence(conn, kind, row)
         all_refs = _fk_counts(conn, table, object_id)
         related_units = [dict(r) for r in conn.execute(text('''SELECT unit_id,name,parent_unit_id
             FROM public.org_units WHERE group_id=:id ORDER BY unit_id'''),
@@ -357,6 +392,11 @@ def mark(*, kind: str, object_id: int, actor_user_id: int,
     if kind not in KINDS or not confirmed_test_origin:
         raise ValueError('Подтвердите тестовое происхождение записи')
     evidence = (evidence or '').strip()
+    if kind in {'org_unit', 'department_group'}:
+        with engine.connect() as conn:
+            independent = _fixture_org_evidence(conn, kind, _target(conn, kind, object_id))
+        if independent:
+            evidence = independent
     if kind != 'user' and not 20 <= len(evidence) <= 2000:
         raise ValueError('Укажите независимое основание тестового происхождения (20–2000 символов)')
     if kind == 'org_unit':
