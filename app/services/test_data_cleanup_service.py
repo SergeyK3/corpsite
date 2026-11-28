@@ -23,7 +23,45 @@ KINDS = {
     'department_group': ('DEPARTMENT_GROUP', 'deps_group', 'group_id', 'group_name'),
     'medical_specialty': ('MEDICAL_SPECIALTY', 'medical_specialties', 'medical_specialty_id', 'name'),
     'org_unit': ('ORG_UNIT', 'org_units', 'unit_id', 'name'),
+    'user': ('USER', 'users', 'user_id', 'full_name'),
+    'classifier_entry': ('CLASSIFIER_ENTRY', 'certificate_classifier_entries', 'entry_id', 'specialty_name'),
 }
+
+
+def _user_guard(conn: Connection, row: dict[str, Any]) -> list[str]:
+    """Refuse administrative identities and identities owned by an employee."""
+    blockers = []
+    if row.get('employee_id') is not None:
+        blockers.append('Учётная запись связана с сотрудником; используйте удаление тестового сотрудника')
+    role_code = conn.scalar(text('SELECT code FROM public.roles WHERE role_id=:id'),
+                            {'id': row['role_id']})
+    if row['role_id'] == 2 or str(role_code or '').upper() in {
+        'SYSADMIN', 'ADMIN', 'HR_HEAD', 'SYSADMIN_ASSISTANT'}:
+        blockers.append('Административная учётная запись защищена от удаления')
+    grant_count = conn.scalar(text('''SELECT count(*) FROM public.access_grants
+        WHERE target_type='USER' AND target_id=:id'''), {'id': row['user_id']}) or 0
+    if grant_count:
+        blockers.append(f'Права доступа учётной записи требуют отдельного решения: {grant_count}')
+    return blockers
+
+
+def _fixture_user_evidence(conn: Connection, row: dict[str, Any]) -> str | None:
+    """Independent fixture signature: matching unit, group and role identifiers."""
+    if row.get('employee_id') is not None or row.get('login') or not row.get('unit_id'):
+        return None
+    ref = conn.execute(text('''SELECT r.code role_code,ou.name unit_name,dg.group_name
+        FROM public.roles r JOIN public.org_units ou ON ou.unit_id=:unit_id
+        JOIN public.deps_group dg ON dg.group_id=ou.group_id
+        WHERE r.role_id=:role_id'''),
+        {'unit_id': row['unit_id'], 'role_id': row['role_id']}).mappings().one_or_none()
+    if not ref:
+        return None
+    import re
+    match = re.fullmatch(r'pytest_(?:executor|initiator)_([0-9a-f]{8})', ref['role_code'] or '')
+    if not match or ref['unit_name'] != f'pytest_unit_{match[1]}' or ref['group_name'] != f'pytest_group_{match[1]}':
+        return None
+    return (f"tests/conftest.py seed fixture: role {ref['role_code']}, "
+            f"unit {ref['unit_name']}, group {ref['group_name']}; no employee or login")
 
 
 def _hash(value: Any) -> str:
@@ -111,7 +149,7 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
         unit = preview_unit_in_conn(conn, object_id, lock=lock)
         counts = dict(unit['counts'])
         blockers.extend(unit['blockers'])
-        users = [dict(r) for r in conn.execute(text('''SELECT user_id,login,employee_id,is_active
+        users = [dict(r) for r in conn.execute(text('''SELECT user_id,full_name,login,employee_id,is_active
             FROM public.users WHERE unit_id=:id ORDER BY user_id'''), {'id': object_id}).mappings()]
         for user in users:
             applications = conn.execute(text('''SELECT application_id FROM public.personnel_applications
@@ -132,14 +170,91 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
             blockers.append('Запись изменилась после подтверждения тестового происхождения')
     if not marked:
         blockers.append('Тестовое происхождение записи ещё не подтверждено')
-    if kind == 'medical_specialty':
+    if kind == 'user':
+        blockers.extend(_user_guard(conn, row))
+        detail['origin_evidence'] = _fixture_user_evidence(conn, row)
+        fk = _fk_counts(conn, table, object_id)
+        applications = [dict(r) for r in conn.execute(text('''SELECT application_id,person_id,
+            registered_by_user_id,vacancy_checked_by_user_id FROM public.personnel_applications
+            WHERE registered_by_user_id=:id OR vacancy_checked_by_user_id=:id
+            ORDER BY application_id'''), {'id': object_id}).mappings()]
+        detail['applications'] = applications
+        counts = {'users': 1}
+        if applications:
+            retained['personnel_applications'] = len(applications)
+        handled = {'personnel_applications.registered_by_user_id',
+                   'personnel_applications.vacancy_checked_by_user_id'}
+        blockers.extend(f'{key}: {amount}' for key, amount in fk.items() if key not in handled)
+        # Detect logical user references that were never declared as FKs.
+        known = set(fk)
+        for ref in conn.execute(text('''SELECT table_name,column_name FROM information_schema.columns
+            WHERE table_schema='public' AND (column_name LIKE '%user_id' OR column_name='actor_id')
+              AND table_name<>'users' ORDER BY table_name,column_name''')).mappings():
+            child, column = ref['table_name'], ref['column_name']
+            if f'{child}.{column}' in known or f'{child}.{column}' in handled:
+                continue
+            if not child.replace('_', '').isalnum() or not column.replace('_', '').isalnum():
+                raise RuntimeError('Unexpected user reference identifier')
+            amount = int(conn.scalar(text(f'SELECT count(*) FROM public.{child} '
+                                         f'WHERE {column}::text=:id'), {'id': str(object_id)}) or 0)
+            if amount:
+                blockers.append(f'{child}.{column}: {amount}')
+    elif kind == 'classifier_entry':
         counts = _fk_counts(conn, table, object_id)
-        blockers.extend(f'{key}: {value}' for key, value in counts.items())
+        blockers.extend(f'{key}: {amount}' for key, amount in counts.items())
+    elif kind == 'medical_specialty':
+        counts = _fk_counts(conn, table, object_id)
+        has_classifier = conn.scalar(text("SELECT to_regclass('public.certificate_classifier_entries') IS NOT NULL"))
+        entries = [dict(r) for r in conn.execute(text('''SELECT e.*,d.code edition_code,
+            d.source_reference edition_source FROM public.certificate_classifier_entries e
+            JOIN public.certificate_classifier_editions d USING(edition_id)
+            WHERE e.medical_specialty_id=:id ORDER BY e.entry_id'''),
+            {'id': object_id}).mappings()] if has_classifier else []
+        detail['classifier_entries'] = []
+        entry_ids = {int(entry['entry_id']) for entry in entries}
+        if entries:
+            counts.pop('certificate_classifier_entries.medical_specialty_id', None)
+            counts['certificate_classifier_entries'] = len(entries)
+        for entry in entries:
+            entry_id = int(entry['entry_id'])
+            entry_marker = _marker(conn, 'classifier_entry', entry_id)
+            marked_entry = entry_marker is not None and entry_marker['object_snapshot_hash'] == _hash({
+                key: entry[key] for key in ('entry_id','edition_id','medical_specialty_id',
+                                            'specialty_code','specialty_name')})
+            detail['classifier_entries'].append({**entry, 'is_test_marked': marked_entry,
+                'evidence': entry_marker['evidence'] if entry_marker else None})
+            if not marked_entry:
+                blockers.append(f'Запись классификатора ID {entry_id} требует отдельного подтверждения тестового происхождения')
+            entry_fk = _fk_counts(conn, 'certificate_classifier_entries', entry_id)
+            for key, amount in entry_fk.items():
+                if key in {'certificate_specialty_mappings.from_entry_id',
+                           'certificate_specialty_mappings.to_entry_id'}:
+                    continue
+                blockers.append(f'{key}: {amount}')
+        mappings = [dict(r) for r in conn.execute(text('''SELECT DISTINCT m.*
+            FROM public.certificate_specialty_mappings m
+            JOIN public.certificate_classifier_entries e
+                ON e.entry_id=m.from_entry_id OR e.entry_id=m.to_entry_id
+            WHERE e.medical_specialty_id=:id ORDER BY m.mapping_id'''),
+            {'id': object_id}).mappings()] if entries else []
+        detail['classifier_mappings'] = mappings
+        if mappings:
+            counts['certificate_specialty_mappings'] = len(mappings)
+        for mapping in mappings:
+            if mapping['from_entry_id'] not in entry_ids or mapping['to_entry_id'] not in entry_ids:
+                blockers.append(f"Сопоставление ID {mapping['mapping_id']} связано с другой специальностью")
+            for key, amount in _fk_counts(conn, 'certificate_specialty_mappings', mapping['mapping_id']).items():
+                blockers.append(f'{key}: {amount}')
+        blockers.extend(f'{key}: {value}' for key, value in counts.items()
+                        if key not in {'certificate_classifier_entries',
+                                       'certificate_specialty_mappings'})
         # A historical logical reference without an FK must not be missed.
         refs = conn.execute(text('''SELECT table_name FROM information_schema.columns
             WHERE table_schema='public' AND column_name='medical_specialty_id'
               AND table_name<>'medical_specialties' ORDER BY table_name''')).scalars()
         for child in refs:
+            if child == 'certificate_classifier_entries':
+                continue
             if any(key.startswith(f'{child}.') for key in counts):
                 continue
             if not child.replace('_', '').isalnum():
@@ -238,11 +353,11 @@ def preview(kind: str, object_ids: list[int]) -> dict[str, Any]:
 
 
 def mark(*, kind: str, object_id: int, actor_user_id: int,
-         evidence: str, confirmed_test_origin: bool) -> dict[str, Any]:
+         evidence: str | None, confirmed_test_origin: bool) -> dict[str, Any]:
     if kind not in KINDS or not confirmed_test_origin:
         raise ValueError('Подтвердите тестовое происхождение записи')
-    evidence = evidence.strip()
-    if not 20 <= len(evidence) <= 2000:
+    evidence = (evidence or '').strip()
+    if kind != 'user' and not 20 <= len(evidence) <= 2000:
         raise ValueError('Укажите независимое основание тестового происхождения (20–2000 символов)')
     if kind == 'org_unit':
         with engine.connect() as conn:
@@ -271,6 +386,15 @@ def mark(*, kind: str, object_id: int, actor_user_id: int,
                                   confirmed_name=name, evidence=evidence)
     with engine.begin() as conn:
         row = _target(conn, kind, object_id, lock=True)
+        if kind == 'user':
+            protection = _user_guard(conn, row)
+            if protection:
+                raise ValueError('; '.join(protection))
+            independent = _fixture_user_evidence(conn, row)
+            if independent:
+                evidence = independent
+            elif not 20 <= len(evidence) <= 2000:
+                raise ValueError('Укажите документированное основание тестового происхождения (20–2000 символов)')
         code, _, _, name_field = KINDS[kind]
         name = str(row[name_field])
         if evidence.casefold() == name.casefold():
@@ -299,6 +423,33 @@ def _archive(conn: Connection, deletion_id: str, table: str, key: str,
          'disposition': disposition, 'row': json.dumps(row, default=str, ensure_ascii=False)})
 
 
+def _retain_user_application_history(conn: Connection, deletion_id: str,
+                                     row: dict[str, Any], user_id: int) -> None:
+    """Keep another person's application and its exact original reviewer identity."""
+    applications = [dict(r) for r in conn.execute(text('''SELECT * FROM public.personnel_applications
+        WHERE registered_by_user_id=:id OR vacancy_checked_by_user_id=:id
+        ORDER BY application_id FOR UPDATE'''), {'id': user_id}).mappings()]
+    for application in applications:
+        app_id = str(application['application_id'])
+        _archive(conn, deletion_id, 'personnel_applications', app_id, application, 'RETAINED')
+        for column in ('registered_by_user_id', 'vacancy_checked_by_user_id'):
+            if application[column] != user_id:
+                continue
+            conn.execute(text('''INSERT INTO public.test_data_retained_user_refs
+                (deletion_id,source_table,source_key,source_column,original_user_id,
+                 original_name,original_login)
+                VALUES (CAST(:deletion AS uuid),'personnel_applications',:key,:column,
+                        :user_id,:name,:login)'''),
+                {'deletion': deletion_id, 'key': app_id, 'column': column,
+                 'user_id': user_id, 'name': row['full_name'], 'login': row.get('login')})
+        conn.execute(text('''UPDATE public.personnel_applications
+            SET registered_by_user_id=CASE WHEN registered_by_user_id=:id THEN NULL
+                                      ELSE registered_by_user_id END,
+                vacancy_checked_by_user_id=CASE WHEN vacancy_checked_by_user_id=:id THEN NULL
+                                           ELSE vacancy_checked_by_user_id END
+            WHERE application_id=:app_id'''), {'id': user_id, 'app_id': application['application_id']})
+
+
 def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
            snapshot_hash: str, confirmed: bool) -> dict[str, Any]:
     if not confirmed:
@@ -306,6 +457,10 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
     ids = sorted(set(int(value) for value in object_ids))
     if kind not in KINDS or not ids or len(ids) > 100 or ids[0] < 1:
         raise ValueError('Выберите от 1 до 100 записей одного раздела')
+    if kind == 'classifier_entry':
+        raise ValueError('Записи классификатора удаляются в составе плана медицинской специальности')
+    if kind == 'user' and actor_user_id in ids:
+        raise ValueError('Нельзя удалить собственную активную учётную запись')
     with engine.begin() as conn:
         items = [_preview_one(conn, kind, object_id, lock=True) for object_id in ids]
         if _hash([item['snapshot_hash'] for item in items]) != snapshot_hash:
@@ -377,6 +532,20 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
                         _archive(conn, deletion_id, table, key, record, disposition)
                 conn.execute(text('''UPDATE public.notifications SET status='CANCELLED'
                     WHERE related_task_id=:id AND status='PENDING' '''), {'id': object_id})
+            if kind == 'user':
+                _retain_user_application_history(conn, deletion_id, row, object_id)
+            if kind == 'medical_specialty':
+                # Snapshot all classifier facts before the narrow trigger allows
+                # their deletion. A mapping crossing a plan boundary was blocked
+                # by the preview above.
+                for mapping in item['details']['classifier_mappings']:
+                    _archive(conn, deletion_id, 'certificate_specialty_mappings',
+                             str(mapping['mapping_id']), mapping, 'REMOVED')
+                for entry in item['details']['classifier_entries']:
+                    entry_row = {key: entry[key] for key in ('entry_id','edition_id',
+                        'medical_specialty_id','specialty_code','specialty_name')}
+                    _archive(conn, deletion_id, 'certificate_classifier_entries',
+                             str(entry['entry_id']), entry_row, 'REMOVED')
             conn.execute(text('''INSERT INTO public.test_data_deletion_audit
                 (deletion_id,object_kind,object_id,object_name,marker_id,deleted_by_user_id,
                  object_snapshot,deleted_counts,retained_counts)
@@ -384,9 +553,20 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
                     CAST(:snapshot AS jsonb),CAST(:deleted AS jsonb),CAST(:retained AS jsonb))'''),
                 {'deletion': deletion_id, 'kind': KINDS[kind][0], 'id': object_id,
                  'name': item['name'], 'marker': marker_id, 'actor': actor_user_id,
-                 'snapshot': json.dumps(row, default=str, ensure_ascii=False),
+                 'snapshot': json.dumps(
+                     {key: row.get(key) for key in ('user_id','full_name','login','role_id',
+                        'unit_id','employee_id','is_active')} if kind == 'user' else row,
+                     default=str, ensure_ascii=False),
                  'deleted': json.dumps(deleted_counts),
                  'retained': json.dumps(item['retained_counts'])})
+            if kind == 'medical_specialty':
+                for mapping in item['details']['classifier_mappings']:
+                    conn.execute(text('''DELETE FROM public.certificate_specialty_mappings
+                        WHERE mapping_id=:id'''), {'id': mapping['mapping_id']})
+                conn.execute(text("SELECT set_config('corpsite.test_data_classifier_cleanup','on',true)"))
+                for entry in item['details']['classifier_entries']:
+                    conn.execute(text('''DELETE FROM public.certificate_classifier_entries
+                        WHERE entry_id=:id'''), {'id': entry['entry_id']})
             _, table, key, _ = KINDS[kind]
             result = conn.execute(text(f'DELETE FROM public.{table} WHERE {key}=:id'),
                                   {'id': object_id})

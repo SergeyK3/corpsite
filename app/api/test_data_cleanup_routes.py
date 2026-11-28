@@ -9,7 +9,8 @@ from app.security.admin_guard import require_sysadmin_api
 from app.services import test_data_cleanup_service as cleanup
 
 router = APIRouter(prefix='/test-data-cleanup', tags=['test-data-cleanup'])
-Kind = Literal['task', 'org_unit', 'department_group', 'medical_specialty']
+Kind = Literal['task', 'org_unit', 'department_group', 'medical_specialty',
+               'user', 'classifier_entry']
 
 
 class Selection(BaseModel):
@@ -19,7 +20,7 @@ class Selection(BaseModel):
 
 class MarkRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    evidence: str = Field(min_length=20, max_length=2000)
+    evidence: str | None = Field(default=None, max_length=2000)
     confirmed_test_origin: bool
 
 

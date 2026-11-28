@@ -82,10 +82,10 @@ class PersonnelApplication(Base):
         nullable=False,
         server_default=func.now(),
     )
-    registered_by_user_id: Mapped[int] = mapped_column(
+    registered_by_user_id: Mapped[int | None] = mapped_column(
         BigInteger,
         ForeignKey("users.user_id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
     )
     hr_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(Text, nullable=True)

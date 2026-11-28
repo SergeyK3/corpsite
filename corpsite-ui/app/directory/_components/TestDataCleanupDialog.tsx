@@ -4,16 +4,19 @@ import * as React from "react";
 import { apiFetchJson } from "@/lib/api";
 import { groupedCleanupCounts, TestCleanupConfirmationCheckbox, useTestCleanupConfirmation } from "./TestCleanupConfirmation";
 
-export type CleanupKind = "task" | "org_unit" | "department_group" | "medical_specialty";
+export type CleanupKind = "task" | "org_unit" | "department_group" | "medical_specialty" | "user";
 type Item = {
   kind: CleanupKind; id: number; name: string; is_test_marked: boolean;
   counts: Record<string, number>; retained_counts: Record<string, number>;
   blockers: string[]; can_delete: boolean; snapshot_hash: string;
   related_units?: { unit_id: number; name: string; is_test_marked: boolean;
     can_delete: boolean; counts?: Record<string, number>; blockers: string[] }[];
-  details?: { users?: { user_id: number; login: string | null;
+  details?: { users?: { user_id: number; full_name: string; login: string | null;
     employee_id: number | null; application_ids: number[] }[];
-    reports_with_files?: number; origin_warning?: string };
+    classifier_entries?: { entry_id: number; specialty_code: string; specialty_name: string;
+      edition_code: string; edition_source: string; is_test_marked: boolean; evidence?: string | null }[];
+    applications?: { application_id: number; person_id: number }[];
+    origin_evidence?: string | null; reports_with_files?: number; origin_warning?: string };
 };
 type Preview = { kind: CleanupKind; items: Item[]; can_delete: boolean; snapshot_hash: string };
 type Result = { deleted_ids: number[]; deleted_counts: Record<string, number>;
@@ -22,6 +25,7 @@ type Result = { deleted_ids: number[]; deleted_counts: Record<string, number>;
 const titles: Record<CleanupKind, string> = {
   task: "задач", org_unit: "подразделений",
   department_group: "групп отделений", medical_specialty: "медицинских специальностей",
+  user: "учётных записей",
 };
 const labels: Record<string, string> = {
   tasks: "Задачи", task_reports: "Отчёты", task_events: "События задач",
@@ -29,6 +33,9 @@ const labels: Record<string, string> = {
   task_event_deliveries: "Доставки уведомлений", notifications: "Уведомления",
   org_units: "Подразделения", users: "Учётные записи", employees: "Сотрудники",
   deps_group: "Группы отделений", medical_specialties: "Медицинские специальности",
+  certificate_classifier_entries: "Записи классификатора сертификатов",
+  certificate_specialty_mappings: "Сопоставления классификатора",
+  personnel_applications: "Заявления других лиц (с сохранением истории)",
   "certificate_classifier_entries.medical_specialty_id": "Классификатор сертификатов",
   "employee_documents.medical_specialty_id": "Документы сотрудников",
   "hr_import_normalized_records.medical_specialty_id": "История кадрового импорта",
@@ -76,6 +83,9 @@ export default function TestDataCleanupDialog({ kind, objectIds, onClose, onDele
   const [error, setError] = React.useState("");
   const [evidence, setEvidence] = React.useState<Record<number, string>>({});
   const [originConfirmed, setOriginConfirmed] = React.useState<Record<number, boolean>>({});
+  const [entryEvidence, setEntryEvidence] = React.useState<Record<number, string>>({});
+  const [entryConfirmed, setEntryConfirmed] = React.useState<Record<number, boolean>>({});
+  const [relatedUserId, setRelatedUserId] = React.useState<number | null>(null);
   const confirmation = useTestCleanupConfirmation(preview ? {
     snapshot_hash: preview.snapshot_hash, counts: {}, blockers: [],
   } : null);
@@ -99,11 +109,24 @@ export default function TestDataCleanupDialog({ kind, objectIds, onClose, onDele
   }, [kind, idsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function mark(item: Item) {
-    if (busy || !originConfirmed[item.id] || (evidence[item.id] || "").trim().length < 20) return;
+    if (busy || !originConfirmed[item.id] ||
+        (!item.details?.origin_evidence && (evidence[item.id] || "").trim().length < 20)) return;
     setBusy(true); setError("");
     try {
       await apiFetchJson(`/admin/test-data-cleanup/${kind}/${item.id}/mark`, {
         method: "POST", body: { evidence: evidence[item.id].trim(), confirmed_test_origin: true },
+      });
+      await reload();
+    } catch (cause) { setError(message(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function markEntry(entryId: number) {
+    if (busy || !entryConfirmed[entryId] || (entryEvidence[entryId] || "").trim().length < 20) return;
+    setBusy(true); setError("");
+    try {
+      await apiFetchJson(`/admin/test-data-cleanup/classifier_entry/${entryId}/mark`, {
+        method: "POST", body: { evidence: entryEvidence[entryId].trim(), confirmed_test_origin: true },
       });
       await reload();
     } catch (cause) { setError(message(cause)); }
@@ -125,6 +148,10 @@ export default function TestDataCleanupDialog({ kind, objectIds, onClose, onDele
     } finally { setBusy(false); }
   }
 
+  if (relatedUserId !== null) return <TestDataCleanupDialog kind="user" objectIds={[relatedUserId]}
+    onClose={() => { setRelatedUserId(null); void reload(); }}
+    onDeleted={() => { onDeleted(); }} />;
+
   return <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4">
     <section role="dialog" aria-modal="true" aria-label={`Полное удаление тестовых ${titles[kind]}`}
       className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white p-5 text-zinc-900 shadow-xl dark:bg-zinc-900 dark:text-white">
@@ -144,25 +171,47 @@ export default function TestDataCleanupDialog({ kind, objectIds, onClose, onDele
           {item.related_units?.length ? <div className="mt-2"><p className="font-medium">Подразделения в плане</p>
             <ul>{item.related_units.map(unit => <li key={unit.unit_id}>ID {unit.unit_id}: {unit.name}
               {unit.can_delete ? " — готово" : ` — блокировано: ${unit.blockers.map(blockerText).join("; ")}`}</li>)}</ul></div> : null}
+          {item.details?.classifier_entries?.length ? <div className="mt-3 space-y-2">
+            <p className="font-medium">Записи классификатора</p>
+            {item.details.classifier_entries.map(entry => <div key={entry.entry_id} className="rounded border p-2">
+              <p>ID {entry.entry_id} · {entry.specialty_code} · {entry.specialty_name} · {entry.edition_code}</p>
+              <p className="text-xs">Источник редакции: {entry.edition_source}</p>
+              {entry.is_test_marked ? <p className="text-xs">Тестовое происхождение подтверждено: {entry.evidence}</p> : <>
+                <label className="mt-1 block">Документированное основание тестового происхождения
+                  <textarea value={entryEvidence[entry.entry_id] || ""}
+                    onChange={event => setEntryEvidence(current => ({ ...current, [entry.entry_id]: event.target.value }))}
+                    className="mt-1 w-full rounded border p-2 dark:bg-zinc-950" rows={2} /></label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={!!entryConfirmed[entry.entry_id]}
+                  onChange={event => setEntryConfirmed(current => ({ ...current, [entry.entry_id]: event.target.checked }))} />
+                  Подтверждаю тестовое происхождение записи классификатора</label>
+                <button type="button" onClick={() => void markEntry(entry.entry_id)}
+                  disabled={busy || !entryConfirmed[entry.entry_id] || (entryEvidence[entry.entry_id] || "").trim().length < 20}
+                  className="rounded border px-3 py-2 disabled:opacity-50">Подтвердить</button>
+              </>}
+            </div>)}</div> : null}
           {item.blockers.length ? <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-amber-900">
             <p className="font-medium">Препятствуют удалению</p>
             <ul className="list-disc pl-5">{item.blockers.map(blocker => <li key={blocker}>{blockerText(blocker)}</li>)}</ul>
           </div> : null}
           {item.details?.users?.length ? <details className="mt-2"><summary>Связанные учётные записи</summary>
-            <ul className="pl-4">{item.details.users.map(user => <li key={user.user_id}>ID {user.user_id}
+            <ul className="pl-4">{item.details.users.map(user => <li key={user.user_id}>ID {user.user_id} · {user.full_name}
               {user.employee_id ? ` · сотрудник ID ${user.employee_id}` : " · без сотрудника"}
-              {user.application_ids.length ? ` · заявки ${user.application_ids.join(", ")}` : ""}</li>)}</ul>
-            <p>Для пользователя с сотрудником откройте <a className="underline" href="/directory/staff">раздел «Персонал»</a> и используйте действующий инструмент. Пользователи без сотрудника требуют отдельного решения.</p>
+              {user.application_ids.length ? ` · заявления ${user.application_ids.join(", ")}` : ""}
+              {!user.employee_id ? <button type="button" className="ml-2 underline" onClick={() => setRelatedUserId(user.user_id)}>
+                Открыть план учётной записи</button> : null}</li>)}</ul>
+            <p>Для пользователя с сотрудником откройте <a className="underline" href="/directory/staff">раздел «Персонал»</a> и используйте действующий инструмент.</p>
           </details> : null}
           {!item.is_test_marked ? <div className="mt-3 space-y-2">
+            {item.details?.origin_evidence ? <p className="rounded border p-2">Независимое подтверждение: {item.details.origin_evidence}</p> :
             <label className="block">Независимое основание тестового происхождения (от 20 символов)
               <textarea value={evidence[item.id] || ""} onChange={event =>
                 setEvidence(current => ({ ...current, [item.id]: event.target.value }))}
-                className="mt-1 w-full rounded border p-2 dark:bg-zinc-950" rows={2} /></label>
+                className="mt-1 w-full rounded border p-2 dark:bg-zinc-950" rows={2} /></label>}
             <label className="flex items-center gap-2"><input type="checkbox" checked={!!originConfirmed[item.id]}
               onChange={event => setOriginConfirmed(current => ({ ...current, [item.id]: event.target.checked }))} />
               Подтверждаю тестовое происхождение</label>
-            <button type="button" onClick={() => void mark(item)} disabled={busy || !originConfirmed[item.id] || (evidence[item.id] || "").trim().length < 20}
+            <button type="button" onClick={() => void mark(item)} disabled={busy || !originConfirmed[item.id] ||
+              (!item.details?.origin_evidence && (evidence[item.id] || "").trim().length < 20)}
               className="rounded border px-3 py-2 disabled:opacity-50">Подтвердить тестовую запись</button>
           </div> : null}
           <details className="mt-2"><summary>Подробности</summary>
