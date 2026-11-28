@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import text
 
 from app.db.engine import engine
-from app.operational_orders.errors import OperationalOrderArchiveReviewConflictError
+from app.operational_orders.errors import OperationalOrderArchiveReviewConflictError, OperationalOrderValidationError
 from app.operational_orders import auth_projection
 from app.operational_orders.services import archive_review_service
 from tests.conftest import auth_headers
@@ -269,6 +269,26 @@ def test_validation_and_forbidden_fields(client, review_headers, stage2d_row, pa
     with engine.connect() as conn:
         row = conn.execute(text("SELECT review_outcome, source_order_number, official_document_id, version FROM operational_order_import_rows WHERE id=:id"), {"id": stage2d_row}).one()
     assert tuple(row) == (None, "12-ө", None, 1)
+
+
+@pytest.mark.parametrize("invalid_date", ["0226-11-28", "1899-12-31", "2101-01-01"])
+def test_confirmed_order_date_range_is_rejected(client, review_headers, stage2d_row, invalid_date):
+    payload = confirmed_payload()
+    payload["confirmed_order_date"] = invalid_date
+    response = client.patch(f"{BASE}/{stage2d_row}", json=payload, headers=review_headers[0])
+    assert response.status_code == 422
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT review_outcome, confirmed_order_date, version FROM operational_order_import_rows WHERE id=:id"), {"id": stage2d_row}).one()
+    assert tuple(row) == (None, None, 1)
+
+
+def test_service_rejects_historical_year_without_http_schema(review_headers, stage2d_row):
+    with pytest.raises(OperationalOrderValidationError, match="between 1900 and 2100"):
+        archive_review_service.save_archive_review(
+            row_id=stage2d_row,
+            actor_user_id=review_headers[1],
+            **{**confirmed_payload(), "confirmed_order_date": "0226-11-28"},
+        )
 
 
 def test_optimistic_lock_and_completed_transition(client, review_headers, stage2d_row):

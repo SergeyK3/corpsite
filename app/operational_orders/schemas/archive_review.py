@@ -23,6 +23,7 @@ ArchiveReviewOutcome = Literal[
     "NOT_AN_ORDER",
 ]
 ArchiveReviewOutcomeFilter = Literal[
+    "WORK_QUEUE",
     "UNREVIEWED",
     "CONFIRMED",
     "NEEDS_CLARIFICATION",
@@ -104,6 +105,13 @@ class ArchiveReviewUpdateIn(BaseModel):
     confirmed_order_date: date | None = None
     confirmed_subject: str | None = Field(default=None, max_length=1000)
     review_comment: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("confirmed_order_date")
+    @classmethod
+    def validate_confirmed_order_date(cls, value: date | None) -> date | None:
+        if value is not None and not 1900 <= value.year <= 2100:
+            raise ValueError("Confirmed order date must be between 1900 and 2100.")
+        return value
 
     @field_validator(
         "confirmed_document_type",

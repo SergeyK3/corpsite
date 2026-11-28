@@ -66,7 +66,7 @@ type Filters = {
 const EMPTY_FILTERS: Filters = {
   search: "",
   initialReviewState: "",
-  reviewOutcome: "",
+  reviewOutcome: "WORK_QUEUE",
   archiveSection: "",
   onlyMissingRequisites: false,
   onlyDuplicateSha: false,
@@ -233,6 +233,7 @@ export default function ArchiveReviewPanel({
             value={filters.reviewOutcome}
             onChange={(event) => updateFilters({ reviewOutcome: event.target.value as Filters["reviewOutcome"] })}
           >
+            <option value="WORK_QUEUE">На проверке</option>
             <option value="">Все результаты</option>
             {REVIEW_OUTCOME_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>{option.label}</option>

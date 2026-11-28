@@ -28,6 +28,15 @@ const OUTCOME_HINTS: Partial<Record<ArchiveReviewOutcome, string>> = {
   NOT_AN_ORDER: "Объясните, почему документ не относится к приказам.",
 };
 
+const MIN_ORDER_DATE = "1900-01-01";
+const MAX_ORDER_DATE = "2100-12-31";
+
+function validConfirmedOrderDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < MIN_ORDER_DATE || value > MAX_ORDER_DATE) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 const INITIAL_REVIEW_STATE_LABELS: Record<ArchiveInitialReviewState, string> = {
   NEEDS_REQUISITES: "Требуется уточнить номер или дату",
   REQUISITES_PRECONFIRMED: "Реквизиты предварительно подтверждены",
@@ -136,6 +145,10 @@ export default function ArchiveReviewDialog({
       setValidation("Для подтверждения обязательны тип документа, номер, дата и предмет.");
       return;
     }
+    if (form.outcome === "CONFIRMED" && !validConfirmedOrderDate(form.orderDate)) {
+      setValidation("Дата приказа должна быть корректной и находиться в пределах 1900–2100 годов.");
+      return;
+    }
     if (form.outcome !== "CONFIRMED" && !form.comment.trim()) {
       setValidation("Для выбранного решения обязателен комментарий проверяющего.");
       return;
@@ -213,7 +226,7 @@ export default function ArchiveReviewDialog({
                   <TextField label="Подтверждённый тип документа" value={form.documentType} maxLength={200} onChange={(documentType) => setForm({ ...form, documentType })} />
                   <TextField label="Подтверждённый номер" value={form.orderNumber} maxLength={100} onChange={(orderNumber) => setForm({ ...form, orderNumber })} />
                   <label className="flex flex-col gap-1 text-sm">Подтверждённая дата
-                    <input aria-label="Подтверждённая дата" type="date" className="rounded-md border px-2 py-2 dark:bg-zinc-900" value={form.orderDate} onChange={(e) => setForm({ ...form, orderDate: e.target.value })} />
+                    <input aria-label="Подтверждённая дата" type="date" min={MIN_ORDER_DATE} max={MAX_ORDER_DATE} className="rounded-md border px-2 py-2 dark:bg-zinc-900" value={form.orderDate} onChange={(e) => { setForm({ ...form, orderDate: e.target.value }); setValidation(null); }} />
                   </label>
                   <TextField label="Подтверждённое название приказа" value={form.subject} maxLength={1000} onChange={(subject) => setForm({ ...form, subject })} />
                 </>

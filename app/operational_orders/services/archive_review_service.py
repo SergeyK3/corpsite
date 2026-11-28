@@ -1,6 +1,8 @@
 """Read-only queries for operational-order archive import staging."""
 from __future__ import annotations
 
+import re
+from datetime import date, datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -175,7 +177,9 @@ def list_latest_archive_review(
         if initial_review_state:
             clauses.append("r.initial_review_state = :initial_review_state")
             params["initial_review_state"] = initial_review_state
-        if review_outcome == "UNREVIEWED":
+        if review_outcome == "WORK_QUEUE":
+            clauses.append("(r.review_outcome IS NULL OR r.review_outcome = 'NEEDS_CLARIFICATION')")
+        elif review_outcome == "UNREVIEWED":
             clauses.append("r.review_outcome IS NULL")
         elif review_outcome:
             clauses.append("r.review_outcome = :review_outcome")
@@ -304,6 +308,8 @@ def save_archive_review(
         raise OperationalOrderValidationError(
             "Document type, order number, order date and subject are required for confirmation."
         )
+    if outcome == "CONFIRMED":
+        confirmed_order_date = _validated_confirmed_order_date(confirmed_order_date)
     if outcome != "CONFIRMED" and not comment:
         raise OperationalOrderValidationError("Review comment is required for this outcome.")
     if outcome != "CONFIRMED":
@@ -378,6 +384,23 @@ def _normalized_text(value: object, *, max_length: int) -> str | None:
     if len(normalized) > max_length:
         raise OperationalOrderValidationError(f"Text exceeds maximum length {max_length}.")
     return normalized
+
+
+def _validated_confirmed_order_date(value: object) -> date:
+    if isinstance(value, datetime):
+        parsed = value.date()
+    elif isinstance(value, date):
+        parsed = value
+    elif isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            parsed = date.fromisoformat(value)
+        except ValueError as exc:
+            raise OperationalOrderValidationError("Invalid confirmed order date.") from exc
+    else:
+        raise OperationalOrderValidationError("Invalid confirmed order date.")
+    if not 1900 <= parsed.year <= 2100:
+        raise OperationalOrderValidationError("Confirmed order date must be between 1900 and 2100.")
+    return parsed
 
 
 def _fetch_archive_review_row(conn, *, row_id: int) -> dict[str, Any] | None:

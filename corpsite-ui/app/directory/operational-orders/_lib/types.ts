@@ -313,7 +313,7 @@ export type ArchiveReviewOutcome =
   | "DUPLICATE"
   | "NOT_AN_ORDER";
 
-export type ArchiveReviewOutcomeFilter = "UNREVIEWED" | ArchiveReviewOutcome;
+export type ArchiveReviewOutcomeFilter = "WORK_QUEUE" | "UNREVIEWED" | ArchiveReviewOutcome;
 
 export type ArchiveReviewBatch = {
   batch_id: number;
