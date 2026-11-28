@@ -331,6 +331,11 @@ export default function ArchiveReviewPanel({
             setNotice(`Проверка Excel-строки ${saved.excel_row} сохранена.`);
             setReloadToken((value) => value + 1);
           }}
+          onReturned={(returned) => {
+            closeRow();
+            setNotice(`Excel-строка ${returned.excel_row} возвращена на проверку.`);
+            setReloadToken((value) => value + 1);
+          }}
         />
       ) : null}
     </section>

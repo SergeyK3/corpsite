@@ -154,6 +154,16 @@ export async function saveArchiveReviewRow(
   });
 }
 
+export async function returnArchiveReviewRow(
+  rowId: number,
+  payload: { expected_version: number; reason: string },
+): Promise<ArchiveReviewDetail> {
+  return requestJson(`${OO_API_PREFIX}/archive-review/rows/${rowId}/return`, {
+    method: "POST",
+    body: payload,
+  });
+}
+
 export async function getDocument(documentId: number): Promise<DocumentDetail> {
   return requestJson(`${OO_API_PREFIX}/documents/${documentId}`);
 }

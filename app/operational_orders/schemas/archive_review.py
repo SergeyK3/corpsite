@@ -93,6 +93,42 @@ class ArchiveReviewDetailOut(ArchiveReviewRowOut):
     confirmed_order_date: date | None
     confirmed_subject: str | None
     review_comment: str | None
+    return_history: list["ArchiveReviewReturnOut"] = Field(default_factory=list)
+
+
+class ArchiveReviewReturnOut(BaseModel):
+    id: int
+    previous_version: int
+    previous_review_outcome: ArchiveReviewOutcome
+    previous_confirmed_document_type: str | None
+    previous_confirmed_order_number: str | None
+    previous_confirmed_order_date: date | None
+    previous_confirmed_subject: str | None
+    previous_review_comment: str | None
+    previous_reviewer_user_id: int | None
+    previous_reviewer_display_name: str | None
+    previous_reviewed_at: datetime | None
+    returned_by_user_id: int
+    returned_by_display_name: str
+    returned_at: datetime
+    reason: str
+
+
+class ArchiveReviewReturnIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def normalize_reason(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Return reason is required.")
+        return normalized
 
 
 class ArchiveReviewUpdateIn(BaseModel):

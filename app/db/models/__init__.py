@@ -83,6 +83,7 @@ from app.db.models.operational_order_archive_import import (
     INITIAL_REVIEW_STATES,
     OperationalOrderImportBatch,
     OperationalOrderImportRow,
+    OperationalOrderArchiveReviewReturn,
 )
 from app.db.models.personnel_record_metadata import (
     HR_RELATIONSHIP_CONTEXTS,

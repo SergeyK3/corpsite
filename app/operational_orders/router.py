@@ -130,6 +130,7 @@ from app.operational_orders.schemas.archive_review import (
     ArchiveReviewDetailOut,
     ArchiveReviewListOut,
     ArchiveReviewOutcomeFilter,
+    ArchiveReviewReturnIn,
     ArchiveReviewUpdateIn,
 )
 from app.operational_orders.schemas.journal import JournalListOut
@@ -323,6 +324,26 @@ def save_archive_review_endpoint(
     try:
         return call_service(
             archive_review_svc.save_archive_review,
+            row_id=row_id,
+            actor_user_id=user_id,
+            **body.model_dump(),
+        )
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/archive-review/rows/{row_id}/return", response_model=ArchiveReviewDetailOut)
+def return_archive_review_endpoint(
+    row_id: int,
+    body: ArchiveReviewReturnIn,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    user_id = _require_user_id(user)
+    if not has_admin_permission(user_id, PERMISSION_ARCHIVE_REVIEW):
+        raise HTTPException(status_code=403, detail={"code": "OO_FORBIDDEN", "message": "Access denied."})
+    try:
+        return call_service(
+            archive_review_svc.return_archive_review,
             row_id=row_id,
             actor_user_id=user_id,
             **body.model_dump(),

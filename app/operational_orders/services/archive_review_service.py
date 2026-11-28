@@ -375,6 +375,98 @@ def save_archive_review(
         return result
 
 
+def return_archive_review(
+    *, row_id: int, actor_user_id: int, expected_version: int, reason: str
+) -> dict[str, Any]:
+    normalized_reason = _normalized_text(reason, max_length=2000)
+    if not normalized_reason:
+        raise OperationalOrderValidationError("Return reason is required.")
+
+    with engine.begin() as conn:
+        previous = conn.execute(
+            text("""
+                SELECT r.version, r.review_outcome, r.confirmed_document_type,
+                       r.confirmed_order_number, r.confirmed_order_date,
+                       r.confirmed_subject, r.review_comment, r.reviewed_by_user_id,
+                       r.reviewed_at,
+                       COALESCE(NULLIF(BTRIM(reviewer.full_name), ''),
+                                NULLIF(BTRIM(reviewer.login), '')) AS reviewer_display_name
+                FROM public.operational_order_import_rows r
+                LEFT JOIN public.users reviewer ON reviewer.user_id = r.reviewed_by_user_id
+                WHERE r.id = :row_id
+                FOR UPDATE OF r
+            """),
+            {"row_id": int(row_id)},
+        ).mappings().first()
+        if previous is None:
+            raise OperationalOrderArchiveRowNotFoundError(f"Archive row {row_id} not found.")
+        if int(previous["version"]) != int(expected_version):
+            raise OperationalOrderArchiveReviewConflictError("Archive row version conflict.")
+        if previous["review_outcome"] not in TERMINAL_REVIEW_OUTCOMES:
+            raise OperationalOrderArchiveReviewConflictError("Only completed archive reviews can be returned.")
+
+        returner = conn.execute(
+            text("""
+                SELECT COALESCE(NULLIF(BTRIM(full_name), ''), NULLIF(BTRIM(login), ''))
+                FROM public.users WHERE user_id = :actor_user_id
+            """),
+            {"actor_user_id": int(actor_user_id)},
+        ).scalar_one_or_none()
+        if not returner:
+            raise OperationalOrderValidationError("Return actor was not found.")
+
+        conn.execute(
+            text("""
+                INSERT INTO public.operational_order_archive_review_returns (
+                    row_id, previous_version, previous_review_outcome,
+                    previous_confirmed_document_type, previous_confirmed_order_number,
+                    previous_confirmed_order_date, previous_confirmed_subject,
+                    previous_review_comment, previous_reviewer_user_id,
+                    previous_reviewer_display_name, previous_reviewed_at,
+                    returned_by_user_id, returned_by_display_name, reason
+                ) VALUES (
+                    :row_id, :previous_version, :previous_review_outcome,
+                    :previous_confirmed_document_type, :previous_confirmed_order_number,
+                    :previous_confirmed_order_date, :previous_confirmed_subject,
+                    :previous_review_comment, :previous_reviewer_user_id,
+                    :previous_reviewer_display_name, :previous_reviewed_at,
+                    :returned_by_user_id, :returned_by_display_name, :reason
+                )
+            """),
+            {
+                "row_id": int(row_id),
+                "previous_version": int(previous["version"]),
+                "previous_review_outcome": previous["review_outcome"],
+                "previous_confirmed_document_type": previous["confirmed_document_type"],
+                "previous_confirmed_order_number": previous["confirmed_order_number"],
+                "previous_confirmed_order_date": previous["confirmed_order_date"],
+                "previous_confirmed_subject": previous["confirmed_subject"],
+                "previous_review_comment": previous["review_comment"],
+                "previous_reviewer_user_id": previous["reviewed_by_user_id"],
+                "previous_reviewer_display_name": previous["reviewer_display_name"],
+                "previous_reviewed_at": previous["reviewed_at"],
+                "returned_by_user_id": int(actor_user_id),
+                "returned_by_display_name": returner,
+                "reason": normalized_reason,
+            },
+        )
+        conn.execute(
+            text("""
+                UPDATE public.operational_order_import_rows
+                SET confirmed_document_type = NULL, confirmed_order_number = NULL,
+                    confirmed_order_date = NULL, confirmed_subject = NULL,
+                    review_outcome = NULL, review_comment = NULL,
+                    reviewed_by_user_id = NULL, reviewed_at = NULL,
+                    version = version + 1
+                WHERE id = :row_id
+            """),
+            {"row_id": int(row_id)},
+        )
+        result = _fetch_archive_review_row(conn, row_id=int(row_id))
+        assert result is not None
+        return result
+
+
 def _normalized_text(value: object, *, max_length: int) -> str | None:
     if value is None:
         return None
@@ -447,6 +539,20 @@ def _fetch_archive_review_row(conn, *, row_id: int) -> dict[str, Any] | None:
         return None
     result = dict(row)
     result["relative_path"] = _safe_relative_path(result["relative_path"])
+    result["return_history"] = [dict(entry) for entry in conn.execute(
+        text("""
+            SELECT id, previous_version, previous_review_outcome,
+                   previous_confirmed_document_type, previous_confirmed_order_number,
+                   previous_confirmed_order_date, previous_confirmed_subject,
+                   previous_review_comment, previous_reviewer_user_id,
+                   previous_reviewer_display_name, previous_reviewed_at,
+                   returned_by_user_id, returned_by_display_name, returned_at, reason
+            FROM public.operational_order_archive_review_returns
+            WHERE row_id = :row_id
+            ORDER BY returned_at DESC, id DESC
+        """),
+        {"row_id": int(row_id)},
+    ).mappings().all()]
     return result
 
 

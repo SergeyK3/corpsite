@@ -369,6 +369,25 @@ export type ArchiveReviewDetail = ArchiveReviewRow & {
   confirmed_order_date: string | null;
   confirmed_subject: string | null;
   review_comment: string | null;
+  return_history: ArchiveReviewReturnHistory[];
+};
+
+export type ArchiveReviewReturnHistory = {
+  id: number;
+  previous_version: number;
+  previous_review_outcome: Exclude<ArchiveReviewOutcome, "NEEDS_CLARIFICATION">;
+  previous_confirmed_document_type: string | null;
+  previous_confirmed_order_number: string | null;
+  previous_confirmed_order_date: string | null;
+  previous_confirmed_subject: string | null;
+  previous_review_comment: string | null;
+  previous_reviewer_user_id: number | null;
+  previous_reviewer_display_name: string | null;
+  previous_reviewed_at: string | null;
+  returned_by_user_id: number;
+  returned_by_display_name: string;
+  returned_at: string;
+  reason: string;
 };
 
 export type ArchiveReviewUpdate = {

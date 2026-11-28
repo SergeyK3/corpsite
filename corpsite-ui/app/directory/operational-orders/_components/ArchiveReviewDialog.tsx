@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { getArchiveReviewRow, mapOoApiError, saveArchiveReviewRow } from "../_lib/api";
+import { getArchiveReviewRow, mapOoApiError, returnArchiveReviewRow, saveArchiveReviewRow } from "../_lib/api";
 import type {
   ArchiveInitialReviewState,
   ArchiveReviewDetail,
@@ -59,12 +59,14 @@ export default function ArchiveReviewDialog({
   reviewerName = "Текущий пользователь",
   onClose,
   onSaved,
+  onReturned,
 }: {
   rowId: number;
   canReview: boolean;
   reviewerName?: string;
   onClose: () => void;
   onSaved: (detail: ArchiveReviewDetail) => void;
+  onReturned?: (detail: ArchiveReviewDetail) => void;
 }) {
   const [detail, setDetail] = React.useState<ArchiveReviewDetail | null>(null);
   const [form, setForm] = React.useState<FormState | null>(null);
@@ -74,6 +76,8 @@ export default function ArchiveReviewDialog({
   const [error, setError] = React.useState<string | null>(null);
   const [validation, setValidation] = React.useState<string | null>(null);
   const [discardConfirmationOpen, setDiscardConfirmationOpen] = React.useState(false);
+  const [returnOpen, setReturnOpen] = React.useState(false);
+  const [returnReason, setReturnReason] = React.useState("");
 
   React.useEffect(() => {
     let active = true;
@@ -84,6 +88,8 @@ export default function ArchiveReviewDialog({
     setError(null);
     setValidation(null);
     setDiscardConfirmationOpen(false);
+    setReturnOpen(false);
+    setReturnReason("");
     getArchiveReviewRow(rowId)
       .then((value) => {
         if (!active) return;
@@ -109,6 +115,7 @@ export default function ArchiveReviewDialog({
   }, [rowId]);
 
   const dirty = hasUnsavedReviewChanges(form, initialForm);
+  const returnDirty = returnOpen && Boolean(returnReason.trim());
   const completed = detail?.review_outcome != null && detail.review_outcome !== "NEEDS_CLARIFICATION";
   const editable = canReview && detail != null && !completed;
   const availableOutcomes = detail?.review_outcome === "NEEDS_CLARIFICATION"
@@ -119,16 +126,16 @@ export default function ArchiveReviewDialog({
 
   React.useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (!dirty) return;
+      if (!dirty && !returnDirty) return;
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
-  }, [dirty]);
+  }, [dirty, returnDirty]);
 
   function requestClose() {
-    if (editable && dirty) {
+    if ((editable && dirty) || returnDirty) {
       setDiscardConfirmationOpen(true);
       return;
     }
@@ -170,6 +177,27 @@ export default function ArchiveReviewDialog({
       onSaved(saved);
     } catch (reason) {
       setError(errorMessage(reason, "Не удалось сохранить результат проверки"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function submitReturn() {
+    if (!canReview || !completed || !detail || saving) return;
+    const reason = returnReason.trim();
+    if (!reason) {
+      setValidation("Укажите причину возврата на проверку.");
+      return;
+    }
+    setSaving(true);
+    setValidation(null);
+    setError(null);
+    try {
+      const returned = await returnArchiveReviewRow(rowId, { expected_version: detail.version, reason });
+      if (onReturned) onReturned(returned);
+      else onSaved(returned);
+    } catch (failure) {
+      setError(errorMessage(failure, "Не удалось вернуть запись на проверку"));
     } finally {
       setSaving(false);
     }
@@ -242,7 +270,7 @@ export default function ArchiveReviewDialog({
                 <legend className="px-1 font-medium">Результат проверки</legend>
                 <p className="sm:col-span-2 rounded-md bg-zinc-100 p-2 text-sm">
                   {canReview
-                    ? "Проверка завершена. Запись доступна только для просмотра."
+                    ? "Проверка завершена. Для повторной проверки верните запись в очередь."
                     : "Просмотр без права проверки записи."}
                 </p>
                 <ReadOnly label="Результат проверки" value={detail.review_outcome ? outcomeLabel(detail.review_outcome) : "Не проверено"} />
@@ -260,6 +288,44 @@ export default function ArchiveReviewDialog({
                 ) : null}
               </fieldset>
             )}
+            {detail.return_history.length ? (
+              <section className="space-y-3 rounded-lg border p-4" aria-label="История возвратов">
+                <h3 className="font-medium">История возвратов</h3>
+                {detail.return_history.map((item) => (
+                  <div key={item.id} className="space-y-1 border-t pt-3 text-sm first:border-0 first:pt-0">
+                    <p>Вернул на проверку: {item.returned_by_display_name}, {formatReviewedAt(item.returned_at)}</p>
+                    <p>Причина: {item.reason}</p>
+                    <p>Прежнее решение: {outcomeLabel(item.previous_review_outcome)}</p>
+                    <p>Прежние реквизиты: {[
+                      item.previous_confirmed_document_type,
+                      item.previous_confirmed_order_number,
+                      item.previous_confirmed_order_date,
+                      item.previous_confirmed_subject,
+                    ].filter(Boolean).join(" · ") || "—"}</p>
+                    {item.previous_review_comment ? <p>Прежний комментарий: {item.previous_review_comment}</p> : null}
+                    <p>Прежнюю проверку выполнил: {item.previous_reviewer_display_name || "—"}
+                      {item.previous_reviewed_at ? `, ${formatReviewedAt(item.previous_reviewed_at)}` : ""}</p>
+                  </div>
+                ))}
+              </section>
+            ) : null}
+            {canReview && completed ? (
+              <section className="space-y-2 rounded-lg border p-4" aria-label="Возврат на проверку">
+                {returnOpen ? (
+                  <>
+                    <label className="flex flex-col gap-1 text-sm">Причина возврата
+                      <textarea aria-label="Причина возврата" className="min-h-20 rounded-md border px-2 py-2 dark:bg-zinc-900" maxLength={2000} value={returnReason} onChange={(event) => { setReturnReason(event.target.value); setValidation(null); }} />
+                    </label>
+                    <div className="flex gap-2">
+                      <button type="button" className="rounded-md bg-amber-600 px-3 py-2 text-white disabled:opacity-50" disabled={saving} onClick={submitReturn}>{saving ? "Возврат…" : "Подтвердить возврат"}</button>
+                      <button type="button" className="rounded-md border px-3 py-2" disabled={saving} onClick={() => { setReturnOpen(false); setReturnReason(""); setValidation(null); }}>Отмена</button>
+                    </div>
+                  </>
+                ) : (
+                  <button type="button" className="rounded-md border px-3 py-2" onClick={() => setReturnOpen(true)}>Вернуть на проверку</button>
+                )}
+              </section>
+            ) : null}
             {validation ? <p className="text-sm text-red-700" role="alert">{validation}</p> : null}
             <div className="flex justify-end gap-2">
               <button type="button" className="rounded-md border px-4 py-2" onClick={requestClose}>{editable ? "Отмена" : "Закрыть"}</button>

@@ -300,6 +300,68 @@ def test_optimistic_lock_and_completed_transition(client, review_headers, stage2
     assert retry.status_code == 409
 
 
+def test_return_preserves_history_then_reconfirmation_reenters_journal(client, review_headers, stage2d_row):
+    headers, reviewer_id = review_headers
+    number = "12-ө"
+    confirmed = client.patch(f"{BASE}/{stage2d_row}", json=confirmed_payload(), headers=headers)
+    assert confirmed.status_code == 200, confirmed.text
+    assert client.get("/api/operational-orders/journal", params={"q": number}, headers=headers).json()["total"] == 1
+
+    returned = client.post(
+        f"{BASE}/{stage2d_row}/return",
+        json={"expected_version": 2, "reason": "  Исправить дату приказа  "},
+        headers=headers,
+    )
+    assert returned.status_code == 200, returned.text
+    body = returned.json()
+    assert body["row_id"] == stage2d_row
+    assert body["review_outcome"] is None
+    assert body["confirmed_order_date"] is None
+    assert body["reviewer_display_name"] is None
+    assert body["version"] == 3
+    assert len(body["return_history"]) == 1
+    history = body["return_history"][0]
+    assert history["previous_review_outcome"] == "CONFIRMED"
+    assert history["previous_confirmed_order_number"] == number
+    assert history["previous_confirmed_order_date"] == "2026-08-30"
+    assert history["previous_confirmed_subject"]
+    assert history["previous_reviewer_user_id"] == reviewer_id
+    assert history["previous_reviewed_at"]
+    assert history["returned_by_user_id"] == reviewer_id
+    assert history["returned_at"]
+    assert history["reason"] == "Исправить дату приказа"
+    assert client.get("/api/operational-orders/journal", params={"q": number}, headers=headers).json()["total"] == 0
+    queue = client.get("/api/operational-orders/archive-review", params={"review_outcome": "WORK_QUEUE"}, headers=headers).json()
+    assert any(row["row_id"] == stage2d_row for row in queue["items"])
+
+    corrected = {**confirmed_payload(version=3), "confirmed_order_date": "2026-11-28"}
+    reconfirmed = client.patch(f"{BASE}/{stage2d_row}", json=corrected, headers=headers)
+    assert reconfirmed.status_code == 200, reconfirmed.text
+    assert reconfirmed.json()["confirmed_order_date"] == "2026-11-28"
+    assert reconfirmed.json()["return_history"] == [history]
+    journal = client.get("/api/operational-orders/journal", params={"q": number}, headers=headers).json()
+    assert journal["total"] == 1
+    assert journal["items"][0]["record_id"] == stage2d_row
+    assert journal["items"][0]["order_date"] == "2026-11-28"
+
+
+def test_return_requires_review_permission_reason_and_current_version(client, review_headers, seed, stage2d_row):
+    headers, _ = review_headers
+    path = f"{BASE}/{stage2d_row}/return"
+    assert client.post(path, json={"expected_version": 1, "reason": "Исправить"}).status_code == 401
+    assert client.post(path, json={"expected_version": 1, "reason": "Исправить"}, headers=headers).status_code == 409
+    assert client.patch(f"{BASE}/{stage2d_row}", json=confirmed_payload(), headers=headers).status_code == 200
+    assert client.post(path, json={"expected_version": 2, "reason": "  "}, headers=headers).status_code == 422
+    assert client.post(path, json={"expected_version": 1, "reason": "Исправить"}, headers=headers).status_code == 409
+    forbidden = client.post(
+        path, json={"expected_version": 2, "reason": "Исправить"},
+        headers=auth_headers(seed["initiator_user_id"]),
+    )
+    assert forbidden.status_code == 403
+    assert client.post(path, json={"expected_version": 2, "reason": "Исправить"}, headers=headers).status_code == 200
+    assert client.post(path, json={"expected_version": 3, "reason": "Ещё раз"}, headers=headers).status_code == 409
+
+
 def test_needs_clarification_can_transition_to_final(review_headers, stage2d_row):
     actor = review_headers[1]
     first = archive_review_service.save_archive_review(

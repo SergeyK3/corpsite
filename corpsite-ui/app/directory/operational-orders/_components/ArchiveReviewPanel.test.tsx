@@ -14,6 +14,7 @@ vi.mock("../_lib/api", () => ({
   listArchiveReview: vi.fn(),
   getArchiveReviewRow: vi.fn(),
   saveArchiveReviewRow: vi.fn(),
+  returnArchiveReviewRow: vi.fn(),
   mapOoApiError: (_error: unknown, fallback: string) => fallback,
 }));
 
@@ -120,6 +121,7 @@ beforeEach(() => {
     confirmed_order_date: null,
     confirmed_subject: null,
     review_comment: null,
+    return_history: [],
   };
   mockedGetArchiveReviewRow.mockResolvedValue(detail);
   mockedSaveArchiveReviewRow.mockResolvedValue({
@@ -320,6 +322,7 @@ describe("ArchiveReviewPanel", () => {
       confirmed_order_date: null,
       confirmed_subject: null,
       review_comment: "Не относится к приказам",
+      return_history: [],
     };
     mockedListArchiveReview.mockResolvedValueOnce(response({ items: [item], total: 1 }));
     mockedGetArchiveReviewRow.mockResolvedValueOnce(terminalDetail);
@@ -328,7 +331,7 @@ describe("ArchiveReviewPanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Просмотреть" }));
 
     expect(await screen.findByRole("dialog", { name: "Просмотр записи архива" })).toBeTruthy();
-    expect(screen.getByText("Проверка завершена. Запись доступна только для просмотра.")).toBeTruthy();
+    expect(screen.getByText("Проверка завершена. Для повторной проверки верните запись в очередь.")).toBeTruthy();
     expect(screen.queryByText("Просмотр без права проверки записи.")).toBeNull();
     expect(screen.queryByLabelText("Решение проверки")).toBeNull();
     expect(screen.getByLabelText("Комментарий проверяющего")).toHaveProperty("readOnly", true);
