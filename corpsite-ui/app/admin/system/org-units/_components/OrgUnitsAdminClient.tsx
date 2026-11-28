@@ -36,6 +36,8 @@ import {
 } from "../_lib/adminOrgUnitsApi.client";
 import { fetchDepartmentGroups, type DepartmentGroupRow } from "@/lib/orgScope";
 import { recordStatusLabel } from "@/lib/i18n";
+import { useCurrentUser } from "@/lib/currentUser";
+import TestDataCleanupDialog from "@/app/directory/_components/TestDataCleanupDialog";
 
 type DrawerMode = "create" | "edit" | "view" | null;
 
@@ -65,6 +67,9 @@ const ACTION_BTN_DANGER =
 const PAGE_SIZE = 50;
 
 export default function OrgUnitsAdminClient() {
+  const me = useCurrentUser();
+  const canCleanup = Number(me?.role_id) === 2 && me?.is_sysadmin_assistant !== true;
+  const [cleanupIds, setCleanupIds] = useState<number[] | null>(null);
   const [items, setItems] = useState<AdminOrgUnit[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -586,6 +591,11 @@ export default function OrgUnitsAdminClient() {
           >
             Удалить выбранные ({selectedIds.size})
           </button>
+          {canCleanup ? <button type="button" disabled={!selectedIds.size}
+            onClick={() => setCleanupIds([...selectedIds])}
+            className="rounded-lg border border-red-400 px-3 py-1 text-sm text-red-700 disabled:opacity-50">
+            Удалить тестовые ({selectedIds.size})
+          </button> : null}
         </div>
       </div>
 
@@ -779,6 +789,8 @@ export default function OrgUnitsAdminClient() {
                       >
                         Удалить
                       </button>
+                      {canCleanup ? <button type="button" className={ACTION_BTN_DANGER}
+                        onClick={() => setCleanupIds([unit.unit_id])}>Удалить тестовые данные</button> : null}
                     </div>
                   </td>
                 </tr>
@@ -1085,6 +1097,8 @@ export default function OrgUnitsAdminClient() {
         onConfirm={() => void confirmBulkDelete()}
         onCancel={closeBulkConfirm}
       />
+      {cleanupIds ? <TestDataCleanupDialog kind="org_unit" objectIds={cleanupIds}
+        onClose={() => setCleanupIds(null)} onDeleted={() => { setSelectedIds(new Set()); void loadItems(); }} /> : null}
     </div>
   );
 }

@@ -54,7 +54,7 @@ def test_fk_dependency_blocks_cascade(isolated_unit):
     preview = cleanup.preview_test_org_unit_cleanup(uid)
     assert not preview['can_delete']
     assert preview['counts']['child_org_units'] == 1
-    assert preview['counts']['fk:org_units.parent_unit_id'] == 1
+    assert 'fk:org_units.parent_unit_id' not in preview['counts']
     with pytest.raises(ValueError, match='заблокировано'):
         cleanup.delete_test_org_unit(unit_id=uid, actor_user_id=isolated_unit['actor'],
                                      snapshot_hash=preview['snapshot_hash'])

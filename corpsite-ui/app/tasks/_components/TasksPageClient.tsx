@@ -35,6 +35,7 @@ import CreateManualTaskModal, { type ManualTaskRoleOption } from "./CreateManual
 import TaskDetailPanel from "./TaskDetailPanel";
 import TaskDrawer from "./TaskDrawer";
 import TaskEditForm, { type TaskEditValues } from "./TaskEditForm";
+import TestDataCleanupDialog from "@/app/directory/_components/TestDataCleanupDialog";
 
 const LIST_LIMIT = 50;
 
@@ -278,6 +279,7 @@ export default function TasksPageClient() {
   const [drawerMode, setDrawerMode] = React.useState<DrawerMode>("create");
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [selectedItem, setSelectedItem] = React.useState<any | null>(null);
+  const [cleanupTaskIds, setCleanupTaskIds] = React.useState<number[] | null>(null);
   const [drawerLoading, setDrawerLoading] = React.useState(false);
   const [drawerError, setDrawerError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -303,6 +305,7 @@ export default function TasksPageClient() {
   const prevOrgGroupRef = React.useRef<number | undefined>(orgGroupId);
 
   const isSystemAdmin = React.useMemo(() => isTaskSystemAdmin(me), [me]);
+  const canCleanup = Number(me?.role_id) === 2 && me?.is_sysadmin_assistant !== true;
   const canSeeTeamTasks = React.useMemo(() => userCanSeeTeamTasks(me), [me]);
 
   const readOnlyTeamMode = taskScope === "team" && !isSystemAdmin;
@@ -1159,6 +1162,11 @@ export default function TasksPageClient() {
                                     Удалить
                                   </button>
                                 ) : null}
+                                {canCleanup ? <button type="button"
+                                  onClick={(e) => { e.stopPropagation(); setCleanupTaskIds([taskIdOf(item)]); }}
+                                  className="rounded-md border border-red-300 px-2 py-1.5 text-[13px] text-red-700">
+                                  Удалить тестовые данные
+                                </button> : null}
                               </div>
                             </td>
                           </tr>
@@ -1250,10 +1258,16 @@ export default function TasksPageClient() {
             onDelete={(permanent) => {
               if (selectedItem) void handleDelete(selectedItem, permanent);
             }}
+            onCleanup={canCleanup && selectedItem ? () => setCleanupTaskIds([taskIdOf(selectedItem)]) : undefined}
             onRunAction={(action) => void runAction(action)}
           />
         )}
       </TaskDrawer>
+      {cleanupTaskIds ? <TestDataCleanupDialog kind="task" objectIds={cleanupTaskIds}
+        onClose={() => setCleanupTaskIds(null)} onDeleted={() => {
+          closeDrawer();
+          void loadItems();
+        }} /> : null}
     </div>
   );
 }

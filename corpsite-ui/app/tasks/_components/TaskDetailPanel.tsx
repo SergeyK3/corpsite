@@ -31,6 +31,7 @@ export type TaskDetailPanelProps = {
   onReasonChange: (value: string) => void;
   onEdit: () => void;
   onDelete: (permanent: boolean) => void;
+  onCleanup?: () => void;
   onRunAction: (action: TaskAction) => void;
 };
 
@@ -256,6 +257,7 @@ export default function TaskDetailPanel({
   onReasonChange,
   onEdit,
   onDelete,
+  onCleanup,
   onRunAction,
 }: TaskDetailPanelProps) {
   const [copyHint, setCopyHint] = React.useState("");
@@ -588,6 +590,12 @@ export default function TaskDetailPanel({
                 Удалить навсегда
               </button>
             ) : null}
+
+            {onCleanup ? <button type="button" onClick={onCleanup}
+              disabled={saving || drawerLoading}
+              className="rounded-lg border border-red-300 px-4 py-2 text-sm text-red-700 disabled:opacity-60">
+              Удалить тестовые данные
+            </button> : null}
 
             {selectedAllowed.includes("report") ? (
               <button

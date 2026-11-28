@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import text
@@ -69,6 +70,7 @@ def check_org_unit_dependencies(
     unit_id: int,
     *,
     db_engine: Engine = engine,
+    db_connection: Optional[Connection] = None,
     subtree_unit_ids: Optional[Set[int]] = None,
 ) -> OrgUnitDependencySummary:
     deps: Dict[str, int] = {}
@@ -134,7 +136,7 @@ def check_org_unit_dependencies(
         "employee_events": "employee_events",
     }
 
-    with db_engine.begin() as conn:
+    with nullcontext(db_connection) if db_connection is not None else db_engine.begin() as conn:
         for key, sql in static_queries.items():
             table = table_by_key.get(key, key)
             if not _table_exists(conn, table):

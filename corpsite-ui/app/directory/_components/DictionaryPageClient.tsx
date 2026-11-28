@@ -7,6 +7,7 @@ import { useCurrentUser } from "@/lib/currentUser";
 import ExportExcelButton from "@/components/ExportExcelButton";
 import { formatThrownError, recordStatusLabel } from "@/lib/i18n";
 import type { DictionaryConfig, DictionaryField, DictionaryColumn } from "../_lib/dictionaries.config";
+import TestDataCleanupDialog from "./TestDataCleanupDialog";
 
 type Props = {
   config: DictionaryConfig;
@@ -215,7 +216,12 @@ function sanitizePayload(config: DictionaryConfig, form: Record<string, any>, is
 }
 
 export default function DictionaryPageClient({ config }: Props) {
-  const canManage = useCurrentUser()?.is_sysadmin_assistant !== true;
+  const currentUser = useCurrentUser();
+  const canManage = currentUser?.is_sysadmin_assistant !== true;
+  const canCleanupGroups = config.code === "department-groups" && Number(currentUser?.role_id) === 2
+    && currentUser?.is_sysadmin_assistant !== true;
+  const [cleanupSelection, setCleanupSelection] = React.useState<Set<number>>(new Set());
+  const [cleanupTarget, setCleanupTarget] = React.useState<number[] | null>(null);
   const [items, setItems] = React.useState<Record<string, any>[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -472,6 +478,11 @@ export default function DictionaryPageClient({ config }: Props) {
             >
               Создать
             </button> : null}
+            {canCleanupGroups && cleanupSelection.size > 0 ? <button type="button"
+              onClick={() => setCleanupTarget([...cleanupSelection])}
+              className="rounded-xl border border-red-700 px-4 py-2.5 text-sm font-medium text-red-700">
+              Удалить тестовые · {cleanupSelection.size}
+            </button> : null}
           </div>
         </div>
 
@@ -486,6 +497,7 @@ export default function DictionaryPageClient({ config }: Props) {
             <table className="min-w-full border-collapse">
               <thead className="bg-zinc-100/80">
                 <tr className="border-b border-zinc-200 dark:border-zinc-800">
+                  {canCleanupGroups ? <th className="px-3 py-3 text-left text-xs">Выбор</th> : null}
                   {config.columns.map((column) => (
                     <th
                       key={column.key}
@@ -504,13 +516,13 @@ export default function DictionaryPageClient({ config }: Props) {
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={config.columns.length + 1} className="px-4 py-10 text-center text-sm text-zinc-600 dark:text-zinc-400">
+                    <td colSpan={config.columns.length + 1 + (canCleanupGroups ? 1 : 0)} className="px-4 py-10 text-center text-sm text-zinc-600 dark:text-zinc-400">
                       Загрузка...
                     </td>
                   </tr>
                 ) : filteredItems.length === 0 ? (
                   <tr>
-                    <td colSpan={config.columns.length + 1} className="px-4 py-10 text-center text-sm text-zinc-600 dark:text-zinc-400">
+                    <td colSpan={config.columns.length + 1 + (canCleanupGroups ? 1 : 0)} className="px-4 py-10 text-center text-sm text-zinc-600 dark:text-zinc-400">
                       Нет данных
                     </td>
                   </tr>
@@ -520,6 +532,15 @@ export default function DictionaryPageClient({ config }: Props) {
 
                     return (
                       <tr key={rowKey} className="border-b border-zinc-200 dark:border-zinc-800/80 last:border-b-0">
+                        {canCleanupGroups ? <td className="px-3 py-3"><input type="checkbox"
+                          aria-label={`Выбрать группу ID ${row.group_id}`}
+                          checked={cleanupSelection.has(Number(row.group_id))}
+                          onChange={event => setCleanupSelection(current => {
+                            const next = new Set(current);
+                            if (event.target.checked) next.add(Number(row.group_id));
+                            else next.delete(Number(row.group_id));
+                            return next;
+                          })} /></td> : null}
                         {config.columns.map((column) => {
                           const value = formatCellValue(row, column);
 
@@ -547,6 +568,11 @@ export default function DictionaryPageClient({ config }: Props) {
                             >
                               Удалить
                             </button>
+                            {canCleanupGroups ? <button type="button"
+                              onClick={() => setCleanupTarget([Number(row.group_id)])}
+                              className="rounded-lg border border-red-900/70 px-3 py-1.5 text-xs font-medium text-red-700">
+                              Тестовые данные
+                            </button> : null}
                           </div>
                         </td> : null}
                       </tr>
@@ -697,6 +723,10 @@ export default function DictionaryPageClient({ config }: Props) {
           </div>
         </>
       ) : null}
+      {cleanupTarget ? <TestDataCleanupDialog key={cleanupTarget.join(",")}
+        kind="department_group" objectIds={cleanupTarget}
+        onClose={() => setCleanupTarget(null)}
+        onDeleted={() => { setCleanupSelection(new Set()); void loadItems(); }} /> : null}
     </div>
   );
 }
