@@ -46,4 +46,22 @@ describe("shared test-data cleanup dialog", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Подтверждаю окончательное удаление" }));
     expect(screen.getByRole("button", { name: "Удалить окончательно" })).toBeDisabled();
   });
+
+  it("confirms an independently identified fixture account without retyping its name or ID", async () => {
+    const user = { kind: "user", id: 1025, name: "Pytest Initiator", is_test_marked: false,
+      counts: { users: 1 }, retained_counts: { personnel_applications: 1 },
+      blockers: ["Тестовое происхождение записи ещё не подтверждено"], can_delete: false,
+      snapshot_hash: "c".repeat(64), details: { origin_evidence: "tests/conftest.py seed fixture" } };
+    apiMock.mockImplementation((path: string) => path.endsWith("/mark") ? Promise.resolve({ marker_id: 1 })
+      : Promise.resolve({ kind: "user", items: [user], can_delete: false, snapshot_hash: "d".repeat(64) }));
+    render(<TestDataCleanupDialog kind="user" objectIds={[1025]} onClose={vi.fn()} onDeleted={vi.fn()} />);
+    expect(await screen.findByText(/Независимое подтверждение:/)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Подтверждаю тестовое происхождение" }));
+    fireEvent.click(screen.getByRole("button", { name: "Подтвердить тестовую запись" }));
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith(
+      "/admin/test-data-cleanup/user/1025/mark",
+      { method: "POST", body: { evidence: "", confirmed_test_origin: true } },
+    ));
+  });
 });

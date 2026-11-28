@@ -114,7 +114,7 @@ export default function TestDataCleanupDialog({ kind, objectIds, onClose, onDele
     setBusy(true); setError("");
     try {
       await apiFetchJson(`/admin/test-data-cleanup/${kind}/${item.id}/mark`, {
-        method: "POST", body: { evidence: evidence[item.id].trim(), confirmed_test_origin: true },
+        method: "POST", body: { evidence: (evidence[item.id] || "").trim(), confirmed_test_origin: true },
       });
       await reload();
     } catch (cause) { setError(message(cause)); }
