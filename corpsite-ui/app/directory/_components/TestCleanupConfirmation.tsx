@@ -35,13 +35,14 @@ export function groupedCleanupCounts(
   return [...grouped];
 }
 
-export function TestCleanupConfirmationCheckbox({ checked, onChange }: {
+export function TestCleanupConfirmationCheckbox({ checked, onChange, label = 'Подтверждаю окончательное удаление' }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
+  label?: string;
 }) {
   return <label className="flex items-start gap-2 text-sm">
     <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)}
       className="mt-0.5 h-4 w-4 accent-red-700" />
-    <span>Подтверждаю окончательное удаление</span>
+    <span>{label}</span>
   </label>;
 }

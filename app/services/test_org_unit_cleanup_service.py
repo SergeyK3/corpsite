@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from sqlalchemy import text
@@ -122,10 +123,13 @@ def preview_test_org_unit_cleanup(unit_id: int) -> dict[str, Any]:
 
 def mark_test_org_unit(*, unit_id: int, actor_user_id: int,
                        confirmed_name: str, evidence: str) -> dict[str, Any]:
-    if len(evidence.strip()) < 20:
-        raise ValueError("Укажите независимое основание тестового происхождения (не менее 20 символов)")
+    if not re.search(r'(https?://\S+|(?:tests|docs|scripts)[/\\]\S+|'
+                     r'(?:журнал|протокол|акт|заявлени|приказ|тикет|задач|audit|issue)\D*\d+)',
+                     evidence.strip(), re.IGNORECASE):
+        raise ValueError("Укажите ссылку на документ или запись журнала, подтверждающие тестовое происхождение")
     if evidence.strip().casefold() == confirmed_name.strip().casefold():
         raise ValueError("Название подразделения не является независимым основанием")
+    evidence = 'Документированное основание: ' + evidence.strip()
     with engine.begin() as conn:
         unit = _unit(conn, unit_id, lock=True)
         if confirmed_name != unit['name']:

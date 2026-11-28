@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 from uuid import uuid4
 
@@ -97,6 +98,33 @@ def _fixture_org_evidence(conn: Connection, kind: str, row: dict[str, Any]) -> s
             f'pytest_unit_{suffix} and both pytest role codes')
 
 
+def _classifier_evidence(entry: dict[str, Any]) -> str | None:
+    """A fixture edition is independent of the specialty's display name."""
+    if entry.get('edition_source') != 'Вымышленный учебный классификатор':
+        return None
+    specialty = re.fullmatch(r'ACCEPT-([A-Z])', str(entry.get('linked_specialty_code') or ''))
+    edition = re.fullmatch(r'ACCEPT-(OLD|NEW)', str(entry.get('edition_code') or ''))
+    if not specialty or not edition or entry.get('specialty_code') != f'{edition[1]}-{specialty[1]}':
+        return None
+    if entry.get('linked_specialty_created_at') != entry.get('edition_created_at'):
+        return None
+    return (f"Источник редакции {entry['edition_code']}: "
+            f"{entry['edition_source']}; совпадают коды и время создания "
+            f"со специальностью {entry['linked_specialty_code']}; запись {entry['entry_id']}")
+
+
+def _documented_evidence(value: str, name: str) -> str | None:
+    """Require a traceable source, not a name, a bare 'test', or a length quota."""
+    source = value.strip()
+    if not source or len(source) > 1950 or source.casefold() == name.casefold():
+        return None
+    if not re.search(r'(https?://\S+|(?:tests|docs|scripts)[/\\]\S+|'
+                     r'(?:журнал|протокол|акт|заявлени|приказ|тикет|задач|audit|issue)\D*\d+)',
+                     source, re.IGNORECASE):
+        return None
+    return f'Документированное основание SYSADMIN: {source}'
+
+
 def _hash(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str,
         ensure_ascii=False).encode()).hexdigest()
@@ -167,6 +195,25 @@ def _task_history(conn: Connection, task_id: int) -> dict[str, list[dict[str, An
     return result
 
 
+def _safe_intake_links(conn: Connection, user_id: int) -> tuple[list[dict[str, Any]], list[str]]:
+    """Retired links may keep their draft and application with archived actors."""
+    if not conn.scalar(text("SELECT to_regclass('public.personnel_intake_links')")):
+        return [], []
+    rows = [dict(row) for row in conn.execute(text('''SELECT * FROM public.personnel_intake_links
+        WHERE issued_by_user_id=:id OR revoked_by_user_id=:id ORDER BY link_id'''),
+        {'id': user_id}).mappings()]
+    blockers = []
+    nullable = conn.scalar(text('''SELECT is_nullable FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='personnel_intake_links'
+          AND column_name='issued_by_user_id' ''')) == 'YES'
+    for row in rows:
+        link_id = int(row['link_id'])
+        if (not nullable or row['status'] not in {'revoked', 'expired'} or
+            row.get('token_ciphertext') is not None):
+            blockers.append(f'Ссылка на заявление ID {link_id} ещё действует или архивная отвязка недоступна')
+    return rows if not blockers else [], blockers
+
+
 def _preview_one(conn: Connection, kind: str, object_id: int,
                  *, lock: bool = False) -> dict[str, Any]:
     row = _target(conn, kind, object_id, lock=lock)
@@ -214,10 +261,18 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
             ORDER BY application_id'''), {'id': object_id}).mappings()]
         detail['applications'] = applications
         counts = {'users': 1}
+        intake_links, intake_blockers = _safe_intake_links(conn, object_id)
+        detail['retired_intake_links'] = [link['link_id'] for link in intake_links]
+        blockers.extend(intake_blockers)
+        if intake_links:
+            retained['personnel_intake_links'] = len(intake_links)
         if applications:
             retained['personnel_applications'] = len(applications)
         handled = {'personnel_applications.registered_by_user_id',
                    'personnel_applications.vacancy_checked_by_user_id'}
+        if intake_links:
+            handled.update({'personnel_intake_links.issued_by_user_id',
+                            'personnel_intake_links.revoked_by_user_id'})
         blockers.extend(f'{key}: {amount}' for key, amount in fk.items() if key not in handled)
         # Detect logical user references that were never declared as FKs.
         known = set(fk)
@@ -240,9 +295,11 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
         counts = _fk_counts(conn, table, object_id)
         has_classifier = conn.scalar(text("SELECT to_regclass('public.certificate_classifier_entries') IS NOT NULL"))
         entries = [dict(r) for r in conn.execute(text('''SELECT e.*,d.code edition_code,
-            d.source_reference edition_source FROM public.certificate_classifier_entries e
+            d.source_reference edition_source,d.created_at edition_created_at
+            FROM public.certificate_classifier_entries e
             JOIN public.certificate_classifier_editions d USING(edition_id)
-            WHERE e.medical_specialty_id=:id ORDER BY e.entry_id'''),
+            WHERE e.medical_specialty_id=:id ORDER BY e.entry_id'''
+            + (' FOR UPDATE OF e' if lock else '')),
             {'id': object_id}).mappings()] if has_classifier else []
         detail['classifier_entries'] = []
         entry_ids = {int(entry['entry_id']) for entry in entries}
@@ -255,7 +312,10 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
             marked_entry = entry_marker is not None and entry_marker['object_snapshot_hash'] == _hash({
                 key: entry[key] for key in ('entry_id','edition_id','medical_specialty_id',
                                             'specialty_code','specialty_name')})
-            detail['classifier_entries'].append({**entry, 'is_test_marked': marked_entry,
+            detail['classifier_entries'].append({**entry,
+                'linked_specialty_code': row['code'],
+                'linked_specialty_created_at': row['created_at'],
+                'is_test_marked': marked_entry,
                 'evidence': entry_marker['evidence'] if entry_marker else None})
             if not marked_entry:
                 blockers.append(f'Запись классификатора ID {entry_id} требует отдельного подтверждения тестового происхождения')
@@ -265,11 +325,13 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
                            'certificate_specialty_mappings.to_entry_id'}:
                     continue
                 blockers.append(f'{key}: {amount}')
-        mappings = [dict(r) for r in conn.execute(text('''SELECT DISTINCT m.*
+        mappings = [dict(r) for r in conn.execute(text('''SELECT m.*
             FROM public.certificate_specialty_mappings m
-            JOIN public.certificate_classifier_entries e
-                ON e.entry_id=m.from_entry_id OR e.entry_id=m.to_entry_id
-            WHERE e.medical_specialty_id=:id ORDER BY m.mapping_id'''),
+            WHERE EXISTS (SELECT 1 FROM public.certificate_classifier_entries e
+                WHERE e.medical_specialty_id=:id
+                  AND (e.entry_id=m.from_entry_id OR e.entry_id=m.to_entry_id))
+            ORDER BY m.mapping_id'''
+            + (' FOR UPDATE OF m' if lock else '')),
             {'id': object_id}).mappings()] if entries else []
         detail['classifier_mappings'] = mappings
         if mappings:
@@ -353,8 +415,32 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
         for key, amount in fk.items():
             if key not in handled:
                 blockers.append(f'{key}: {amount}')
-        if row.get('regular_task_id') is not None or row.get('source_kind') != 'manual':
-            blockers.append('Задача связана с рабочим шаблоном или создана другим процессом')
+        for child in conn.execute(text('''SELECT table_name FROM information_schema.columns
+            WHERE table_schema='public' AND column_name='task_id'
+              AND table_name<>'tasks' ORDER BY table_name''')).scalars():
+            reference = f'{child}.task_id'
+            if reference in handled or reference in fk:
+                continue
+            if not child.replace('_', '').isalnum():
+                raise RuntimeError('Unexpected task reference identifier')
+            amount = int(conn.scalar(text(f'SELECT count(*) FROM public.{child} '
+                                          'WHERE task_id=:id'), {'id': object_id}) or 0)
+            if amount:
+                blockers.append(f'{reference}: {amount}')
+        if row.get('regular_task_id') is not None:
+            detail['source_template_id'] = row['regular_task_id']
+        if row.get('source_kind') == 'electronic_hire':
+            # The source type identifies the workflow, not whether this particular
+            # instance is real. Live approvals are discovered by the FK scan above.
+            # A deleted source application still needs documented test provenance.
+            source = re.search(r'№\s*(\d+)', str(row.get('source_note') or ''))
+            if not source:
+                blockers.append('Не удалось определить исходное заявление задачи согласования')
+            elif conn.scalar(text('''SELECT count(*) FROM public.personnel_applications
+                WHERE application_id=:id'''), {'id': int(source[1])}):
+                blockers.append('Исходное заявление ещё существует; сохраните процесс согласования')
+        elif row.get('source_kind') not in {'manual', 'regular_task'}:
+            blockers.append('Происхождение задачи из другого процесса требует отдельного решения')
         if any(r.get('approved_at') is not None for r in history['task_reports']):
             blockers.append('По задаче утверждён отчёт')
         if any(str(r.get('report_link') or '').strip() for r in history['task_reports']):
@@ -376,12 +462,137 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
             'related_units': related_units, 'details': detail, 'snapshot_hash': snapshot}
 
 
-def preview(kind: str, object_ids: list[int]) -> dict[str, Any]:
+def _planned_one(conn: Connection, kind: str, object_id: int,
+                 evidence: dict[str, str], *, lock: bool = False) -> dict[str, Any]:
+    item = _preview_one(conn, kind, object_id, lock=lock)
+    details = item['details']
+    proof = details.get('origin_evidence')
+    if kind == 'medical_specialty' and not proof:
+        entries = details.get('classifier_entries', [])
+        if entries and all(entry['is_test_marked'] or _classifier_evidence(entry)
+                           for entry in entries):
+            proof = 'Связанные записи учебных редакций классификатора: ' + ', '.join(
+                str(entry['entry_id']) for entry in entries)
+    if item['is_test_marked']:
+        proof = proof or 'Ранее подтверждённая неизменяемая маркировка'
+    submitted = _documented_evidence(evidence.get(f'{kind}:{object_id}', ''), item['name'])
+    needs: list[dict[str, Any]] = []
+    if not proof and not submitted:
+        needs.append({'kind': kind, 'id': object_id, 'name': item['name']})
+    item['origin_evidence'] = proof or submitted
+    item['blocked_counts'] = {}
+    item['planned_users'] = []
+    item['planned_units'] = []
+    marker_messages = ('Тестовое происхождение записи ещё не подтверждено',
+        'Тестовое происхождение подразделения не подтверждено',
+        'Для ранее отмеченного подразделения требуется независимое основание тестового происхождения')
+    blockers = [value for value in item['blockers'] if value not in marker_messages]
+    if kind == 'org_unit' and not item['is_test_marked'] and _marker(conn, kind, object_id):
+        blockers.append('Ранее сохранённое подтверждение подразделения устарело; требуется отдельное решение')
+    counts = dict(item['counts'])
+    retained = dict(item['retained_counts'])
+    if kind == 'org_unit':
+        users = details.get('users', [])
+        blockers = [value for value in blockers if not (
+            value.startswith('users: ') or value.startswith('fk:users.unit_id: ')
+            or value.startswith('Связанные учётные записи требуют'))]
+        counts.pop('users', None)
+        counts.pop('fk:users.unit_id', None)
+        for user in users:
+            child = _planned_one(conn, 'user', int(user['user_id']), evidence, lock=lock)
+            item['planned_users'].append(child)
+            blockers.extend(f"Учётная запись ID {child['id']}: {value}" for value in child['blockers'])
+            needs.extend(child['needs_evidence'])
+        if users:
+            counts['users'] = len(users)
+            retired = sum(child['retained_counts'].get('personnel_intake_links', 0)
+                          for child in item['planned_users'])
+            if retired:
+                retained['personnel_intake_links'] = retired
+            retained['personnel_applications'] = len({app_id for user in users
+                for app_id in user['application_ids']})
+        # Every other unit dependency is a real blocker, never a promised deletion.
+        for key in tuple(counts):
+            if key not in {'users'}:
+                item['blocked_counts'][key] = counts.pop(key)
+        counts['org_units'] = 1
+    elif kind == 'department_group':
+        blockers = [value for value in blockers if not value.startswith('Подразделение ID ')]
+        for unit in item['related_units']:
+            child = _planned_one(conn, 'org_unit', int(unit['unit_id']), evidence, lock=lock)
+            item['planned_units'].append(child)
+            unit['can_delete'] = child['can_delete']
+            unit['blockers'] = child['blockers']
+            blockers.extend(f"Подразделение ID {child['id']}: {value}" for value in child['blockers'])
+            needs.extend(child['needs_evidence'])
+        counts['users'] = len({user['id'] for unit in item['planned_units']
+                               for user in unit['planned_users']})
+        retired = sum(user['retained_counts'].get('personnel_intake_links', 0)
+            for unit in item['planned_units'] for user in unit['planned_users'])
+        if retired:
+            retained['personnel_intake_links'] = retired
+        if not counts['users']:
+            counts.pop('users')
+        retained['personnel_applications'] = len({app_id
+            for unit in item['planned_units'] for user in unit['details'].get('users', [])
+            for app_id in user['application_ids']})
+        if not retained['personnel_applications']:
+            retained.pop('personnel_applications')
+        for key in tuple(counts):
+            if key not in {'org_units', 'users'}:
+                item['blocked_counts'][key] = counts.pop(key)
+        counts['deps_group'] = 1
+    elif kind == 'medical_specialty':
+        blockers = [value for value in blockers if not value.startswith(
+            'Запись классификатора ID ') or 'требует отдельного подтверждения' not in value]
+        for entry in details.get('classifier_entries', []):
+            if entry['is_test_marked']:
+                entry['origin_evidence'] = entry.get('evidence')
+                continue
+            entry['origin_evidence'] = _classifier_evidence(entry) or _documented_evidence(
+                evidence.get(f"classifier_entry:{entry['entry_id']}", ''), entry['specialty_name'])
+            if not entry['origin_evidence']:
+                needs.append({'kind': 'classifier_entry', 'id': entry['entry_id'],
+                              'name': entry['specialty_name']})
+        for key in tuple(counts):
+            if key not in {'certificate_classifier_entries', 'certificate_specialty_mappings'}:
+                item['blocked_counts'][key] = counts.pop(key)
+        counts['medical_specialties'] = 1
+    elif kind == 'user':
+        # Application rows are retained, with the original actor in an immutable sidecar.
+        pass
+    item['pending_counts'] = {}
+    if blockers or needs:
+        item['pending_counts'] = counts
+        counts = {}
+    item['counts'] = counts
+    item['retained_counts'] = retained
+    item['blockers'] = list(dict.fromkeys(blockers))
+    item['needs_evidence'] = list({(entry['kind'], entry['id']): entry
+                                   for entry in needs}.values())
+    item['can_delete'] = not item['blockers'] and not item['needs_evidence']
+    item['snapshot_hash'] = _hash({'raw': item['snapshot_hash'], 'counts': counts,
+        'blocked_counts': item['blocked_counts'], 'pending_counts': item['pending_counts'],
+        'retained': retained,
+        'blockers': item['blockers'], 'needs': item['needs_evidence'],
+        'evidence': item['origin_evidence'],
+        'users': [child['snapshot_hash'] for child in item['planned_users']],
+        'units': [child['snapshot_hash'] for child in item['planned_units']],
+        'entries': [(entry['entry_id'], entry.get('origin_evidence'))
+                    for entry in details.get('classifier_entries', [])]})
+    return item
+
+
+def preview(kind: str, object_ids: list[int], evidence: dict[str, str] | None = None) -> dict[str, Any]:
     ids = sorted(set(int(value) for value in object_ids))
     if kind not in KINDS or not ids or len(ids) > 100 or ids[0] < 1:
         raise ValueError('Выберите от 1 до 100 записей одного раздела')
+    evidence = evidence or {}
+    if len(evidence) > 100 or any(len(key) > 80 or len(value) > 2000
+                                  for key, value in evidence.items()):
+        raise ValueError('Слишком много документальных оснований или текст слишком длинный')
     with engine.connect() as conn:
-        items = [_preview_one(conn, kind, object_id) for object_id in ids]
+        items = [_planned_one(conn, kind, object_id, evidence) for object_id in ids]
     fingerprint = _hash([item['snapshot_hash'] for item in items])
     return {'kind': kind, 'items': items, 'can_delete': all(item['can_delete'] for item in items),
             'snapshot_hash': fingerprint}
@@ -397,13 +608,14 @@ def mark(*, kind: str, object_id: int, actor_user_id: int,
             independent = _fixture_org_evidence(conn, kind, _target(conn, kind, object_id))
         if independent:
             evidence = independent
-    if kind != 'user' and not 20 <= len(evidence) <= 2000:
-        raise ValueError('Укажите независимое основание тестового происхождения (20–2000 символов)')
+    if len(evidence) > 2000:
+        raise ValueError('Основание слишком длинное')
     if kind == 'org_unit':
         with engine.connect() as conn:
             name = str(_target(conn, kind, object_id)['name'])
-        if evidence.casefold() == name.casefold():
-            raise ValueError('Название записи не является независимым основанием')
+        evidence = independent or _documented_evidence(evidence, name)
+        if not evidence:
+            raise ValueError('Укажите документ или запись журнала, подтверждающие тестовое происхождение')
         with engine.begin() as conn:
             unit = preview_unit_in_conn(conn, object_id, lock=True)
             if unit['is_test_marked']:
@@ -433,12 +645,14 @@ def mark(*, kind: str, object_id: int, actor_user_id: int,
             independent = _fixture_user_evidence(conn, row)
             if independent:
                 evidence = independent
-            elif not 20 <= len(evidence) <= 2000:
-                raise ValueError('Укажите документированное основание тестового происхождения (20–2000 символов)')
+            elif not evidence:
+                raise ValueError('Укажите документированное основание тестового происхождения')
         code, _, _, name_field = KINDS[kind]
         name = str(row[name_field])
-        if evidence.casefold() == name.casefold():
-            raise ValueError('Название записи не является независимым основанием')
+        if kind != 'user' or not independent:
+            evidence = _documented_evidence(evidence, name)
+        if not evidence:
+            raise ValueError('Укажите документ или запись журнала, подтверждающие тестовое происхождение')
         if _marker(conn, kind, object_id):
             raise ValueError('Тестовое происхождение уже подтверждено')
         marker_id = conn.scalar(text('''INSERT INTO public.test_data_marks
@@ -490,25 +704,146 @@ def _retain_user_application_history(conn: Connection, deletion_id: str,
             WHERE application_id=:app_id'''), {'id': user_id, 'app_id': application['application_id']})
 
 
+def _retain_intake_link_history(conn: Connection, deletion_id: str,
+                                row: dict[str, Any], user_id: int) -> None:
+    links, blockers = _safe_intake_links(conn, user_id)
+    if blockers:
+        raise ValueError('; '.join(blockers))
+    for link in links:
+        _archive(conn, deletion_id, 'personnel_intake_links', str(link['link_id']),
+                 link, 'RETAINED')
+        for column in ('issued_by_user_id', 'revoked_by_user_id'):
+            if link[column] != user_id:
+                continue
+            conn.execute(text('''INSERT INTO public.test_data_retained_user_refs
+                (deletion_id,source_table,source_key,source_column,original_user_id,
+                 original_name,original_login)
+                VALUES (CAST(:deletion AS uuid),'personnel_intake_links',:key,:column,
+                        :user_id,:name,:login)'''),
+                {'deletion': deletion_id, 'key': str(link['link_id']), 'column': column,
+                 'user_id': user_id, 'name': row['full_name'], 'login': row.get('login')})
+        conn.execute(text("SELECT set_config('corpsite.test_data_user_cleanup','on',true)"))
+        conn.execute(text('''UPDATE public.personnel_intake_links
+            SET issued_by_user_id=CASE WHEN issued_by_user_id=:id THEN NULL
+                                  ELSE issued_by_user_id END,
+                revoked_by_user_id=CASE WHEN revoked_by_user_id=:id THEN NULL
+                                   ELSE revoked_by_user_id END
+            WHERE link_id=:link_id'''), {'id': user_id, 'link_id': link['link_id']})
+
+
+def _ensure_marked(conn: Connection, item: dict[str, Any], actor_user_id: int) -> None:
+    """Record every independently supported origin inside the deletion transaction."""
+    for unit in item.get('planned_units', []):
+        _ensure_marked(conn, unit, actor_user_id)
+    for user in item.get('planned_users', []):
+        _ensure_marked(conn, user, actor_user_id)
+    for entry in item['details'].get('classifier_entries', []):
+        if entry['is_test_marked']:
+            continue
+        row = _target(conn, 'classifier_entry', int(entry['entry_id']), lock=True)
+        if any(row[key] != entry[key] for key in ('entry_id','edition_id',
+             'medical_specialty_id','specialty_code','specialty_name')):
+            raise ValueError('Запись классификатора изменилась; обновите предварительный план')
+        marker_id = conn.scalar(text('''INSERT INTO public.test_data_marks
+            (object_kind,object_id,object_name,object_snapshot_hash,evidence,marked_by_user_id)
+            VALUES ('CLASSIFIER_ENTRY',:id,:name,:hash,:evidence,:actor)
+            RETURNING marker_id'''), {'id': entry['entry_id'], 'name': row['specialty_name'],
+                'hash': _hash(row), 'evidence': entry['origin_evidence'], 'actor': actor_user_id})
+        if write_security_event(event_type='ACCESS_CHANGED', actor_user_id=actor_user_id,
+            metadata={'action': 'test_data_marked_in_plan', 'kind': 'CLASSIFIER_ENTRY',
+                      'object_id': entry['entry_id'], 'marker_id': marker_id,
+                      'evidence': entry['origin_evidence']}, conn=conn) is None:
+            raise RuntimeError('Журнал аудита недоступен')
+    if item['is_test_marked']:
+        return
+    kind, object_id = item['kind'], item['id']
+    row = _target(conn, kind, object_id, lock=True)
+    if kind == 'org_unit':
+        unit = preview_unit_in_conn(conn, object_id, lock=True)
+        if unit['marker_id'] is None:
+            marker_id = conn.scalar(text('''INSERT INTO public.test_org_unit_marks
+                (unit_id,unit_name,unit_snapshot_hash,evidence,marked_by_user_id)
+                VALUES (:id,:name,:hash,:evidence,:actor) RETURNING marker_id'''),
+                {'id': object_id, 'name': unit['unit']['name'],
+                 'hash': unit_digest(unit['unit']), 'evidence': item['origin_evidence'],
+                 'actor': actor_user_id})
+        else:
+            marker_id = unit['marker_id']
+            conn.execute(text('''INSERT INTO public.test_data_marks
+                (object_kind,object_id,object_name,object_snapshot_hash,evidence,marked_by_user_id)
+                VALUES ('ORG_UNIT',:id,:name,:hash,:evidence,:actor)'''),
+                {'id': object_id, 'name': unit['unit']['name'],
+                 'hash': unit_digest(unit['unit']), 'evidence': item['origin_evidence'],
+                 'actor': actor_user_id})
+    else:
+        code, _, _, name_field = KINDS[kind]
+        marker_id = conn.scalar(text('''INSERT INTO public.test_data_marks
+            (object_kind,object_id,object_name,object_snapshot_hash,evidence,marked_by_user_id)
+            VALUES (:kind,:id,:name,:hash,:evidence,:actor) RETURNING marker_id'''),
+            {'kind': code, 'id': object_id, 'name': str(row[name_field]),
+             'hash': _hash(row), 'evidence': item['origin_evidence'], 'actor': actor_user_id})
+    item['marker_id'] = marker_id
+    if write_security_event(event_type='ACCESS_CHANGED', actor_user_id=actor_user_id,
+        metadata={'action': 'test_data_marked_in_plan', 'kind': KINDS[kind][0],
+                  'object_id': object_id, 'marker_id': marker_id,
+                  'evidence': item['origin_evidence']}, conn=conn) is None:
+        raise RuntimeError('Журнал аудита недоступен')
+
+
+def _delete_planned_user(conn: Connection, item: dict[str, Any], actor_user_id: int) -> None:
+    """Delete a fixture account while preserving applications of other people."""
+    user_id = item['id']
+    row = _target(conn, 'user', user_id, lock=True)
+    deletion_id = str(uuid4())
+    _retain_user_application_history(conn, deletion_id, row, user_id)
+    _retain_intake_link_history(conn, deletion_id, row, user_id)
+    conn.execute(text('''INSERT INTO public.test_data_deletion_audit
+        (deletion_id,object_kind,object_id,object_name,marker_id,deleted_by_user_id,
+         object_snapshot,deleted_counts,retained_counts)
+        VALUES (CAST(:deletion AS uuid),'USER',:id,:name,:marker,:actor,
+                CAST(:snapshot AS jsonb),CAST(:deleted AS jsonb),CAST(:retained AS jsonb))'''),
+        {'deletion': deletion_id, 'id': user_id, 'name': item['name'],
+         'marker': item['marker_id'], 'actor': actor_user_id,
+         'snapshot': json.dumps({key: row.get(key) for key in ('user_id','full_name','login',
+             'role_id','unit_id','employee_id','is_active')}, default=str, ensure_ascii=False),
+         'deleted': json.dumps({'users': 1}),
+         'retained': json.dumps(item['retained_counts'])})
+    if conn.execute(text('DELETE FROM public.users WHERE user_id=:id'),
+                    {'id': user_id}).rowcount != 1:
+        raise RuntimeError('Учётная запись изменилась во время удаления')
+    if write_security_event(event_type='ACCESS_CHANGED', actor_user_id=actor_user_id,
+        metadata={'action': 'test_data_deleted_in_plan', 'kind': 'USER',
+                  'object_id': user_id, 'deletion_id': deletion_id}, conn=conn) is None:
+        raise RuntimeError('Журнал аудита недоступен')
+
+
 def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
-           snapshot_hash: str, confirmed: bool) -> dict[str, Any]:
+           snapshot_hash: str, confirmed: bool,
+           evidence: dict[str, str] | None = None) -> dict[str, Any]:
     if not confirmed:
         raise ValueError('Подтвердите окончательное удаление флажком')
     ids = sorted(set(int(value) for value in object_ids))
     if kind not in KINDS or not ids or len(ids) > 100 or ids[0] < 1:
         raise ValueError('Выберите от 1 до 100 записей одного раздела')
+    evidence = evidence or {}
+    if len(evidence) > 100 or any(len(key) > 80 or len(value) > 2000
+                                  for key, value in evidence.items()):
+        raise ValueError('Слишком много документальных оснований или текст слишком длинный')
     if kind == 'classifier_entry':
         raise ValueError('Записи классификатора удаляются в составе плана медицинской специальности')
     if kind == 'user' and actor_user_id in ids:
         raise ValueError('Нельзя удалить собственную активную учётную запись')
     with engine.begin() as conn:
-        items = [_preview_one(conn, kind, object_id, lock=True) for object_id in ids]
+        items = [_planned_one(conn, kind, object_id, evidence, lock=True)
+                 for object_id in ids]
         if _hash([item['snapshot_hash'] for item in items]) != snapshot_hash:
             raise ValueError('Состав связанных данных изменился. Обновите предварительный просмотр')
         if any(not item['can_delete'] for item in items):
             raise ValueError('Удаление заблокировано: ' + '; '.join(
-                f"ID {item['id']}: {', '.join(item['blockers'])}" for item in items
+                f"ID {item['id']}: {', '.join(item['blockers']) or 'требуется документированное основание'}" for item in items
                 if not item['can_delete']))
+        for item in items:
+            _ensure_marked(conn, item, actor_user_id)
         total: dict[str, int] = {}
         retained: dict[str, int] = {}
         deletions: list[str] = []
@@ -520,6 +855,8 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
             if kind == 'org_unit':
                 # Unit marks live in the established immutable table and are
                 # audited through the existing security event stream.
+                for user in item['planned_users']:
+                    _delete_planned_user(conn, user, actor_user_id)
                 _delete_org_unit_in_conn(conn, unit_id=object_id)
                 audit_id = write_security_event(event_type='ORG_UNIT_DELETED',
                     actor_user_id=actor_user_id,
@@ -528,6 +865,9 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
                 if audit_id is None:
                     raise RuntimeError('Журнал аудита недоступен')
                 total['org_units'] = total.get('org_units', 0) + 1
+                total['users'] = total.get('users', 0) + len(item['planned_users'])
+                for key, count in item['retained_counts'].items():
+                    retained[key] = retained.get(key, 0) + count
                 continue
             history = _task_history(conn, object_id) if kind == 'task' else {}
             deleted_counts = dict(item['counts'])
@@ -543,6 +883,10 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
                 for unit in sorted(item['related_units'],
                                    key=lambda value: depth(int(value['unit_id'])), reverse=True):
                     unit_id = int(unit['unit_id'])
+                    planned_unit = next(value for value in item['planned_units']
+                                        if value['id'] == unit_id)
+                    for user in planned_unit['planned_users']:
+                        _delete_planned_user(conn, user, actor_user_id)
                     unit_preview = preview_unit_in_conn(conn, unit_id, lock=True)
                     if not unit_preview['can_delete']:
                         raise ValueError(f"Подразделение ID {unit_id} больше не готово к удалению: "
@@ -557,7 +901,7 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
                         raise RuntimeError('Журнал аудита недоступен')
                     _archive(conn, deletion_id, 'org_units', str(unit_id),
                              unit_preview['unit'], 'REMOVED')
-                deleted_counts = {'deps_group': 1, 'org_units': len(item['related_units'])}
+                deleted_counts = dict(item['counts'])
             if kind == 'task':
                 _archive(conn, deletion_id, 'tasks', str(object_id), row, 'REMOVED')
                 keys = {'task_reports': 'report_id', 'task_events': 'audit_id',
@@ -574,6 +918,7 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
                     WHERE related_task_id=:id AND status='PENDING' '''), {'id': object_id})
             if kind == 'user':
                 _retain_user_application_history(conn, deletion_id, row, object_id)
+                _retain_intake_link_history(conn, deletion_id, row, object_id)
             if kind == 'medical_specialty':
                 # Snapshot all classifier facts before the narrow trigger allows
                 # their deletion. A mapping crossing a plan boundary was blocked

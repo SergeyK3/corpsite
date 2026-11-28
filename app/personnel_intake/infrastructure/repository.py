@@ -58,22 +58,34 @@ _DRAFT_COLUMNS = (
 )
 
 
-def _link_from_row(row: RowMapping | dict[str, Any]) -> IntakeLinkSnapshot:
+def _link_from_row(row: RowMapping | dict[str, Any], conn: Connection) -> IntakeLinkSnapshot:
+    original_issuer = row['issued_by_user_id']
+    if original_issuer is None:
+        original_issuer = conn.scalar(text('''SELECT original_user_id
+            FROM public.test_data_retained_user_refs
+            WHERE source_table='personnel_intake_links'
+              AND source_key=:key AND source_column='issued_by_user_id' '''),
+            {'key': str(row['link_id'])})
+    if original_issuer is None:
+        raise ValueError('Историческая атрибуция ссылки на заявление отсутствует')
+    original_revoker = row.get('revoked_by_user_id')
+    if original_revoker is None:
+        original_revoker = conn.scalar(text('''SELECT original_user_id
+            FROM public.test_data_retained_user_refs
+            WHERE source_table='personnel_intake_links'
+              AND source_key=:key AND source_column='revoked_by_user_id' '''),
+            {'key': str(row['link_id'])})
     return IntakeLinkSnapshot(
         link_id=int(row["link_id"]),
         application_id=int(row["application_id"]),
         status=str(row["status"]),
         issued_at=row["issued_at"],
-        issued_by_user_id=int(row["issued_by_user_id"]),
+        issued_by_user_id=int(original_issuer),
         expires_at=row["expires_at"],
         opened_at=row.get("opened_at"),
         submitted_at=row.get("submitted_at"),
         revoked_at=row.get("revoked_at"),
-        revoked_by_user_id=(
-            int(row["revoked_by_user_id"])
-            if row.get("revoked_by_user_id") is not None
-            else None
-        ),
+        revoked_by_user_id=int(original_revoker) if original_revoker is not None else None,
         superseded_by_link_id=(
             int(row["superseded_by_link_id"])
             if row.get("superseded_by_link_id") is not None
@@ -134,21 +146,21 @@ class SqlAlchemyPersonnelIntakeRepository:
             .returning(*_LINK_COLUMNS)
         )
         row = self._conn.execute(stmt).mappings().one()
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def get_link_by_token_hash(self, token_hash: str) -> IntakeLinkSnapshot | None:
         stmt = select(*_LINK_COLUMNS).where(PersonnelIntakeLink.token_hash == token_hash)
         row = self._conn.execute(stmt).mappings().one_or_none()
         if row is None:
             return None
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def get_link_by_id(self, link_id: int) -> IntakeLinkSnapshot | None:
         stmt = select(*_LINK_COLUMNS).where(PersonnelIntakeLink.link_id == int(link_id))
         row = self._conn.execute(stmt).mappings().one_or_none()
         if row is None:
             return None
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def get_active_link_for_application(self, application_id: int) -> IntakeLinkSnapshot | None:
         stmt = (
@@ -163,7 +175,7 @@ class SqlAlchemyPersonnelIntakeRepository:
         row = self._conn.execute(stmt).mappings().one_or_none()
         if row is None:
             return None
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def get_revocable_link_for_application(self, application_id: int) -> IntakeLinkSnapshot | None:
         stmt = (
@@ -178,7 +190,7 @@ class SqlAlchemyPersonnelIntakeRepository:
         row = self._conn.execute(stmt).mappings().one_or_none()
         if row is None:
             return None
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def get_latest_link_for_application(self, application_id: int) -> IntakeLinkSnapshot | None:
         stmt = (
@@ -190,7 +202,7 @@ class SqlAlchemyPersonnelIntakeRepository:
         row = self._conn.execute(stmt).mappings().one_or_none()
         if row is None:
             return None
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def mark_link_opened(self, link_id: int, *, opened_at: datetime) -> IntakeLinkSnapshot:
         stmt = (
@@ -204,7 +216,7 @@ class SqlAlchemyPersonnelIntakeRepository:
             .returning(*_LINK_COLUMNS)
         )
         row = self._conn.execute(stmt).mappings().one()
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def mark_link_submitted(self, link_id: int, *, submitted_at: datetime) -> IntakeLinkSnapshot:
         stmt = (
@@ -218,7 +230,7 @@ class SqlAlchemyPersonnelIntakeRepository:
             .returning(*_LINK_COLUMNS)
         )
         row = self._conn.execute(stmt).mappings().one()
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def mark_link_revoked(
         self,
@@ -244,7 +256,7 @@ class SqlAlchemyPersonnelIntakeRepository:
             .returning(*_LINK_COLUMNS)
         )
         row = self._conn.execute(stmt).mappings().one()
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def mark_link_expired(self, link_id: int, *, expired_at: datetime) -> IntakeLinkSnapshot:
         stmt = (
@@ -257,7 +269,7 @@ class SqlAlchemyPersonnelIntakeRepository:
             .returning(*_LINK_COLUMNS)
         )
         row = self._conn.execute(stmt).mappings().one()
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def get_draft_by_application_id(self, application_id: int) -> IntakeDraftSnapshot | None:
         stmt = select(*_DRAFT_COLUMNS).where(
@@ -364,7 +376,7 @@ class SqlAlchemyPersonnelIntakeRepository:
             .returning(*_LINK_COLUMNS)
         )
         row = self._conn.execute(stmt).mappings().one()
-        return _link_from_row(row)
+        return _link_from_row(row, self._conn)
 
     def rebind_draft_link(self, draft_id: int, *, link_id: int, updated_at: datetime) -> None:
         self._conn.execute(

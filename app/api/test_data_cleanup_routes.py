@@ -16,6 +16,7 @@ Kind = Literal['task', 'org_unit', 'department_group', 'medical_specialty',
 class Selection(BaseModel):
     model_config = ConfigDict(extra='forbid')
     object_ids: list[int] = Field(min_length=1, max_length=100)
+    evidence: dict[str, str] = Field(default_factory=dict)
 
 
 class MarkRequest(BaseModel):
@@ -40,7 +41,7 @@ def preview_test_data(kind: Kind, body: Selection,
                       admin: dict[str, Any] = Depends(require_sysadmin_api)) -> dict[str, Any]:
     _canonical_sysadmin(admin)
     try:
-        return cleanup.preview(kind, body.object_ids)
+        return cleanup.preview(kind, body.object_ids, body.evidence)
     except (LookupError, ValueError) as exc:
         _raise_error(exc)
 
@@ -63,6 +64,7 @@ def delete_test_data(kind: Kind, body: DeleteRequest,
     actor = _canonical_sysadmin(admin)
     try:
         return cleanup.delete(kind=kind, object_ids=body.object_ids, actor_user_id=actor,
-                              snapshot_hash=body.snapshot_hash, confirmed=body.confirmed)
+                              snapshot_hash=body.snapshot_hash, confirmed=body.confirmed,
+                              evidence=body.evidence)
     except (LookupError, ValueError) as exc:
         _raise_error(exc)

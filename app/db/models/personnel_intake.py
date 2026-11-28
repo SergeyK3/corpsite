@@ -24,7 +24,7 @@ class PersonnelIntakeLink(Base):
     issued_by_user_id = Column(
         BigInteger,
         ForeignKey("public.users.user_id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
     )
     expires_at = Column(DateTime(timezone=True), nullable=False)
     opened_at = Column(DateTime(timezone=True), nullable=True)
