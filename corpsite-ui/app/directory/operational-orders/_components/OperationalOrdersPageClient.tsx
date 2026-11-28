@@ -4,7 +4,7 @@ import * as React from "react";
 import ExportExcelButton from "@/components/ExportExcelButton";
 import { allExportPages, type ExcelTable } from "@/lib/tableExport";
 import { formatDateTime, languageCoverageLabel } from "../_lib/mappers";
-import { draftingPathLabel, workspaceStageLabel, documentStatusLabel } from "../_lib/status";
+import { draftingPathLabel, workspaceStageLabel } from "../_lib/status";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { apiAuthMe } from "@/lib/api";
@@ -13,12 +13,12 @@ import TaskOrgFiltersBar from "@/components/TaskOrgFiltersBar";
 import { readTaskOrgFiltersFromSearchParams } from "@/lib/taskOrgFilters";
 
 import {
-  listDocuments,
+  listOperationalOrderJournal,
   listWorkspaces,
   mapOoApiError,
   OO_BASE_PATH,
 } from "../_lib/api";
-import type { DocumentSummary, WorkspaceSummary } from "../_lib/types";
+import type { OperationalOrderJournalRow, WorkspaceSummary } from "../_lib/types";
 import { WORKSPACE_STAGE_FILTER_OPTIONS, DOCUMENT_STATUS_FILTER_OPTIONS } from "../_lib/status";
 import { canReviewOperationalOrderArchive, canSeeOperationalOrdersNav } from "../_lib/permissions";
 import WorkspacesTable from "./WorkspacesTable";
@@ -42,25 +42,29 @@ export default function OperationalOrdersPageClient() {
   const [me, setMe] = React.useState<MeInfo | null>(null);
   const [authLoaded, setAuthLoaded] = React.useState(false);
   const [workspaces, setWorkspaces] = React.useState<WorkspaceSummary[]>([]);
-  const [documents, setDocuments] = React.useState<DocumentSummary[]>([]);
+  const [documents, setDocuments] = React.useState<OperationalOrderJournalRow[]>([]);
   const [total, setTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const requestSequence = React.useRef(0);
   const canReadOfficialContours = Boolean(me?.is_privileged || me?.has_operational_orders_read);
   const canReviewArchive = canReviewOperationalOrderArchive(me);
+  const canReadJournal = canReadOfficialContours || canReviewArchive;
 
   const stage = searchParams.get("stage") || "";
   const docStatus = searchParams.get("doc_status") || "";
+  const journalQuery = searchParams.get("q") || "";
+  const journalDateFrom = searchParams.get("date_from") || "";
+  const journalDateTo = searchParams.get("date_to") || "";
+  const journalSource = searchParams.get("source") || "";
+  const journalOffset = Math.max(0, Number(searchParams.get("offset") || 0) || 0);
+  const [searchInput, setSearchInput] = React.useState(journalQuery);
+  React.useEffect(() => setSearchInput(journalQuery), [journalQuery]);
   const scope = searchParams.get("scope") || "all";
   const promoted = searchParams.get("promoted") || "";
   const lang = searchParams.get("lang") || "";
 
   async function loadExcel(): Promise<ExcelTable> {
-    if (tab === "documents") {
-      const rows = await allExportPages((page) => listDocuments({ status: docStatus || undefined, submitting_org_unit_id: orgFilters.org_unit_id, ...page }));
-      return { headers: ["ID", "Workspace", "Подразделение", "Статус", "Ver", "Готов к подписи", "Создан"], rows: rows.map((item) => [item.document_id, `#${item.workspace_id}`, `#${item.submitting_org_unit_id ?? "—"}`, documentStatusLabel(item.status), item.version, formatDateTime(item.ready_for_signature_at), formatDateTime(item.created_at)]) };
-    }
     const rows = await allExportPages((page) => listWorkspaces({
       stage: stage || undefined, submitting_org_unit_id: orgFilters.org_unit_id,
       record_creator_user_id: scope === "mine" && me?.user_id ? me.user_id : undefined,
@@ -81,14 +85,15 @@ export default function OperationalOrdersPageClient() {
   }, []);
 
   React.useEffect(() => {
-    if (authLoaded && me && !canReadOfficialContours && canReviewArchive && tab !== "archive-review") {
+    if (authLoaded && me && !canReadOfficialContours && canReviewArchive && tab === "workspaces") {
       router.replace(`${OO_BASE_PATH}?tab=archive-review`);
     }
   }, [authLoaded, canReadOfficialContours, canReviewArchive, me, router, tab]);
 
   const load = React.useCallback(async () => {
     if (!authLoaded) return;
-    if (tab !== "archive-review" && !canReadOfficialContours) return;
+    if (tab === "workspaces" && !canReadOfficialContours) return;
+    if (tab === "documents" && !canReadJournal) return;
     if (tab === "archive-review" && !canReadOfficialContours && !canReviewArchive) return;
     const requestId = ++requestSequence.current;
     const isCurrent = () => requestId === requestSequence.current;
@@ -101,11 +106,15 @@ export default function OperationalOrdersPageClient() {
         setDocuments([]);
         setTotal(0);
       } else if (tab === "documents") {
-        const res = await listDocuments({
+        const res = await listOperationalOrderJournal({
+          q: journalQuery || undefined,
+          date_from: journalDateFrom || undefined,
+          date_to: journalDateTo || undefined,
+          source: journalSource === "SYSTEM" || journalSource === "ARCHIVE" ? journalSource : undefined,
           status: docStatus || undefined,
           submitting_org_unit_id: orgFilters.org_unit_id ?? undefined,
-          limit: 100,
-          offset: 0,
+          limit: 50,
+          offset: journalOffset,
         });
         if (!isCurrent()) return;
         setDocuments(res.items);
@@ -138,7 +147,7 @@ export default function OperationalOrdersPageClient() {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [authLoaded, canReadOfficialContours, canReviewArchive, tab, stage, docStatus, scope, promoted, lang, orgFilters.org_unit_id, me?.user_id]);
+  }, [authLoaded, canReadOfficialContours, canReadJournal, canReviewArchive, tab, stage, docStatus, journalQuery, journalDateFrom, journalDateTo, journalSource, journalOffset, scope, promoted, lang, orgFilters.org_unit_id, me?.user_id]);
 
   React.useEffect(() => {
     void load();
@@ -146,6 +155,7 @@ export default function OperationalOrdersPageClient() {
 
   function updateParams(patch: Record<string, string | null>) {
     const params = new URLSearchParams(searchParams.toString());
+    if (tab === "documents" && !Object.hasOwn(patch, "offset")) params.delete("offset");
     for (const [key, value] of Object.entries(patch)) {
       if (!value) params.delete(key);
       else params.set(key, value);
@@ -161,7 +171,7 @@ export default function OperationalOrdersPageClient() {
     return <AccessDeniedPanel me={me} />;
   }
 
-  if (me && !canReadOfficialContours && canReviewArchive && tab !== "archive-review") {
+  if (me && !canReadOfficialContours && canReviewArchive && tab === "workspaces") {
     return <p className="text-sm text-zinc-500">Открываем архив на проверке…</p>;
   }
 
@@ -179,17 +189,15 @@ export default function OperationalOrdersPageClient() {
             >
               Рабочие проекты
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "documents"}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tab === "documents" ? "bg-blue-600 text-white" : "bg-zinc-100 dark:bg-zinc-900"}`}
-              onClick={() => updateParams({ tab: "documents" })}
-            >
-              Официальные документы
-            </button>
           </>
         ) : null}
+        {canReadJournal ? <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "documents"}
+          className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tab === "documents" ? "bg-blue-600 text-white" : "bg-zinc-100 dark:bg-zinc-900"}`}
+          onClick={() => updateParams({ tab: "documents" })}
+        >Приказы</button> : null}
         <button
           type="button"
           role="tab"
@@ -258,7 +266,26 @@ export default function OperationalOrdersPageClient() {
           </label>
         </div>
       ) : tab === "documents" ? (
-        <div className="flex flex-wrap gap-3 text-sm">
+        <div className="flex flex-wrap items-end gap-3 text-sm" aria-label="Фильтры журнала приказов">
+          <form onSubmit={(event) => { event.preventDefault(); updateParams({ q: searchInput.trim() || null }); }} className="flex items-end gap-2">
+            <label className="flex flex-col gap-1">Поиск по номеру и заголовку
+              <input type="search" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} className="rounded-md border px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900" />
+            </label>
+            <button type="submit" className="rounded-md border px-3 py-1 dark:border-zinc-700">Найти</button>
+          </form>
+          <label className="flex flex-col gap-1">Дата с
+            <input type="date" value={journalDateFrom} onChange={(event) => updateParams({ date_from: event.target.value || null })} className="rounded-md border px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900" />
+          </label>
+          <label className="flex flex-col gap-1">Дата по
+            <input type="date" value={journalDateTo} onChange={(event) => updateParams({ date_to: event.target.value || null })} className="rounded-md border px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900" />
+          </label>
+          <label className="flex flex-col gap-1">Источник
+            <select value={journalSource} onChange={(event) => updateParams({ source: event.target.value || null })} className="rounded-md border px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900">
+              <option value="">Все</option>
+              <option value="ARCHIVE">Архив</option>
+              <option value="SYSTEM">В системе</option>
+            </select>
+          </label>
           <label className="flex items-center gap-2">
             Статус
             <select
@@ -267,6 +294,7 @@ export default function OperationalOrdersPageClient() {
               onChange={(e) => updateParams({ doc_status: e.target.value || null })}
             >
               <option value="">Все</option>
+              <option value="CONFIRMED">Подтверждён</option>
               {DOCUMENT_STATUS_FILTER_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
@@ -285,6 +313,8 @@ export default function OperationalOrdersPageClient() {
         <ArchiveReviewPanel
           canReview={canReviewArchive}
           reviewerName={me.full_name?.trim() || me.login?.trim() || "Текущий пользователь"}
+          openRowId={Number(searchParams.get("row_id")) || null}
+          onCloseRow={() => updateParams({ row_id: null })}
         />
       ) : tab === "workspaces" ? (
         <>
@@ -294,9 +324,13 @@ export default function OperationalOrdersPageClient() {
         </>
       ) : (
         <>
-          <ExportExcelButton load={loadExcel} filename="Производственные_приказы.xlsx" disabled={loading || !!error} />
-          <p className="text-xs text-zinc-500">Всего: {total}</p>
+          <p className="text-xs text-zinc-500">Всего: {total}. Архивные записи не имеют привязки к подразделению и при выборе подразделения не показываются.</p>
           <DocumentsTable items={documents} loading={loading} />
+          <nav aria-label="Страницы журнала приказов" className="flex items-center gap-3 text-sm">
+            <button type="button" disabled={loading || journalOffset === 0} onClick={() => updateParams({ offset: String(Math.max(0, journalOffset - 50)) })} className="rounded-md border px-3 py-1 disabled:opacity-50">Назад</button>
+            <span>Страница {Math.floor(journalOffset / 50) + 1} из {Math.max(1, Math.ceil(total / 50))}</span>
+            <button type="button" disabled={loading || journalOffset + documents.length >= total} onClick={() => updateParams({ offset: String(journalOffset + 50) })} className="rounded-md border px-3 py-1 disabled:opacity-50">Далее</button>
+          </nav>
         </>
       )}
     </div>

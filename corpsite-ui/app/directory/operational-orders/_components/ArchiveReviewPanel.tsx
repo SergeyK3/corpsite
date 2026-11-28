@@ -1,5 +1,6 @@
 "use client";
 
+
 import * as React from "react";
 import ExportExcelButton from "@/components/ExportExcelButton";
 import { allExportPages, type ExcelTable } from "@/lib/tableExport";
@@ -28,11 +29,11 @@ const REVIEW_STATE_LABELS = Object.fromEntries(
 ) as Record<ArchiveInitialReviewState, string>;
 
 export const REVIEW_OUTCOME_LABELS: Record<ArchiveReviewOutcome, string> = {
-  CONFIRMED: "Реквизиты приказа подтверждены",
+  CONFIRMED: "Приказ нашей организации подтверждён",
   NEEDS_CLARIFICATION: "Требуется дополнительное уточнение",
   DRAFT_ORDER: "Проект или предварительная версия приказа",
   ORDER_ANNEX: "Приложение к приказу",
-  SUPPORTING_DOCUMENT: "Документ-основание или сопроводительный документ",
+  SUPPORTING_DOCUMENT: "Внешний приказ, основание или сопроводительный документ",
   DUPLICATE: "Дубль",
   NOT_AN_ORDER: "Не относится к приказам",
 };
@@ -40,10 +41,10 @@ export const REVIEW_OUTCOME_LABELS: Record<ArchiveReviewOutcome, string> = {
 const REVIEW_OUTCOME_OPTIONS: Array<{ value: ArchiveReviewOutcomeFilter; label: string }> = [
   { value: "UNREVIEWED", label: "Не проверено" },
   { value: "NEEDS_CLARIFICATION", label: "Требуется уточнение" },
-  { value: "CONFIRMED", label: "Реквизиты подтверждены" },
+  { value: "CONFIRMED", label: "Наш приказ подтверждён" },
   { value: "DRAFT_ORDER", label: "Проект/предварительная версия" },
   { value: "ORDER_ANNEX", label: "Приложение" },
-  { value: "SUPPORTING_DOCUMENT", label: "Документ-основание/сопроводительный" },
+  { value: "SUPPORTING_DOCUMENT", label: "Внешний/сопроводительный документ" },
   { value: "DUPLICATE", label: "Дубль" },
   { value: "NOT_AN_ORDER", label: "Не относится к приказам" },
 ];
@@ -75,9 +76,13 @@ const EMPTY_FILTERS: Filters = {
 export default function ArchiveReviewPanel({
   canReview,
   reviewerName = "Текущий пользователь",
+  openRowId,
+  onCloseRow,
 }: {
   canReview: boolean;
   reviewerName?: string;
+  openRowId?: number | null;
+  onCloseRow?: () => void;
 }) {
   const [filters, setFilters] = React.useState<Filters>(EMPTY_FILTERS);
   const [page, setPage] = React.useState(0);
@@ -87,6 +92,15 @@ export default function ArchiveReviewPanel({
   const [reloadToken, setReloadToken] = React.useState(0);
   const [selectedRowId, setSelectedRowId] = React.useState<number | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (openRowId && Number.isSafeInteger(openRowId) && openRowId > 0) setSelectedRowId(openRowId);
+  }, [openRowId]);
+
+  function closeRow() {
+    setSelectedRowId(null);
+    if (openRowId) onCloseRow?.();
+  }
 
   async function loadExcel(): Promise<ExcelTable> {
     const rows = await allExportPages((page) => listArchiveReview({
@@ -300,7 +314,7 @@ export default function ArchiveReviewPanel({
           rowId={selectedRowId}
           canReview={canReview}
           reviewerName={reviewerName}
-          onClose={() => setSelectedRowId(null)}
+          onClose={closeRow}
           onSaved={(saved) => {
             setData((current) => current ? {
               ...current,
@@ -312,7 +326,7 @@ export default function ArchiveReviewPanel({
                 version: saved.version,
               } : item),
             } : current);
-            setSelectedRowId(null);
+            closeRow();
             setNotice(`Проверка Excel-строки ${saved.excel_row} сохранена.`);
             setReloadToken((value) => value + 1);
           }}

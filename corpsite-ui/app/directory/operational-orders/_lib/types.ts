@@ -191,6 +191,23 @@ export type DocumentSummary = {
   ready_for_signature_by_user_id: number | null;
 };
 
+export type OperationalOrderJournalRow = {
+  source: "SYSTEM" | "ARCHIVE";
+  record_id: number;
+  order_number: string | null;
+  order_date: string | null;
+  title: string | null;
+  status: string;
+  submitting_org_unit_id: number | null;
+};
+
+export type OperationalOrderJournalResponse = {
+  items: OperationalOrderJournalRow[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
 export type DocumentVersion = {
   id: number;
   document_id: number;

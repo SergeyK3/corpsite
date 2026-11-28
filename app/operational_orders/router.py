@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -131,8 +132,10 @@ from app.operational_orders.schemas.archive_review import (
     ArchiveReviewOutcomeFilter,
     ArchiveReviewUpdateIn,
 )
+from app.operational_orders.schemas.journal import JournalListOut
 from app.operational_orders.services import draft_intake_service as svc
 from app.operational_orders.services import archive_review_service as archive_review_svc
+from app.operational_orders.services import journal_service as journal_svc
 from app.operational_orders.services import editorial_workflow_service as editorial_svc
 from app.operational_orders.services import promotion_service as promotion_svc
 from app.operational_orders.services import lifecycle_service as lifecycle_svc
@@ -141,6 +144,43 @@ from app.operational_orders.schemas import mappers
 
 router = APIRouter(prefix="/api/operational-orders", tags=["operational-orders"])
 PERMISSION_ARCHIVE_REVIEW = "OPERATIONAL_ORDER_ARCHIVE_REVIEW"
+
+
+@router.get("/journal", response_model=JournalListOut)
+def list_journal_endpoint(
+    q: str | None = Query(default=None, max_length=200),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    source: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    submitting_org_unit_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    user_id = _require_user_id(user)
+    can_read_documents = is_privileged(user) or has_any_operational_orders_read(user)
+    can_read_archive = can_read_documents or has_admin_permission(user_id, PERMISSION_ARCHIVE_REVIEW)
+    if not can_read_archive:
+        raise HTTPException(status_code=403, detail={"code": "OO_FORBIDDEN", "message": "Access denied."})
+    try:
+        scope = resolve_user_scope_unit_ids(user) if can_read_documents else set()
+        result = call_service(
+            journal_svc.list_journal,
+            search=q,
+            date_from=date_from,
+            date_to=date_to,
+            source=source,
+            status=status,
+            submitting_org_unit_id=submitting_org_unit_id,
+            scope_unit_ids=sorted(scope) if scope is not None else None,
+            include_documents=can_read_documents,
+            limit=limit,
+            offset=offset,
+        )
+        return JournalListOut.model_validate(result)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
 
 
 def _require_user_id(user: dict[str, Any]) -> int:

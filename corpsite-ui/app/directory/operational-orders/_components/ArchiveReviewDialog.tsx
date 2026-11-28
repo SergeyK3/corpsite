@@ -10,16 +10,17 @@ import type {
 } from "../_lib/types";
 
 const OUTCOMES: Array<{ value: ArchiveReviewOutcome; label: string }> = [
-  { value: "CONFIRMED", label: "Реквизиты приказа подтверждены" },
+  { value: "CONFIRMED", label: "Приказ нашей организации подтверждён" },
   { value: "NEEDS_CLARIFICATION", label: "Требуется дополнительное уточнение" },
   { value: "DRAFT_ORDER", label: "Проект или предварительная версия приказа" },
   { value: "ORDER_ANNEX", label: "Приложение к приказу" },
-  { value: "SUPPORTING_DOCUMENT", label: "Документ-основание или сопроводительный документ" },
+  { value: "SUPPORTING_DOCUMENT", label: "Внешний приказ, основание или сопроводительный документ" },
   { value: "DUPLICATE", label: "Дубль" },
   { value: "NOT_AN_ORDER", label: "Документ не относится к приказам" },
 ];
 
 const OUTCOME_HINTS: Partial<Record<ArchiveReviewOutcome, string>> = {
+  CONFIRMED: "Подтверждайте только приказ, изданный нашей организацией. Приказ или распоряжение вышестоящей организации выберите как сопроводительный документ.",
   DRAFT_ORDER: "Укажите, почему файл признан проектом или предварительной версией.",
   ORDER_ANNEX: "По возможности укажите приказ, к которому относится приложение.",
   SUPPORTING_DOCUMENT: "Укажите вид основания или сопроводительного документа.",
@@ -208,6 +209,7 @@ export default function ArchiveReviewDialog({
               {showConfirmedFields ? (
                 <>
                   <p className="sm:col-span-2 text-sm text-zinc-500">Введите подтверждённые тип документа, номер, дату и название приказа.</p>
+                  <p className="sm:col-span-2 text-sm text-zinc-500">Для включения в журнал тип должен быть «Приказ» или «Бұйрық».</p>
                   <TextField label="Подтверждённый тип документа" value={form.documentType} maxLength={200} onChange={(documentType) => setForm({ ...form, documentType })} />
                   <TextField label="Подтверждённый номер" value={form.orderNumber} maxLength={100} onChange={(orderNumber) => setForm({ ...form, orderNumber })} />
                   <label className="flex flex-col gap-1 text-sm">Подтверждённая дата

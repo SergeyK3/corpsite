@@ -202,7 +202,7 @@ describe("ArchiveReviewPanel", () => {
     mockedListArchiveReview.mockResolvedValueOnce(response({ items: [reviewed], total: 1 }));
     render(<ArchiveReviewPanel />);
 
-    expect(await screen.findByText("Документ-основание или сопроводительный документ")).toBeTruthy();
+    expect(await screen.findByText("Внешний приказ, основание или сопроводительный документ")).toBeTruthy();
     expect(screen.getByText(/Проверил: Кадровый регистратор,/)).toBeTruthy();
     expect(screen.queryByText("SUPPORTING_DOCUMENT")).toBeNull();
   });

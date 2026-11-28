@@ -12,6 +12,7 @@ import type {
   DocumentDetail,
   DocumentListResponse,
   DocumentLocalization,
+  OperationalOrderJournalResponse,
   EditorialPackageValidation,
   PartyReference,
   PromotionResult,
@@ -86,6 +87,17 @@ export type DocumentListParams = {
   offset?: number;
 };
 
+export type JournalListParams = {
+  q?: string;
+  date_from?: string;
+  date_to?: string;
+  source?: "SYSTEM" | "ARCHIVE";
+  status?: string;
+  submitting_org_unit_id?: number;
+  limit?: number;
+  offset?: number;
+};
+
 export type ArchiveReviewParams = {
   search?: string;
   initial_review_state?: ArchiveInitialReviewState;
@@ -118,6 +130,10 @@ export async function getWorkspace(workspaceId: number): Promise<WorkspaceDetail
 
 export async function listDocuments(params: DocumentListParams = {}): Promise<DocumentListResponse> {
   return requestJson(`${OO_API_PREFIX}/documents${buildQuery(params)}`);
+}
+
+export async function listOperationalOrderJournal(params: JournalListParams = {}): Promise<OperationalOrderJournalResponse> {
+  return requestJson(`${OO_API_PREFIX}/journal${buildQuery(params)}`);
 }
 
 export async function listArchiveReview(params: ArchiveReviewParams = {}): Promise<ArchiveReviewResponse> {
