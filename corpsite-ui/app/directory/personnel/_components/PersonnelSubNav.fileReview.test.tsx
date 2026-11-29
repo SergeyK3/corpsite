@@ -24,8 +24,8 @@ describe("Personnel file review navigation", () => {
     expect(parent).toHaveAttribute("aria-current", "page");
     expect(parent).toHaveClass("bg-blue-600", "text-white");
     const nested = screen.getByRole("navigation", { name: "Личные карточки" });
-    expect(nested.querySelectorAll("a")).toHaveLength(3);
-    expect(Array.from(nested.querySelectorAll("a"), (link) => link.textContent)).toEqual(["Список карточек", "Проверка карточек", "Отчёты"]);
+    expect(nested.querySelectorAll("a")).toHaveLength(4);
+    expect(Array.from(nested.querySelectorAll("a"), (link) => link.textContent)).toEqual(["Список карточек", "Проверка карточек", "Заявки сотрудников", "Отчёты"]);
     const review = screen.getByRole("link", { name: "Проверка карточек" });
     expect(review).toHaveAttribute("href", pathname);
     expect(review).toHaveAttribute("aria-current", "page");
