@@ -218,18 +218,8 @@ def test_missing_hire_application_requires_archived_provenance() -> None:
 
 
 def test_reviewed_card_json_history_is_retained_and_pending_is_blocked() -> None:
-    # The pinned cleanup branch predates selfcard002. Create that migration's
-    # relevant cross-branch table shape after the runner applies its own graph.
+    # The integrated migration graph supplies the real reviewed-card schema.
     with engine.begin() as conn:
-        conn.execute(text('''CREATE TABLE public.person_card_change_requests (
-            request_id uuid PRIMARY KEY,
-            person_id bigint NOT NULL REFERENCES public.persons(person_id),
-            employee_context_id bigint REFERENCES public.employees(employee_id),
-            section text NOT NULL, request_kind text NOT NULL,
-            current jsonb NOT NULL DEFAULT '{}'::jsonb,
-            proposed jsonb NOT NULL, status text NOT NULL,
-            submitted_by bigint NOT NULL REFERENCES public.users(user_id)
-        )'''))
         actor_id = int(conn.scalar(text('SELECT user_id FROM users ORDER BY user_id LIMIT 1')))
         person_id = int(conn.scalar(text('''INSERT INTO persons(full_name,match_key)
             VALUES ('Reviewed card test',:key) RETURNING person_id'''),

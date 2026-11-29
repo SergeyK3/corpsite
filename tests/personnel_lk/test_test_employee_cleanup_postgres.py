@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from app.auth import get_current_user
 from app.db.engine import engine
@@ -362,6 +363,15 @@ def test_reviewer_history_of_another_employee_is_preserved(sample):
             {"id": relative_request, "reviewer": reviewer})
     cleanup.mark_employee(employee_id=target, actor_user_id=sample["admin"]["user_id"],
                           confirmed_name=sample["name"], evidence="Isolated reviewer with unrelated employee history")
+    for table, request_id in (("person_card_change_events", card_request),
+                              ("person_relative_change_events", relative_request)):
+        with pytest.raises(DBAPIError, match="append only"):
+            with engine.begin() as conn:
+                conn.execute(text("SELECT set_config('corpsite.test_employee_cleanup','on',true)"))
+                conn.execute(text("SELECT set_config('corpsite.test_employee_cleanup_deletion_id',:id,true)"),
+                             {"id": str(uuid4())})
+                conn.execute(text(f"UPDATE {table} SET actor_id=NULL WHERE request_id=:id"),
+                             {"id": request_id})
     plan = cleanup.preview(employee_id=target, actor_user_id=sample["admin"]["user_id"])
     assert plan["can_delete"], plan["blockers"]
     assert plan["retained_counts"]["person_contacts"] == 1
@@ -391,6 +401,67 @@ def test_reviewer_history_of_another_employee_is_preserved(sample):
               ('person_card_change_requests','person_card_change_events',
                'person_relative_change_requests','person_relative_change_events',
                'person_contacts','employee_identities')"""), {"id": result["deletion_id"]}) == 6
+
+
+def test_owned_review_events_require_exact_archive_before_delete(sample):
+    person_id = sample["person_id"]
+    employee_id = sample["employee_id"]
+    actor = sample["admin"]["user_id"]
+    card_request, relative_request = uuid4(), uuid4()
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO person_card_change_requests
+            (request_id,person_id,employee_context_id,section,request_kind,current,proposed,
+             status,revision,submitted_by,decided_by,reason)
+            VALUES (:id,:person,:employee,'contacts','addition','{}'::jsonb,'{}'::jsonb,
+                    'approved',1,:actor,:actor,'Isolated review')"""),
+            {"id": card_request, "person": person_id, "employee": employee_id, "actor": actor})
+        card_event = conn.scalar(text("""INSERT INTO person_card_change_events
+            (request_id,actor_id,action,detail)
+            VALUES (:id,:actor,'approved','{}'::jsonb) RETURNING event_id"""),
+            {"id": card_request, "actor": actor})
+        conn.execute(text("""INSERT INTO person_relative_change_requests
+            (request_id,person_id,request_kind,proposed,status,revision,
+             submitted_by,decided_by,reason)
+            VALUES (:id,:person,'addition','{}'::jsonb,'approved',1,
+                    :actor,:actor,'Isolated review')"""),
+            {"id": relative_request, "person": person_id, "actor": actor})
+        relative_event = conn.scalar(text("""INSERT INTO person_relative_change_events
+            (request_id,actor_id,action,detail)
+            VALUES (:id,:actor,'approved','{}'::jsonb) RETURNING event_id"""),
+            {"id": relative_request, "actor": actor})
+
+    cleanup.mark_employee(employee_id=employee_id, actor_user_id=actor,
+                          confirmed_name=sample["name"],
+                          evidence="Isolated reviewed-card owner created by pytest")
+    for table, event_id in (("person_card_change_events", card_event),
+                            ("person_relative_change_events", relative_event)):
+        with pytest.raises(DBAPIError, match="append only"):
+            with engine.begin() as conn:
+                conn.execute(text("SELECT set_config('corpsite.test_employee_cleanup','on',true)"))
+                conn.execute(text("SELECT set_config('corpsite.test_employee_cleanup_deletion_id',:id,true)"),
+                             {"id": str(uuid4())})
+                conn.execute(text(f"DELETE FROM {table} WHERE event_id=:id"), {"id": event_id})
+
+    plan = cleanup.preview(employee_id=employee_id, actor_user_id=actor)
+    assert plan["can_delete"], plan["blockers"]
+    result = cleanup.execute(employee_id=employee_id, actor_user_id=actor,
+                             confirmation="\u0423\u0414\u0410\u041b\u0418\u0422\u042c",
+                             expected_snapshot_hash=plan["snapshot_hash"])
+    with engine.connect() as conn:
+        snapshots = conn.execute(text("""SELECT source_table,disposition
+            FROM test_employee_history_snapshots
+            WHERE deletion_id=CAST(:id AS uuid) AND source_table IN
+              ('person_card_change_requests','person_card_change_events',
+               'person_relative_change_requests','person_relative_change_events')"""),
+            {"id": result["deletion_id"]}).all()
+        assert sorted(snapshots) == sorted([
+            ("person_card_change_requests", "REMOVED"),
+            ("person_card_change_events", "REMOVED"),
+            ("person_relative_change_requests", "REMOVED"),
+            ("person_relative_change_events", "REMOVED"),
+        ])
+        assert conn.scalar(text("SELECT count(*) FROM persons WHERE person_id=:id"),
+                           {"id": person_id}) == 0
 
 
 def test_photo_file_is_removed_after_commit(sample, tmp_path, monkeypatch):

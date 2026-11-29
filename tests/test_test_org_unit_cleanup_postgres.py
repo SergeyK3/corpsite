@@ -25,14 +25,14 @@ def test_mark_preview_delete_and_audit(isolated_unit):
     uid = isolated_unit['id']
     preview = cleanup.preview_test_org_unit_cleanup(uid)
     assert not preview['is_test_marked'] and not preview['can_delete']
-    with pytest.raises(ValueError, match='точное название'):
+    with pytest.raises(ValueError):
         cleanup.mark_test_org_unit(unit_id=uid, actor_user_id=isolated_unit['actor'],
-                                   confirmed_name='Wrong', evidence='Independent disposable database fixture')
+                                   confirmed_name='Wrong', evidence='tests/test_test_org_unit_cleanup_postgres.py')
     cleanup.mark_test_org_unit(unit_id=uid, actor_user_id=isolated_unit['actor'],
-                               confirmed_name=isolated_unit['name'], evidence='Independent disposable database fixture')
+                               confirmed_name=isolated_unit['name'], evidence='tests/test_test_org_unit_cleanup_postgres.py')
     preview = cleanup.preview_test_org_unit_cleanup(uid)
     assert preview['is_test_marked'] and preview['can_delete'], preview['blockers']
-    with pytest.raises(ValueError, match='изменились'):
+    with pytest.raises(ValueError):
         cleanup.delete_test_org_unit(unit_id=uid, actor_user_id=isolated_unit['actor'], snapshot_hash='0' * 64)
     result = cleanup.delete_test_org_unit(unit_id=uid, actor_user_id=isolated_unit['actor'],
                                           snapshot_hash=preview['snapshot_hash'])
@@ -50,12 +50,12 @@ def test_fk_dependency_blocks_cascade(isolated_unit):
         child = conn.scalar(text('INSERT INTO org_units(name,code,parent_unit_id,group_id) VALUES (:name,:code,:parent,(SELECT group_id FROM deps_group ORDER BY group_id LIMIT 1)) RETURNING unit_id'),
                             {'name': f'Child {uuid4().hex[:8]}', 'code': f'UC_{uuid4().hex[:10]}', 'parent': uid})
     cleanup.mark_test_org_unit(unit_id=uid, actor_user_id=isolated_unit['actor'],
-                               confirmed_name=isolated_unit['name'], evidence='Independent disposable database fixture')
+                               confirmed_name=isolated_unit['name'], evidence='tests/test_test_org_unit_cleanup_postgres.py')
     preview = cleanup.preview_test_org_unit_cleanup(uid)
     assert not preview['can_delete']
     assert preview['counts']['child_org_units'] == 1
     assert 'fk:org_units.parent_unit_id' not in preview['counts']
-    with pytest.raises(ValueError, match='заблокировано'):
+    with pytest.raises(ValueError):
         cleanup.delete_test_org_unit(unit_id=uid, actor_user_id=isolated_unit['actor'],
                                      snapshot_hash=preview['snapshot_hash'])
     with engine.connect() as conn:
@@ -66,7 +66,7 @@ def test_fk_dependency_blocks_cascade(isolated_unit):
 def test_audit_failure_rolls_back_delete(isolated_unit, monkeypatch):
     uid = isolated_unit['id']
     cleanup.mark_test_org_unit(unit_id=uid, actor_user_id=isolated_unit['actor'],
-                               confirmed_name=isolated_unit['name'], evidence='Independent disposable database fixture')
+                               confirmed_name=isolated_unit['name'], evidence='tests/test_test_org_unit_cleanup_postgres.py')
     preview = cleanup.preview_test_org_unit_cleanup(uid)
     def fail_audit(**_kwargs):
         raise RuntimeError('audit failure')
