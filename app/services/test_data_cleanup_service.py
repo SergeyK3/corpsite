@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from typing import Any
 from uuid import uuid4
@@ -27,6 +28,19 @@ KINDS = {
     'user': ('USER', 'users', 'user_id', 'full_name'),
     'classifier_entry': ('CLASSIFIER_ENTRY', 'certificate_classifier_entries', 'entry_id', 'specialty_name'),
 }
+
+# Rows owned by a unit may be archived and removed without deleting the
+# position or user they point to. Applications and PPR placement are different:
+# they belong to a person and always remain blockers of unit deletion.
+UNIT_OWNED_REFERENCES = (
+    ('hire_approval_mode_audit', 'audit_id', 'unit_id',
+     'fk:hire_approval_mode_audit.unit_id'),
+    ('hire_approval_unit_modes', 'unit_id', 'unit_id',
+     'fk:hire_approval_unit_modes.unit_id'),
+    ('org_unit_allowed_positions', 'org_unit_allowed_position_id', 'org_unit_id',
+     'fk:org_unit_allowed_positions.org_unit_id'),
+    ('org_unit_managers', 'manager_id', 'unit_id', 'org_unit_managers'),
+)
 
 
 def _user_guard(conn: Connection, row: dict[str, Any]) -> list[str]:
@@ -171,6 +185,56 @@ def _fk_counts(conn: Connection, table: str, object_id: int) -> dict[str, int]:
     return counts
 
 
+def _unit_owned_rows(conn: Connection, unit_id: int,
+                     *, lock: bool = False) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for table, key, column, dependency_key in UNIT_OWNED_REFERENCES:
+        if not conn.scalar(text('SELECT to_regclass(:name)'), {'name': f'public.{table}'}):
+            continue
+        rows = conn.execute(text(f'SELECT * FROM public.{table} WHERE {column}=:id '
+                                 f'ORDER BY {key}' + (' FOR UPDATE' if lock else '')),
+                            {'id': unit_id}).mappings()
+        for mapping in rows:
+            row = dict(mapping)
+            row_id = int(row[key])
+            # A mode transition tied to an application is process history,
+            # rather than a unit-owned acceptance setting.
+            safe = not (table == 'hire_approval_mode_audit'
+                        and row.get('application_id') is not None)
+            safe = safe and not _fk_counts(conn, table, row_id)
+            result.append({'table': table, 'key': key, 'id': row_id,
+                           'dependency_key': dependency_key,
+                           'digest': _hash(row), 'safe': safe})
+    return result
+
+
+def _specialty_card_requests(conn: Connection, specialty_id: int,
+                             *, lock: bool = False) -> list[dict[str, Any]]:
+    """Find logical references in reviewed-card JSON without rewriting history."""
+    if not conn.scalar(text("SELECT to_regclass('public.person_card_change_requests')")):
+        return []
+    rows = conn.execute(text('''SELECT * FROM public.person_card_change_requests
+        WHERE current->>'medical_specialty_id'=:id
+           OR proposed->>'medical_specialty_id'=:id
+        ORDER BY request_id''' + (' FOR UPDATE' if lock else '')),
+        {'id': str(specialty_id)}).mappings()
+    result = []
+    for mapping in rows:
+        row = dict(mapping)
+        snapshots = [value for value in (row.get('current'), row.get('proposed'))
+                     if isinstance(value, dict)
+                     and str(value.get('medical_specialty_id')) == str(specialty_id)]
+        # Approved requests are immutable, self-contained history only if
+        # every referenced snapshot carries its own specialty display value.
+        retained = (row.get('status') == 'approved' and bool(snapshots)
+                    and all(str(value.get('specialty') or '').strip()
+                            for value in snapshots))
+        result.append({'request_id': str(row['request_id']),
+                       'status': row.get('status'), 'digest': _hash(row),
+                       'retained': retained})
+    return result
+
+
 def _task_history(conn: Connection, task_id: int) -> dict[str, list[dict[str, Any]]]:
     queries = {
         'task_reports': ('SELECT * FROM public.task_reports WHERE task_id=:id ORDER BY report_id',
@@ -193,6 +257,68 @@ def _task_history(conn: Connection, task_id: int) -> dict[str, list[dict[str, An
     for table, (query, _) in queries.items():
         result[table] = [dict(row) for row in conn.execute(text(query), {'id': task_id}).mappings()]
     return result
+
+
+def _electronic_hire_source_context(conn: Connection, row: dict[str, Any]) -> dict[str, Any]:
+    """Expose surviving source history without treating it as test provenance."""
+    if row.get('source_kind') != 'electronic_hire':
+        return {}
+    match = re.fullmatch(r'Электронное заявление №\s*(\d+)',
+                         str(row.get('source_note') or '').strip())
+    if not match:
+        return {}
+    application_id = int(match[1])
+    context: dict[str, Any] = {'application_id': application_id}
+    context['application_exists'] = bool(conn.scalar(text('''SELECT 1
+        FROM public.personnel_applications WHERE application_id=:id'''),
+        {'id': application_id}))
+    archive_tables = [table for table in ('test_data_history_snapshots',
+                      'test_employee_history_snapshots')
+                      if conn.scalar(text('SELECT to_regclass(:name)'),
+                                     {'name': f'public.{table}'})]
+    context['archived_application_rows'] = sum(int(conn.scalar(text(f'''SELECT count(*)
+        FROM public.{table} WHERE source_table='personnel_applications'
+          AND source_key=:id'''), {'id': str(application_id)}) or 0)
+        for table in archive_tables)
+    if context['application_exists']:
+        return context
+    prefix = 'Согласовать приём: '
+    title = str(row.get('title') or '')
+    if not title.startswith(prefix):
+        return context
+    persons = conn.execute(text('''SELECT p.person_id,e.event_id
+        FROM public.persons p
+        JOIN public.personnel_record_metadata m ON m.person_id=p.person_id
+        JOIN public.personnel_record_events e ON e.person_id=p.person_id
+        WHERE p.full_name=:name AND p.created_at=:created
+          AND m.created_at=:created AND e.event_at=:created
+          AND e.event_type='PPR_CREATED' ORDER BY p.person_id,e.event_id'''),
+        {'name': title[len(prefix):], 'created': row['created_at']}).mappings().all()
+    if len(persons) == 1:
+        person_id = int(persons[0]['person_id'])
+        context['matching_person_id'] = person_id
+        context['ppr_created_event_id'] = int(persons[0]['event_id'])
+        archived_match = sum(int(conn.scalar(text(f'''SELECT count(*)
+            FROM public.{table} WHERE source_table='personnel_applications'
+              AND source_key=:app AND row_snapshot->>'person_id'=:person'''),
+            {'app': str(application_id), 'person': str(person_id)}) or 0)
+            for table in archive_tables)
+        provenance = conn.execute(text('''SELECT provenance_id,provenance_state,
+            expires_at,source_artifact_hash FROM public.test_personnel_provenance
+            WHERE target_type='APPLICATION' AND target_id=:app
+              AND environment=:environment
+            ORDER BY provenance_version DESC LIMIT 1'''),
+            {'app': application_id,
+             'environment': (os.getenv('APP_ENV') or 'dev').strip().lower()}
+            ).mappings().one_or_none()
+        if (archived_match and provenance and provenance['provenance_state'] == 'ACTIVE'
+                and (provenance['expires_at'] is None
+                     or provenance['expires_at'] > conn.scalar(text('SELECT now()')))):
+            context['verified_test_origin'] = (
+                f"Заявление №{application_id}: test_personnel_provenance "
+                f"ID {provenance['provenance_id']}, архивный снимок заявителя "
+                f"ID {person_id}, событие PPR_CREATED ID {persons[0]['event_id']}")
+    return context
 
 
 def _safe_intake_links(conn: Connection, user_id: int) -> tuple[list[dict[str, Any]], list[str]]:
@@ -229,6 +355,7 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
         unit = preview_unit_in_conn(conn, object_id, lock=lock)
         counts = dict(unit['counts'])
         blockers.extend(unit['blockers'])
+        detail['owned_unit_rows'] = _unit_owned_rows(conn, object_id, lock=lock)
         users = [dict(r) for r in conn.execute(text('''SELECT user_id,full_name,login,employee_id,is_active
             FROM public.users WHERE unit_id=:id ORDER BY user_id'''), {'id': object_id}).mappings()]
         for user in users:
@@ -293,6 +420,15 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
         blockers.extend(f'{key}: {amount}' for key, amount in counts.items())
     elif kind == 'medical_specialty':
         counts = _fk_counts(conn, table, object_id)
+        card_requests = _specialty_card_requests(conn, object_id, lock=lock)
+        detail['card_requests'] = card_requests
+        historical = sum(bool(request['retained']) for request in card_requests)
+        unresolved = len(card_requests) - historical
+        if historical:
+            retained['person_card_change_requests'] = historical
+        if unresolved:
+            counts['person_card_change_requests'] = unresolved
+            blockers.append(f'Заявки на изменение личной карточки: {unresolved}')
         has_classifier = conn.scalar(text("SELECT to_regclass('public.certificate_classifier_entries') IS NOT NULL"))
         entries = [dict(r) for r in conn.execute(text('''SELECT e.*,d.code edition_code,
             d.source_reference edition_source,d.created_at edition_created_at
@@ -406,6 +542,7 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
     elif kind == 'task':
         history = _task_history(conn, object_id)
         detail['history'] = history
+        detail['source_context'] = _electronic_hire_source_context(conn, row)
         counts = {'tasks': 1, **{table: len(items) for table, items in history.items()
                                if items and table != 'notifications'}}
         retained = {table: len(items) for table, items in history.items() if items}
@@ -454,6 +591,7 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
     # the immutable deletion archive after execution.
     if kind == 'task':
         detail = {'origin_warning': detail.get('origin_warning'),
+                  'source_context': detail.get('source_context'),
                   'reports_with_files': sum(bool(str(r.get('report_link') or '').strip())
                                             for r in history['task_reports'])}
     return {'kind': kind, 'id': object_id, 'name': name, 'is_test_marked': marked,
@@ -467,6 +605,8 @@ def _planned_one(conn: Connection, kind: str, object_id: int,
     item = _preview_one(conn, kind, object_id, lock=lock)
     details = item['details']
     proof = details.get('origin_evidence')
+    if kind == 'task':
+        proof = details.get('source_context', {}).get('verified_test_origin')
     if kind == 'medical_specialty' and not proof:
         entries = details.get('classifier_entries', [])
         if entries and all(entry['is_test_marked'] or _classifier_evidence(entry)
@@ -483,6 +623,7 @@ def _planned_one(conn: Connection, kind: str, object_id: int,
     item['blocked_counts'] = {}
     item['planned_users'] = []
     item['planned_units'] = []
+    item['planned_unit_rows'] = []
     marker_messages = ('Тестовое происхождение записи ещё не подтверждено',
         'Тестовое происхождение подразделения не подтверждено',
         'Для ранее отмеченного подразделения требуется независимое основание тестового происхождения')
@@ -498,6 +639,17 @@ def _planned_one(conn: Connection, kind: str, object_id: int,
             or value.startswith('Связанные учётные записи требуют'))]
         counts.pop('users', None)
         counts.pop('fk:users.unit_id', None)
+        owned_rows = details.get('owned_unit_rows', [])
+        for table, _, _, dependency_key in UNIT_OWNED_REFERENCES:
+            rows = [row for row in owned_rows if row['table'] == table]
+            amount = counts.get(dependency_key)
+            if not rows or not all(row['safe'] for row in rows) or amount != len(rows):
+                continue
+            blockers = [value for value in blockers
+                        if value != f'{dependency_key}: {amount}']
+            counts.pop(dependency_key)
+            counts[table] = len(rows)
+            item['planned_unit_rows'].extend(rows)
         for user in users:
             child = _planned_one(conn, 'user', int(user['user_id']), evidence, lock=lock)
             item['planned_users'].append(child)
@@ -513,7 +665,7 @@ def _planned_one(conn: Connection, kind: str, object_id: int,
                 for app_id in user['application_ids']})
         # Every other unit dependency is a real blocker, never a promised deletion.
         for key in tuple(counts):
-            if key not in {'users'}:
+            if key not in {'users', *(row[0] for row in UNIT_OWNED_REFERENCES)}:
                 item['blocked_counts'][key] = counts.pop(key)
         counts['org_units'] = 1
     elif kind == 'department_group':
@@ -527,6 +679,11 @@ def _planned_one(conn: Connection, kind: str, object_id: int,
             needs.extend(child['needs_evidence'])
         counts['users'] = len({user['id'] for unit in item['planned_units']
                                for user in unit['planned_users']})
+        for unit in item['planned_units']:
+            for table, _, _, _ in UNIT_OWNED_REFERENCES:
+                amount = unit['counts'].get(table, 0)
+                if amount:
+                    counts[table] = counts.get(table, 0) + amount
         retired = sum(user['retained_counts'].get('personnel_intake_links', 0)
             for unit in item['planned_units'] for user in unit['planned_users'])
         if retired:
@@ -539,7 +696,8 @@ def _planned_one(conn: Connection, kind: str, object_id: int,
         if not retained['personnel_applications']:
             retained.pop('personnel_applications')
         for key in tuple(counts):
-            if key not in {'org_units', 'users'}:
+            if key not in {'org_units', 'users', 'deps_group',
+                           *(row[0] for row in UNIT_OWNED_REFERENCES)}:
                 item['blocked_counts'][key] = counts.pop(key)
         counts['deps_group'] = 1
     elif kind == 'medical_specialty':
@@ -675,6 +833,43 @@ def _archive(conn: Connection, deletion_id: str, table: str, key: str,
         VALUES (CAST(:deletion AS uuid),:table,:key,:disposition,CAST(:row AS jsonb))'''),
         {'deletion': deletion_id, 'table': table, 'key': key,
          'disposition': disposition, 'row': json.dumps(row, default=str, ensure_ascii=False)})
+
+
+def _delete_owned_unit_rows(conn: Connection, item: dict[str, Any],
+                            deletion_id: str) -> None:
+    """Move unit-owned settings to the immutable deletion archive first."""
+    for planned in item['planned_unit_rows']:
+        table, key, row_id = planned['table'], planned['key'], planned['id']
+        row = conn.execute(text(f'SELECT * FROM public.{table} WHERE {key}=:id '
+                                'FOR UPDATE'), {'id': row_id}).mappings().one_or_none()
+        if row is None or _hash(dict(row)) != planned['digest']:
+            raise ValueError('Связанная запись подразделения изменилась; обновите план')
+        _archive(conn, deletion_id, table, str(row_id), dict(row), 'REMOVED')
+        if conn.execute(text(f'DELETE FROM public.{table} WHERE {key}=:id'),
+                        {'id': row_id}).rowcount != 1:
+            raise RuntimeError('Связанная запись подразделения изменилась')
+
+
+def _generic_unit_marker(conn: Connection, item: dict[str, Any],
+                         actor_user_id: int) -> int:
+    """Link a direct unit deletion to the common append-only archive tables."""
+    marker = _marker(conn, 'org_unit', item['id'])
+    row = preview_unit_in_conn(conn, item['id'], lock=True)['unit']
+    digest = unit_digest(row)
+    if marker:
+        if marker['object_snapshot_hash'] != digest or marker['object_name'] != row['name']:
+            raise ValueError('Подтверждение подразделения устарело')
+        return int(marker['marker_id'])
+    marker_id = int(conn.scalar(text('''INSERT INTO public.test_data_marks
+        (object_kind,object_id,object_name,object_snapshot_hash,evidence,marked_by_user_id)
+        VALUES ('ORG_UNIT',:id,:name,:digest,:evidence,:actor) RETURNING marker_id'''),
+        {'id': item['id'], 'name': row['name'], 'digest': digest,
+         'evidence': item['origin_evidence'], 'actor': actor_user_id}))
+    if write_security_event(event_type='ACCESS_CHANGED', actor_user_id=actor_user_id,
+        metadata={'action': 'test_org_unit_archive_marker', 'org_unit_id': item['id'],
+                  'marker_id': marker_id}, conn=conn) is None:
+        raise RuntimeError('Журнал аудита недоступен')
+    return marker_id
 
 
 def _retain_user_application_history(conn: Connection, deletion_id: str,
@@ -857,15 +1052,31 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
                 # audited through the existing security event stream.
                 for user in item['planned_users']:
                     _delete_planned_user(conn, user, actor_user_id)
+                archive_marker_id = _generic_unit_marker(conn, item, actor_user_id)
+                conn.execute(text('''INSERT INTO public.test_data_deletion_audit
+                    (deletion_id,object_kind,object_id,object_name,marker_id,
+                     deleted_by_user_id,object_snapshot,deleted_counts,retained_counts)
+                    VALUES (CAST(:deletion AS uuid),'ORG_UNIT',:id,:name,:marker,:actor,
+                        CAST(:snapshot AS jsonb),CAST(:deleted AS jsonb),
+                        CAST(:retained AS jsonb))'''),
+                    {'deletion': deletion_id, 'id': object_id, 'name': item['name'],
+                     'marker': archive_marker_id, 'actor': actor_user_id,
+                     'snapshot': json.dumps(row, default=str, ensure_ascii=False),
+                     'deleted': json.dumps(item['counts']),
+                     'retained': json.dumps(item['retained_counts'])})
+                _delete_owned_unit_rows(conn, item, deletion_id)
+                _archive(conn, deletion_id, 'org_units', str(object_id), row, 'REMOVED')
                 _delete_org_unit_in_conn(conn, unit_id=object_id)
                 audit_id = write_security_event(event_type='ORG_UNIT_DELETED',
                     actor_user_id=actor_user_id,
                     metadata={'action': 'test_org_unit_deleted', 'org_unit_id': object_id,
-                              'marker_id': marker_id, 'before': row}, conn=conn)
+                              'marker_id': marker_id, 'deletion_id': deletion_id,
+                              'before': row}, conn=conn)
                 if audit_id is None:
                     raise RuntimeError('Журнал аудита недоступен')
-                total['org_units'] = total.get('org_units', 0) + 1
-                total['users'] = total.get('users', 0) + len(item['planned_users'])
+                deletions.append(deletion_id)
+                for key, count in item['counts'].items():
+                    total[key] = total.get(key, 0) + count
                 for key, count in item['retained_counts'].items():
                     retained[key] = retained.get(key, 0) + count
                 continue
@@ -887,6 +1098,7 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
                                         if value['id'] == unit_id)
                     for user in planned_unit['planned_users']:
                         _delete_planned_user(conn, user, actor_user_id)
+                    _delete_owned_unit_rows(conn, planned_unit, deletion_id)
                     unit_preview = preview_unit_in_conn(conn, unit_id, lock=True)
                     if not unit_preview['can_delete']:
                         raise ValueError(f"Подразделение ID {unit_id} больше не готово к удалению: "
@@ -923,6 +1135,16 @@ def delete(*, kind: str, object_ids: list[int], actor_user_id: int,
                 # Snapshot all classifier facts before the narrow trigger allows
                 # their deletion. A mapping crossing a plan boundary was blocked
                 # by the preview above.
+                for request in item['details']['card_requests']:
+                    if not request['retained']:
+                        raise ValueError('Действующая заявка на изменение карточки блокирует удаление')
+                    card_row = conn.execute(text('''SELECT * FROM
+                        public.person_card_change_requests WHERE request_id=CAST(:id AS uuid)
+                        FOR UPDATE'''), {'id': request['request_id']}).mappings().one_or_none()
+                    if card_row is None or _hash(dict(card_row)) != request['digest']:
+                        raise ValueError('История личной карточки изменилась; обновите план')
+                    _archive(conn, deletion_id, 'person_card_change_requests',
+                             request['request_id'], dict(card_row), 'RETAINED')
                 for mapping in item['details']['classifier_mappings']:
                     _archive(conn, deletion_id, 'certificate_specialty_mappings',
                              str(mapping['mapping_id']), mapping, 'REMOVED')

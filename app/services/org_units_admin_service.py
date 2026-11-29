@@ -116,12 +116,17 @@ def check_org_unit_dependencies(
               )
             """
         ),
+        "personnel_record_metadata": (
+            "SELECT COUNT(*)::int FROM public.personnel_record_metadata "
+            "WHERE intended_org_unit_id = :uid"
+        ),
     }
 
     table_by_key = {
         "child_org_units": "org_units",
         "active_employees": "employees",
         "personnel_order_items": "personnel_order_items",
+        "personnel_record_metadata": "personnel_record_metadata",
         "operational_order_draft_workspaces": "operational_order_draft_workspaces",
         "operational_order_text_provenance": "operational_order_text_provenance",
         "permission_template_contour_rule": "permission_template_contour_rule",
@@ -1016,37 +1021,18 @@ def bulk_delete_admin_org_units(
                         "is_active": True,
                         "status": "active",
                     }
-                    try:
-                        _delete_org_unit_in_conn(conn, unit_id=unit_id)
-                        _audit_org_unit_event(
-                            event_type="ORG_UNIT_DELETED",
-                            actor_user_id=int(actor_user_id),
-                            org_unit_id=unit_id,
-                            before=before,
-                            conn=conn,
-                        )
-                        deleted_ids.append(unit_id)
-                    except LookupError:
-                        failed.append(
-                            {
-                                "id": unit_id,
-                                "name": str(node["name"] or f"ID {unit_id}"),
-                                "reason_code": "NOT_FOUND",
-                                "message": _bulk_delete_failure_message(reason_code="NOT_FOUND"),
-                            }
-                        )
-                    except Exception as exc:
-                        failed.append(
-                            {
-                                "id": unit_id,
-                                "name": str(node["name"] or f"ID {unit_id}"),
-                                "reason_code": "VALIDATION_ERROR",
-                                "message": _bulk_delete_failure_message(
-                                    reason_code="VALIDATION_ERROR",
-                                    detail=str(exc),
-                                ),
-                            }
-                        )
+                    # A PostgreSQL statement error aborts the whole transaction.
+                    # Let it propagate so no in-memory success list can escape
+                    # after the database rolls back earlier deletions.
+                    _delete_org_unit_in_conn(conn, unit_id=unit_id)
+                    _audit_org_unit_event(
+                        event_type="ORG_UNIT_DELETED",
+                        actor_user_id=int(actor_user_id),
+                        org_unit_id=unit_id,
+                        before=before,
+                        conn=conn,
+                    )
+                    deleted_ids.append(unit_id)
 
     return {
         "deleted_ids": deleted_ids,
