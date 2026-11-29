@@ -119,18 +119,24 @@ function TextField({ label, value, onChange, type = "text", required = false }: 
 export function ContactsEditor({ onSaved, retry, disabled }: EditorProps) {
   const draft = useDraft({ mobile_phone: "", email: "", registration_address: "", residence_address: "" });
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [version, setVersion] = useState<number | null>(null);
   const labels = { mobile_phone: "Мобильный телефон", email: "Email", registration_address: "Адрес регистрации", residence_address: "Адрес проживания" };
 
   const load = async () => {
-    const response = await getMyContacts();
-    const source = (retry?.section === "contacts" ? retry.proposed : response.canonical ?? response.fallback ?? {}) as Record<string, unknown>;
-    const text = (key: string) => typeof source[key] === "string" ? source[key] : "";
-    draft.replace({
-      mobile_phone: text("mobile_phone"), email: text("email"),
-      registration_address: text("registration_address"), residence_address: text("residence_address"),
-    });
-    setVersion(typeof response.canonical?.version === "number" ? response.canonical.version : 0);
+    try {
+      const response = await getMyContacts();
+      const source = (retry?.section === "contacts" ? retry.proposed : response.canonical ?? response.fallback ?? {}) as Record<string, unknown>;
+      const text = (key: string) => typeof source[key] === "string" ? source[key] : "";
+      draft.replace({
+        mobile_phone: text("mobile_phone"), email: text("email"),
+        registration_address: text("registration_address"), residence_address: text("residence_address"),
+      });
+      setVersion(typeof response.canonical?.version === "number" ? response.canonical.version : 0);
+      setLoadError(false);
+    } catch {
+      setLoadError(true);
+    }
   };
   useEffect(() => { void load(); }, []); // initial self-only fetch
   useEffect(() => { if (retry?.section === "contacts") {
@@ -152,6 +158,7 @@ export function ContactsEditor({ onSaved, retry, disabled }: EditorProps) {
   };
   return <EditorCard testId="self-contacts-editor">
     <h2 className="mb-4 text-xl font-semibold text-slate-900">Контакты</h2>
+    {loadError && <p role="alert" className="mb-4 text-sm text-red-700">Контактные сведения не удалось загрузить. Обновите страницу и повторите.</p>}
     <form onSubmit={submit} className="space-y-4">
       {draft.editing && <div className="grid gap-4 md:grid-cols-2">
         <TextField label="Мобильный телефон" value={draft.values.mobile_phone} onChange={(value) => draft.change("mobile_phone", value)} />
@@ -160,7 +167,7 @@ export function ContactsEditor({ onSaved, retry, disabled }: EditorProps) {
         <TextField label="Адрес проживания" value={draft.values.residence_address} onChange={(value) => draft.change("residence_address", value)} />
       </div>}
       {draft.error && <p role="alert" className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-red-900">{draft.error}</p>}
-      {!disabled && <EditorActions editing={draft.editing} dirty={draft.dirty} busy={busy} onEdit={draft.begin} onCancel={draft.cancel} />}
+      {!disabled && !loadError && <EditorActions editing={draft.editing} dirty={draft.dirty} busy={busy} onEdit={draft.begin} onCancel={draft.cancel} />}
     </form>
   </EditorCard>;
 }

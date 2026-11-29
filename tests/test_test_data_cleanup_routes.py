@@ -35,10 +35,12 @@ def test_sysadmin_preview_uses_server_planner(client, monkeypatch):
         "user_id": 7, "role_id": 2, "is_sysadmin_assistant": False,
     }
     called = []
-    def fake_preview(kind, ids):
-        called.append((kind, ids))
+    def fake_preview(kind, ids, evidence):
+        called.append((kind, ids, evidence))
         return {"kind": kind, "items": [], "can_delete": False, "snapshot_hash": "b" * 64}
     monkeypatch.setattr(cleanup, "preview", fake_preview)
-    response = client.post("/admin/test-data-cleanup/task/preview", json={"object_ids": [42]})
+    response = client.post("/admin/test-data-cleanup/task/preview", json={
+        "object_ids": [42], "evidence": {"42": "Synthetic fixture provenance"},
+    })
     assert response.status_code == 200
-    assert called == [("task", [42])]
+    assert called == [("task", [42], {"42": "Synthetic fixture provenance"})]
