@@ -10,6 +10,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from app.db.engine import engine
+from app.services.protected_cleanup_catalog import (
+    OFFICIAL_ORG_UNIT_CODES, PROTECTED_CATALOG_MESSAGE,
+)
 from app.services.org_units_admin_service import check_org_unit_dependencies, _delete_org_unit_in_conn
 from app.services.security_audit_service import write_security_event
 
@@ -106,6 +109,8 @@ def _preview(conn: Connection, unit_id: int, *, lock: bool = False) -> dict[str,
         blockers.append("Для ранее отмеченного подразделения требуется независимое основание тестового происхождения")
     elif marker['unit_snapshot_hash'] != unit_digest or marker['unit_name'] != unit['name']:
         blockers.append("Подразделение изменилось после подтверждения тестового происхождения")
+    if str(unit.get('code') or '') in OFFICIAL_ORG_UNIT_CODES:
+        blockers = [PROTECTED_CATALOG_MESSAGE]
     blockers.extend(f"{key}: {value}" for key, value in counts.items() if value)
     snapshot_hash = _digest({'unit': unit, 'marker_id': marker['marker_id'] if marker else None,
                              'supplemental_marker_id': supplemental['marker_id'] if supplemental else None,
@@ -123,6 +128,9 @@ def preview_test_org_unit_cleanup(unit_id: int) -> dict[str, Any]:
 
 def mark_test_org_unit(*, unit_id: int, actor_user_id: int,
                        confirmed_name: str, evidence: str) -> dict[str, Any]:
+    with engine.connect() as conn:
+        if str(_unit(conn, unit_id).get('code') or '') in OFFICIAL_ORG_UNIT_CODES:
+            raise ValueError(PROTECTED_CATALOG_MESSAGE)
     if not re.search(r'(https?://\S+|(?:tests|docs|scripts)[/\\]\S+|'
                      r'(?:журнал|протокол|акт|заявлени|приказ|тикет|задач|audit|issue)\D*\d+)',
                      evidence.strip(), re.IGNORECASE):
@@ -132,6 +140,8 @@ def mark_test_org_unit(*, unit_id: int, actor_user_id: int,
     evidence = 'Документированное основание: ' + evidence.strip()
     with engine.begin() as conn:
         unit = _unit(conn, unit_id, lock=True)
+        if str(unit.get('code') or '') in OFFICIAL_ORG_UNIT_CODES:
+            raise ValueError(PROTECTED_CATALOG_MESSAGE)
         if confirmed_name != unit['name']:
             raise ValueError("Введите точное название подразделения")
         if _marker(conn, unit_id):

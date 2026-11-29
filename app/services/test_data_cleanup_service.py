@@ -12,6 +12,12 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from app.db.engine import engine
+from app.services.protected_cleanup_catalog import (
+    OFFICIAL_DEPARTMENT_GROUP_IDS,
+    OFFICIAL_MEDICAL_SPECIALTY_CODES,
+    OFFICIAL_ORG_UNIT_CODES,
+    PROTECTED_CATALOG_MESSAGE,
+)
 from app.services.org_units_admin_service import _delete_org_unit_in_conn
 from app.services.security_audit_service import write_security_event
 from app.services.test_org_unit_cleanup_service import (
@@ -162,6 +168,21 @@ def _marker(conn: Connection, kind: str, object_id: int) -> dict[str, Any] | Non
         WHERE object_kind=:kind AND object_id=:id'''),
         {'kind': code, 'id': object_id}).mappings().one_or_none()
     return dict(row) if row else None
+
+
+def _is_protected_catalog_item(conn: Connection, kind: str, row: dict[str, Any]) -> bool:
+    """Use independent, versioned dictionary identities, never employee usage."""
+    if kind == 'medical_specialty':
+        return str(row.get('code') or '') in OFFICIAL_MEDICAL_SPECIALTY_CODES
+    if kind == 'department_group':
+        return int(row['group_id']) in OFFICIAL_DEPARTMENT_GROUP_IDS
+    if kind == 'org_unit':
+        return str(row.get('code') or '') in OFFICIAL_ORG_UNIT_CODES
+    if kind == 'classifier_entry' and row.get('medical_specialty_id') is not None:
+        code = conn.scalar(text('''SELECT code FROM public.medical_specialties
+            WHERE medical_specialty_id=:id'''), {'id': row['medical_specialty_id']})
+        return str(code or '') in OFFICIAL_MEDICAL_SPECIALTY_CODES
+    return False
 
 
 def _fk_counts(conn: Connection, table: str, object_id: int) -> dict[str, int]:
@@ -358,6 +379,7 @@ def _safe_intake_links(conn: Connection, user_id: int) -> tuple[list[dict[str, A
 def _preview_one(conn: Connection, kind: str, object_id: int,
                  *, lock: bool = False) -> dict[str, Any]:
     row = _target(conn, kind, object_id, lock=lock)
+    protected_catalog = _is_protected_catalog_item(conn, kind, row)
     code, table, _, name_field = KINDS[kind]
     name = str(row[name_field])
     marker = _marker(conn, kind, object_id) if kind != 'org_unit' else None
@@ -366,6 +388,8 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
     blockers: list[str] = []
     detail: dict[str, Any] = {}
     related_units: list[dict[str, Any]] = []
+    if protected_catalog:
+        blockers.append(PROTECTED_CATALOG_MESSAGE)
     if kind == 'org_unit':
         unit = preview_unit_in_conn(conn, object_id, lock=lock)
         counts = dict(unit['counts'])
@@ -391,7 +415,7 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
         if marker is not None and (marker['object_snapshot_hash'] != _hash(row)
                                   or marker['object_name'] != name):
             blockers.append('Запись изменилась после подтверждения тестового происхождения')
-    if not marked:
+    if not marked and not protected_catalog:
         blockers.append('Тестовое происхождение записи ещё не подтверждено')
     if kind == 'user':
         blockers.extend(_user_guard(conn, row))
@@ -615,6 +639,7 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
                   'reports_with_files': sum(bool(str(r.get('report_link') or '').strip())
                                             for r in history['task_reports'])}
     return {'kind': kind, 'id': object_id, 'name': name, 'is_test_marked': marked,
+            'protected_catalog': protected_catalog,
             'marker_id': marker_id, 'counts': counts, 'retained_counts': retained,
             'blockers': list(dict.fromkeys(blockers)), 'can_delete': not blockers,
             'related_units': related_units, 'details': detail, 'snapshot_hash': snapshot}
@@ -623,6 +648,14 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
 def _planned_one(conn: Connection, kind: str, object_id: int,
                  evidence: dict[str, str], *, lock: bool = False) -> dict[str, Any]:
     item = _preview_one(conn, kind, object_id, lock=lock)
+    if item['protected_catalog']:
+        item.update(origin_evidence=None, blocked_counts=dict(item['counts']),
+                    pending_counts={}, counts={}, needs_evidence=[],
+                    planned_users=[], planned_units=[], planned_unit_rows=[],
+                    can_delete=False,
+                    snapshot_hash=_hash({'raw': item['snapshot_hash'],
+                                         'protected_catalog': True}))
+        return item
     details = item['details']
     proof = details.get('origin_evidence')
     if kind == 'task':
@@ -780,6 +813,9 @@ def mark(*, kind: str, object_id: int, actor_user_id: int,
          evidence: str | None, confirmed_test_origin: bool) -> dict[str, Any]:
     if kind not in KINDS or not confirmed_test_origin:
         raise ValueError('Подтвердите тестовое происхождение записи')
+    with engine.connect() as conn:
+        if _is_protected_catalog_item(conn, kind, _target(conn, kind, object_id)):
+            raise ValueError(PROTECTED_CATALOG_MESSAGE)
     evidence = (evidence or '').strip()
     if kind in {'org_unit', 'department_group'}:
         with engine.connect() as conn:
@@ -796,6 +832,8 @@ def mark(*, kind: str, object_id: int, actor_user_id: int,
             raise ValueError('Укажите документ или запись журнала, подтверждающие тестовое происхождение')
         with engine.begin() as conn:
             unit = preview_unit_in_conn(conn, object_id, lock=True)
+            if _is_protected_catalog_item(conn, kind, unit['unit']):
+                raise ValueError(PROTECTED_CATALOG_MESSAGE)
             if unit['is_test_marked']:
                 raise ValueError('Тестовое происхождение уже подтверждено')
             if unit['marker_id'] is not None:
@@ -816,6 +854,8 @@ def mark(*, kind: str, object_id: int, actor_user_id: int,
                                   confirmed_name=name, evidence=evidence)
     with engine.begin() as conn:
         row = _target(conn, kind, object_id, lock=True)
+        if _is_protected_catalog_item(conn, kind, row):
+            raise ValueError(PROTECTED_CATALOG_MESSAGE)
         if kind == 'user':
             protection = _user_guard(conn, row)
             if protection:

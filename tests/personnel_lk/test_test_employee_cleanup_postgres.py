@@ -78,6 +78,47 @@ def test_mark_preview_delete_and_audit(sample):
         assert audit["deleted_counts"]["employees"] == 1
 
 
+def test_employee_cleanup_removes_owned_classifier_link_but_preserves_official_specialty(sample):
+    code = "MED_32152456D973047C6A7AE8BD"
+    with engine.begin() as conn:
+        unit_id = int(conn.scalar(text("SELECT unit_id FROM org_units WHERE code='GENERAL'")))
+        position_id = int(conn.scalar(text("SELECT position_id FROM positions ORDER BY position_id LIMIT 1")))
+        conn.execute(text("""UPDATE employees SET org_unit_id=:unit,position_id=:position
+            WHERE employee_id=:employee"""),
+            {"unit": unit_id, "position": position_id, "employee": sample["employee_id"]})
+        specialty_id = conn.scalar(text("SELECT medical_specialty_id FROM medical_specialties WHERE code=:code"),
+                                   {"code": code})
+        if specialty_id is None:
+            group_id = conn.scalar(text("SELECT group_id FROM medical_specialty_groups ORDER BY group_id LIMIT 1"))
+            specialty_id = conn.scalar(text("""INSERT INTO medical_specialties(group_id,code,name,is_active)
+                VALUES (:group,:code,'Official therapy',true) RETURNING medical_specialty_id"""),
+                {"group": group_id, "code": code})
+        conn.execute(text("""INSERT INTO personnel_record_metadata(person_id,additional_profile)
+            VALUES (:person,CAST(:profile AS jsonb))"""),
+            {"person": sample["person_id"], "profile": json.dumps({
+                "qualification_categories": [{"medical_specialty_id": int(specialty_id),
+                                              "specialty": "Official therapy"}],
+            })})
+    actor = sample["admin"]["user_id"]
+    cleanup.mark_employee(employee_id=sample["employee_id"], actor_user_id=actor,
+                          confirmed_name=sample["name"], evidence="docs/isolated-official-link-01.md")
+    plan = cleanup.preview(employee_id=sample["employee_id"], actor_user_id=actor)
+    assert plan["can_delete"], plan["blockers"]
+    result = cleanup.execute(employee_id=sample["employee_id"], actor_user_id=actor,
+                             confirmation="УДАЛИТЬ", expected_snapshot_hash=plan["snapshot_hash"])
+    assert result["deleted_counts"]["personnel_record_metadata"] == 1
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM personnel_record_metadata WHERE person_id=:id"),
+                           {"id": sample["person_id"]}) == 0
+        assert conn.scalar(text("SELECT count(*) FROM medical_specialties WHERE medical_specialty_id=:id AND is_active"),
+                           {"id": specialty_id}) == 1
+        assert conn.scalar(text("SELECT count(*) FROM org_units WHERE unit_id=:id"),
+                           {"id": unit_id}) == 1
+        assert conn.scalar(text("SELECT count(*) FROM positions WHERE position_id=:id"),
+                           {"id": position_id}) == 1
+        assert conn.scalar(text("SELECT count(*) FROM roles WHERE role_id=2")) == 1
+
+
 def test_same_name_employee_remains_after_target_id_is_deleted(sample):
     with engine.begin() as conn:
         other_person = conn.scalar(text("""INSERT INTO persons(full_name,match_key,person_status,source)
