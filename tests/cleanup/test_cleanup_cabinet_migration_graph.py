@@ -1,4 +1,4 @@
-"""The production bridge must precede the existing review migration."""
+"""The production bridge is ordered by the two-stage upgrade procedure."""
 
 from pathlib import Path
 
@@ -27,11 +27,13 @@ def _ancestors(scripts: ScriptDirectory, revision_id: str) -> set[str]:
     return found
 
 
-def test_guard_bridge_precedes_review_and_final_reconciliation():
+def test_existing_review_history_is_unchanged_and_final_is_a_merge():
     scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert "selfcardprod003" in _ancestors(scripts, "th002cardreview")
+    assert scripts.get_revision("th002cardreview").down_revision == "th001history"
+    assert scripts.get_revision("th002cardreview").dependencies is None
+    assert "selfcardprod003" not in _ancestors(scripts, "th002cardreview")
     assert "th002cardreview" in _ancestors(scripts, "td021intakeactor")
-    assert {"selfcardprod003", "td021intakeactor"}.issubset(
-        _ancestors(scripts, "cleanupcabinet001"))
+    assert set(_ids(scripts.get_revision("cleanupcabinet001").down_revision)) == {
+        "selfcardprod003", "td021intakeactor"}
     assert {revision.revision for revision in scripts.get_revisions("heads")} == {
         "cleanupcabinet001"}
