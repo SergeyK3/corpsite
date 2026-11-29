@@ -60,6 +60,14 @@ export async function getPprByPersonId(
   );
 }
 
+export type ApprovedCardRecord = { section: "education" | "training" | "category"; record_id: number;
+  document: import("@/app/profile/personal-card/_lib/selfPersonalCardApi.client").CardDocument };
+export async function getApprovedCardRecords(personId: number, signal?: AbortSignal): Promise<ApprovedCardRecord[]> {
+  const response = await pprGetJson<{ items: ApprovedCardRecord[] }>(
+    `/api/ppr/card-change-requests/persons/${personId}/approved-records`, signal);
+  return response.items;
+}
+
 export async function getPprPersonPhoto(
   personId: string | number,
   opts?: { signal?: AbortSignal },

@@ -53,6 +53,13 @@ const sectionRecords = <T>(ppr: SelfCardPdfProjection, code: string): T[] =>
   (ppr.sections[code]?.active ?? []) as T[];
 const text = (value: unknown): string => String(value ?? "").trim();
 const period = (from: unknown, to: unknown): string => [text(from), text(to)].filter(Boolean).join(" — ");
+const CATEGORY_LABELS: Record<string, string> = { highest: "Высшая", first: "Первая", second: "Вторая" };
+const categoryLabel = (value: unknown): string => CATEGORY_LABELS[text(value)] ?? text(value);
+const assignmentStatus = (value: string): string => value === "Зачислен" ? "Работает" : value;
+const assignmentRate = (value: string): string => {
+  const rate = Number(value.replace(",", "."));
+  return Number.isFinite(rate) ? rate.toFixed(2) : value;
+};
 
 export function buildPersonCardPdfViewModel(input: {
   personId?: number | null;
@@ -80,7 +87,7 @@ export function buildPersonCardPdfViewModel(input: {
     },
     education: { headers: ["Вид", "Учебное заведение", "Период", "Специальность / квалификация", "Документ"], rows: education.map((item) => [item.education_kind_name_ru ? text(item.education_kind_name_ru) : text(item.education_kind), text(item.institution_name), period(item.started_at, item.completed_at), [text(item.specialty), text(item.qualification)].filter(Boolean).join(" / "), [text(item.diploma_number), text(item.document_date)].filter(Boolean).join(" · ")]) },
     training: { headers: ["Вид", "Наименование", "Организация", "Период", "Документ / часы"], rows: training.map((item) => [text(item.training_kind), text(item.title), text(item.organization_name), period(item.started_at, item.completed_at), [text(item.document_type), text(item.certificate_number), text(item.hours)].filter(Boolean).join(" · ")]) },
-    qualification_category: { headers: ["Специальность", "Категория", "Дата"], rows: (ppr.additional.qualification_categories ?? []).map((item) => [text(item.specialty), text(item.category), text(item.assigned_at)]) },
+    qualification_category: { headers: ["Специальность", "Категория", "Дата", "Документ"], rows: (ppr.additional.qualification_categories ?? []).map((item) => [text(item.specialty), categoryLabel(item.category), text(item.assigned_at), [text(item.document_number), text(item.document_date)].filter(Boolean).join(" · ")]) },
     employment_biography: { headers: ["Организация", "Подразделение", "Должность", "Период", "Примечание"], rows: employment.map((item) => [text(item.employer_name), text(item.department_name), text(item.position_title), period(item.started_at, item.ended_at), text(item.notes)]) },
     current_organization: input.currentAssignment
       ? {
@@ -89,8 +96,8 @@ export function buildPersonCardPdfViewModel(input: {
             input.currentAssignment.departmentGroupName,
             input.currentAssignment.orgUnitName,
             input.currentAssignment.positionName,
-            input.currentAssignment.statusLabel,
-            input.currentAssignment.rate,
+            assignmentStatus(input.currentAssignment.statusLabel),
+            assignmentRate(input.currentAssignment.rate),
           ]],
         }
       : {

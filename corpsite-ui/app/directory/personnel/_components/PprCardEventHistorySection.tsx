@@ -8,23 +8,13 @@ type Props = {
 };
 
 export default function PprCardEventHistorySection({ events }: Props) {
-  if (!events || events.recent.length === 0) {
-    return <p className="text-sm text-zinc-500">События изменений пока отсутствуют.</p>;
-  }
-
   return (
-    <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
-      {events.recent.map((event) => (
-        <li key={event.event_id} className="py-3 text-sm">
-          <div className="font-medium text-zinc-900 dark:text-zinc-50">
-            {pprEventTypeLabel(event.event_type)}
-          </div>
-          <div className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            {formatPprDateTime(event.occurred_at)}
-            {event.section_code ? ` · ${event.section_code}` : ""}
-          </div>
-        </li>
-      ))}
-    </ul>
+    <div className="overflow-x-auto"><table className="w-full min-w-[620px] text-left text-sm"><thead className="bg-zinc-50"><tr>
+      <th className="px-3 py-2">Событие</th><th className="px-3 py-2">Дата и время</th><th className="px-3 py-2">Раздел</th></tr></thead><tbody>
+      {(events?.recent ?? []).map((event) => <tr key={event.event_id} className="border-t dark:border-zinc-800">
+        <td className="break-words px-3 py-2">{pprEventTypeLabel(event.event_type)}</td>
+        <td className="px-3 py-2">{formatPprDateTime(event.occurred_at)}</td><td className="break-words px-3 py-2">{event.section_code || "—"}</td></tr>)}
+      {!events?.recent.length && <tr><td colSpan={3} className="px-3 py-3 text-zinc-500">События изменений пока отсутствуют.</td></tr>}
+    </tbody></table></div>
   );
 }

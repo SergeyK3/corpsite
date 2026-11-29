@@ -30,6 +30,7 @@ import {
   mapApiErrorToMessage,
   createEmployee,
   correctEmployeeStatus,
+  correctEmployeePosition,
 } from "../_lib/api.client";
 import { useCurrentUser } from "@/lib/currentUser";
 import { getOrgUnitsTree, type TreeNode } from "../../org-units/_lib/api.client";
@@ -227,7 +228,8 @@ export default function EmployeesPageClient(props: Props) {
   const showStaffAdminDelete = isStaffRoute && Number(me?.role_id) === 2 && me?.is_sysadmin_assistant !== true;
   const roleCode = String(me?.role_code ?? "").trim().toUpperCase();
   const canCorrectStaffStatus = isStaffRoute && (
-    me?.has_hr_enrollment_manager === true || roleCode === "ADMIN" || roleCode === "HR_HEAD"
+    me?.has_hr_enrollment_manager === true || me?.is_privileged === true
+    || roleCode === "ADMIN" || roleCode === "HR_HEAD"
   );
 
   const prevOrgUnitRef = React.useRef<string>(orgUnitId);
@@ -538,6 +540,26 @@ export default function EmployeesPageClient(props: Props) {
     }
   }
 
+  async function handlePositionCorrection(values: { expected_assignment_id: number; expected_position_id: number; position_id: number; reason: string }) {
+    const employeeId = String(statusCorrectionEmployee?.id ?? "").trim();
+    if (!employeeId) return;
+    setStatusCorrectionSaving(true);
+    setStatusCorrectionError(null);
+    try {
+      const result = await correctEmployeePosition(employeeId, values);
+      setData((prev) => ({
+        ...prev,
+        items: prev.items.map((row) => String(row.id ?? "") === employeeId ? result.item : row),
+      }));
+      setStatusCorrectionEmployee(null);
+      void loadItems();
+    } catch (error) {
+      setStatusCorrectionError(mapApiErrorToMessage(error));
+    } finally {
+      setStatusCorrectionSaving(false);
+    }
+  }
+
   async function handleCreateEmployee(values: EmployeeCreateFormValues) {
     setCreateSaving(true);
     setCreateError(null);
@@ -831,6 +853,8 @@ export default function EmployeesPageClient(props: Props) {
         currentAssignmentId={statusCorrectionEmployee?.current_assignment_id ?? null}
         currentRate={statusCorrectionEmployee?.current_assignment_id == null || statusCorrectionEmployee.rate == null
           ? null : Number(String(statusCorrectionEmployee.rate).replace(",", "."))}
+        currentPositionId={statusCorrectionEmployee?.current_assignment_id == null ? null : statusCorrectionEmployee.position?.id ?? null}
+        currentPositionName={statusCorrectionEmployee?.current_assignment_id == null ? null : statusCorrectionEmployee.position?.name ?? null}
         saving={statusCorrectionSaving}
         error={statusCorrectionError}
         onClose={() => {
@@ -840,6 +864,7 @@ export default function EmployeesPageClient(props: Props) {
           }
         }}
         onSubmit={handleStatusCorrection}
+        onSavePosition={handlePositionCorrection}
       />
     </>
   );

@@ -106,8 +106,11 @@ class PprStatusFactResponse(BaseModel):
 
 class PprQualificationCategoryRecordResponse(BaseModel):
     specialty: str = ""
+    medical_specialty_id: int | None = None
     category: str = ""
     assigned_at: str = ""
+    document_number: str = ""
+    document_date: str = ""
     valid_until: str = ""
     assigned_at_calculated: bool = False
     review_status: str = "REVIEW_REQUIRED"

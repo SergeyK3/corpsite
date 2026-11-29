@@ -2,6 +2,7 @@ import { formatPersonnelDate, parsePersonnelDateInput } from "@/lib/personnelDat
 
 export const PERSONNEL_DAY_DATE_PLACEHOLDER = "ДД.ММ.ГГГГ";
 export const PERSONNEL_INCOMPLETE_DATE_HINT = "Укажите полную дату в формате ДД.ММ.ГГГГ";
+export const PERSONNEL_INVALID_DATE_HINT = "Такой даты не существует. Проверьте день, месяц и год.";
 export const PERSONNEL_INCOMPLETE_DATE_SUFFIX = "(уточните дату)";
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -75,6 +76,9 @@ export function formatPersonnelDayDateForDisplay(
   if (text.toLowerCase() === "постоянно") return text;
 
   if (isIncompletePersonnelDayDate(text, mode)) {
+    if (ISO_DATE_RE.test(text) && !isValidPersonnelDayDateIso(text)) {
+      return formatPersonnelDate(text, { precision: "day", empty: "" });
+    }
     if (YEAR_RE.test(text)) return `${text} ${PERSONNEL_INCOMPLETE_DATE_SUFFIX}`;
     if (PARTIAL_YEAR_RE.test(text)) return `${text} ${PERSONNEL_INCOMPLETE_DATE_SUFFIX}`;
     if (ISO_DATE_RE.test(text) && mode === "document" && isYearOnlyIsoDate(text)) {
@@ -106,10 +110,18 @@ export function normalizePersonnelDocumentDateInput(value: string): string {
 }
 
 export function validatePersonnelDocumentDate(value: string): string | null {
+  if (normalizeText(value).toLowerCase() === "постоянно") return null;
+  return validatePersonnelDayDateInput(value, "document");
+}
+
+export function validatePersonnelDayDateInput(
+  value: string,
+  mode: PersonnelDayDateMode = "document",
+): string | null {
   const text = normalizeText(value);
   if (!text) return null;
-  if (text.toLowerCase() === "постоянно") return null;
-  if (isIncompletePersonnelDocumentDate(text)) return PERSONNEL_INCOMPLETE_DATE_HINT;
-  if (isValidPersonnelDayDateIso(parsePersonnelDayDateInput(text))) return null;
+  const parsed = parsePersonnelDayDateInput(text);
+  if (ISO_DATE_RE.test(parsed) && !isValidPersonnelDayDateIso(parsed)) return PERSONNEL_INVALID_DATE_HINT;
+  if (!isIncompletePersonnelDayDate(text, mode) && isValidPersonnelDayDateIso(parsed)) return null;
   return PERSONNEL_INCOMPLETE_DATE_HINT;
 }

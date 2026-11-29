@@ -42,6 +42,7 @@ from app.services.manual_assignment_change_service import (
     change_employee_assignment,
 )
 from app.services.assignment_type_service import set_current_assignment_manual_type
+from app.services.current_assignment_position_correction import correct_current_assignment_position
 
 from .common import as_http500, call_service
 from .rbac import (
@@ -123,6 +124,15 @@ class EmployeeAssignmentChangeIn(BaseModel):
 class EmployeeAssignmentTypeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     manual_type_code: Optional[int] = Field(..., ge=1, le=4)
+
+
+class EmployeePositionCorrectionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_assignment_id: int = Field(..., ge=1)
+    expected_position_id: int = Field(..., ge=1)
+    position_id: int = Field(..., ge=1)
+    reason: str = Field(..., min_length=1, max_length=500)
 
 
 class EmployeeCorrectOrgUnitIn(BaseModel):
@@ -889,6 +899,44 @@ def transfer_employee(
         raise HTTPException(status_code=409, detail="Unable to transfer employee.")
     except Exception as e:
         raise as_http500(e)
+
+
+@router.post("/employees/{employee_id}/correct-position")
+def correct_employee_position(
+    employee_id: int = Path(..., ge=1),
+    body: EmployeePositionCorrectionIn = ...,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    actor_user_id = int(user["user_id"])
+    role_code = str(user.get("role_code") or "").strip().upper()
+    if not (
+        _is_privileged(user)
+        or role_code in {"ADMIN", "HR_HEAD"}
+        or has_hr_support(user)
+        or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
+    ):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+    try:
+        with engine.begin() as conn:
+            event = correct_current_assignment_position(
+                conn,
+                employee_id=employee_id,
+                expected_assignment_id=body.expected_assignment_id,
+                expected_position_id=body.expected_position_id,
+                position_id=body.position_id,
+                reason=body.reason,
+                actor_user_id=actor_user_id,
+            )
+        item = svc_get_employee(
+            employee_id=str(employee_id), scope_unit_id=None, scope_unit_ids=None,
+        )
+        return {"item": item, "event": event}
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Position correction conflicted with current state.") from exc
+    except Exception as exc:
+        raise as_http500(exc)
 
 
 @router.post("/employees/{employee_id}/correct")
