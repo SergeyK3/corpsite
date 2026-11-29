@@ -26,7 +26,7 @@ def load_application_detail_enrichment(
                 dg.group_name AS intended_org_group_name,
                 ou.name AS intended_org_unit_name,
                 pos.name AS intended_position_name,
-                u.full_name AS registered_by_name,
+                COALESCE(u.full_name, archived_registrar.original_name) AS registered_by_name,
                 ee.employee_id,
                 e.full_name AS employee_full_name,
                 ee.created_at AS hire_applied_at,
@@ -39,6 +39,10 @@ def load_application_detail_enrichment(
             LEFT JOIN public.org_units ou ON ou.unit_id = :org_unit_id
             LEFT JOIN public.positions pos ON pos.position_id = :position_id
             LEFT JOIN public.users u ON u.user_id = :registered_by_user_id
+            LEFT JOIN public.test_data_retained_user_refs archived_registrar
+              ON archived_registrar.source_table='personnel_applications'
+             AND archived_registrar.source_key=pa.application_id::text
+             AND archived_registrar.source_column='registered_by_user_id'
             LEFT JOIN public.personnel_orders po ON po.order_id = :personnel_order_id
             LEFT JOIN LATERAL (
                 SELECT employee_id, created_at

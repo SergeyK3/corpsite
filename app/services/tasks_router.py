@@ -1189,7 +1189,7 @@ def patch_task(
 @router.delete("/{task_id}", status_code=204)
 def delete_task(
     task_id: int = Path(..., ge=1),
-    hard: bool = Query(False, description="For ADMIN: hard delete task and related reports/audit rows."),
+    hard: bool = Query(False, description="Legacy hard deletion is disabled; use the protected test-data cleanup plan."),
     user: Dict[str, Any] = Security(get_current_user),
 ) -> Response:
     current_user_id = int(user["user_id"])
@@ -1209,51 +1209,9 @@ def delete_task(
 
         if hard:
             if not _is_system_admin_role_id(role_id):
-                raise HTTPException(status_code=403, detail="Only ADMIN can hard-delete tasks")
-
-            conn.execute(
-                text(
-                    """
-                    DELETE FROM public.task_event_deliveries
-                    WHERE audit_id IN (
-                        SELECT e.audit_id
-                        FROM public.task_events e
-                        WHERE e.task_id = :task_id
-                    )
-                    """
-                ),
-                {"task_id": int(task_id)},
-            )
-            conn.execute(
-                text(
-                    """
-                    DELETE FROM public.task_event_recipients
-                    WHERE audit_id IN (
-                        SELECT e.audit_id
-                        FROM public.task_events e
-                        WHERE e.task_id = :task_id
-                    )
-                    """
-                ),
-                {"task_id": int(task_id)},
-            )
-            conn.execute(
-                text("DELETE FROM public.task_reports WHERE task_id = :task_id"),
-                {"task_id": int(task_id)},
-            )
-            conn.execute(
-                text("DELETE FROM public.task_audit_log WHERE task_id = :task_id"),
-                {"task_id": int(task_id)},
-            )
-            conn.execute(
-                text("DELETE FROM public.task_events WHERE task_id = :task_id"),
-                {"task_id": int(task_id)},
-            )
-            conn.execute(
-                text("DELETE FROM public.tasks WHERE task_id = :task_id"),
-                {"task_id": int(task_id)},
-            )
-            return Response(status_code=204)
+                raise HTTPException(status_code=403, detail="Only SYSADMIN can request physical task deletion")
+            raise HTTPException(status_code=409, detail=(
+                "Физическое удаление задачи выполняется через план удаления подтверждённых тестовых данных."))
 
         if (not _is_system_admin_role_id(role_id)) and int(task.get("initiator_user_id") or 0) != int(current_user_id):
             raise HTTPException(status_code=404, detail="Task not found")

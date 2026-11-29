@@ -10,7 +10,7 @@ import { useCurrentUser } from "@/lib/currentUser";
 import { readOrgScopeFromSearchParams } from "@/lib/orgScope";
 
 import { nodeSearchText, type TreeNode } from "./_components/OrgUnitsTree";
-import TestOrgUnitCleanupDialog from "./_components/TestOrgUnitCleanupDialog";
+import TestDataCleanupDialog from "../_components/TestDataCleanupDialog";
 import {
   activateOrgUnit,
   createOrgUnit,
@@ -781,11 +781,10 @@ export default function OrgUnitsPage() {
           </div>
         </div>
       ) : null}
-      {deleteTarget ? <TestOrgUnitCleanupDialog key={deleteTarget.id}
-        unitId={deleteTarget.id} name={deleteTarget.name}
+      {deleteTarget ? <TestDataCleanupDialog key={deleteTarget.id}
+        kind="org_unit" objectIds={[deleteTarget.id]}
         onClose={() => setDeleteTarget(null)}
         onDeleted={() => {
-          setDeleteTarget(null);
           setSelectedId(null);
           setDeleteMessage("Тестовое подразделение удалено · 1 запись");
           void loadTree();

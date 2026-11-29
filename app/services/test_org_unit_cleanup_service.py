@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from sqlalchemy import text
@@ -60,20 +61,57 @@ def _preview(conn: Connection, unit_id: int, *, lock: bool = False) -> dict[str,
     unit_digest = _digest(unit)
     # The existing administrator inventory catches logical references stored
     # without FKs; the catalogue scan catches every physical FK on this schema.
-    logical = check_org_unit_dependencies(unit_id).dependencies
+    logical = check_org_unit_dependencies(unit_id, db_connection=conn).dependencies
     references = _foreign_key_dependencies(conn, unit_id)
-    counts = {key: int(value) for key, value in logical.items() if value}
-    counts.update({f"fk:{key}": value for key, value in references.items()})
+    # The administrator inventory and the PostgreSQL catalogue see many of
+    # the same rows. Keep one count for each known identical predicate.
+    same_rows = {
+        'child_org_units': 'org_units.parent_unit_id',
+        'employees': 'employees.org_unit_id',
+        'users': 'users.unit_id',
+        'regular_tasks': 'regular_tasks.owner_unit_id',
+        'org_unit_aliases': 'org_unit_aliases.org_unit_id',
+        'org_unit_managers': 'org_unit_managers.unit_id',
+        'user_org_units': 'user_org_units.unit_id',
+        'org_unit_group_units': 'org_unit_group_units.unit_id',
+        'org_unique_position': 'org_unique_position.org_unit_id',
+        'legacy_position_mapping': 'legacy_position_mapping.org_unit_id',
+        'permission_template_contour_rule': 'permission_template_contour_rule.org_unit_id',
+        'department_recoding': 'department_recoding.org_unit_id',
+    }
+    counts = {key: int(value) for key, value in logical.items()
+              if value and key != 'active_employees'}
+    for key, value in references.items():
+        if any(logical.get(label) == value and physical == key
+               for label, physical in same_rows.items()):
+            continue
+        # Assignments in the logical inventory may cover only active rows.
+        # The FK count is the complete population, so do not sum both.
+        if key == 'person_assignments.org_unit_id':
+            counts.pop('person_assignments', None)
+        counts[f'fk:{key}'] = value
     blockers = []
+    weak_marker = bool(marker and marker['evidence'].strip().casefold() == unit['name'].strip().casefold())
+    supplemental = None
+    if weak_marker and conn.scalar(text("SELECT to_regclass('public.test_data_marks')")):
+        supplemental = conn.execute(text("""SELECT marker_id,object_snapshot_hash,object_name
+            FROM public.test_data_marks WHERE object_kind='ORG_UNIT' AND object_id=:id"""),
+            {'id': unit_id}).mappings().one_or_none()
+    independently_marked = bool(marker and (not weak_marker or (
+        supplemental and supplemental['object_snapshot_hash'] == unit_digest
+        and supplemental['object_name'] == unit['name'])))
     if marker is None:
         blockers.append("Тестовое происхождение подразделения не подтверждено")
+    elif weak_marker and not independently_marked:
+        blockers.append("Для ранее отмеченного подразделения требуется независимое основание тестового происхождения")
     elif marker['unit_snapshot_hash'] != unit_digest or marker['unit_name'] != unit['name']:
         blockers.append("Подразделение изменилось после подтверждения тестового происхождения")
     blockers.extend(f"{key}: {value}" for key, value in counts.items() if value)
     snapshot_hash = _digest({'unit': unit, 'marker_id': marker['marker_id'] if marker else None,
+                             'supplemental_marker_id': supplemental['marker_id'] if supplemental else None,
                              'counts': counts})
     return {'unit_id': unit_id, 'name': unit['name'], 'unit': unit,
-            'is_test_marked': marker is not None, 'marker_id': marker['marker_id'] if marker else None,
+            'is_test_marked': independently_marked, 'marker_id': marker['marker_id'] if marker else None,
             'counts': counts, 'blockers': blockers, 'can_delete': not blockers,
             'snapshot_hash': snapshot_hash}
 
@@ -85,8 +123,13 @@ def preview_test_org_unit_cleanup(unit_id: int) -> dict[str, Any]:
 
 def mark_test_org_unit(*, unit_id: int, actor_user_id: int,
                        confirmed_name: str, evidence: str) -> dict[str, Any]:
-    if len(evidence.strip()) < 20:
-        raise ValueError("Укажите независимое основание тестового происхождения (не менее 20 символов)")
+    if not re.search(r'(https?://\S+|(?:tests|docs|scripts)[/\\]\S+|'
+                     r'(?:журнал|протокол|акт|заявлени|приказ|тикет|задач|audit|issue)\D*\d+)',
+                     evidence.strip(), re.IGNORECASE):
+        raise ValueError("Укажите ссылку на документ или запись журнала, подтверждающие тестовое происхождение")
+    if evidence.strip().casefold() == confirmed_name.strip().casefold():
+        raise ValueError("Название подразделения не является независимым основанием")
+    evidence = 'Документированное основание: ' + evidence.strip()
     with engine.begin() as conn:
         unit = _unit(conn, unit_id, lock=True)
         if confirmed_name != unit['name']:
