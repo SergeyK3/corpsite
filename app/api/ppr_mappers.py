@@ -263,8 +263,11 @@ def _additional_response(
         qualification_categories=[
             PprQualificationCategoryRecordResponse(
                 specialty=str(item.get("specialty") or ""),
+                medical_specialty_id=item.get("medical_specialty_id"),
                 category=str(item.get("category") or ""),
                 assigned_at=str(item.get("assigned_at") or ""),
+                document_number=str(item.get("document_number") or ""),
+                document_date=str(item.get("document_date") or ""),
                 valid_until=str(item.get("valid_until") or ""),
                 assigned_at_calculated=bool(item.get("assigned_at_calculated")),
                 review_status=str(item.get("review_status") or "REVIEW_REQUIRED"),

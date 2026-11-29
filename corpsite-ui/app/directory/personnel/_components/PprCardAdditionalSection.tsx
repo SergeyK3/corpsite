@@ -23,19 +23,19 @@ import type {
   PprAdditionalProfileResponse,
 } from "../_lib/pprQueryTypes";
 import PprAdditionalStatusFactsEditor from "./PprAdditionalStatusFactsEditor";
+import { cardCompareColumns, compareCellValue } from "../self-change-review/CardRequestCompare";
+import { SelfCardFileCell } from "@/app/profile/personal-card/_components/SelfCardProposalRow";
+import type { ApprovedCardRecord } from "../_lib/pprQueryApi.client";
 
 type Props = {
   additional: PprAdditionalProfileResponse;
-  mode?: "languages" | "category" | "notes" | "additional";
+  mode?: "languages" | "category" | "awards" | "notes" | "additional";
   personId?: number;
   editableStatusFacts?: boolean;
   showStatusFacts?: boolean;
   onStatusFactsSaved?: () => void;
+  approvedCategoryRecords?: ApprovedCardRecord[];
 };
-
-function NoneDeclaredMessage({ label }: { label: string }) {
-  return <p className="text-sm text-zinc-500">{label}: нет сведений.</p>;
-}
 
 function EmptyRecordsMessage({ label }: { label: string }) {
   return <p className="text-sm text-zinc-500">{label}: записей пока нет.</p>;
@@ -48,8 +48,6 @@ function ForeignLanguagesBlock({
   items: PprAdditionalForeignLanguageResponse[];
   declaredEmpty: boolean;
 }) {
-  if (declaredEmpty) return <NoneDeclaredMessage label="Иностранные языки" />;
-  if (items.length === 0) return <EmptyRecordsMessage label="Иностранные языки" />;
   return (
     <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
       <table className="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800" data-testid="ppr-additional-languages-table">
@@ -59,6 +57,7 @@ function ForeignLanguagesBlock({
             <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">
               Уровень владения
             </th>
+            <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">Действия</th>
           </tr>
         </thead>
         <tbody>
@@ -66,11 +65,13 @@ function ForeignLanguagesBlock({
             const normalized = normalizeIntakeForeignLanguageEntry(item);
             return (
               <tr key={`ppr-language-${index}`} data-testid={`ppr-additional-language-row-${index}`}>
-                <td className="px-3 py-2 text-sm">{resolveIntakeForeignLanguageDisplay(normalized.language)}</td>
-                <td className="px-3 py-2 text-sm">{intakeAdditionalCellValue(normalized.proficiency)}</td>
+                <td className="break-words px-3 py-2 text-sm">{resolveIntakeForeignLanguageDisplay(normalized.language)}</td>
+                <td className="break-words px-3 py-2 text-sm">{intakeAdditionalCellValue(normalized.proficiency)}</td>
+                <td className="px-3 py-2 text-sm">—</td>
               </tr>
             );
           })}
+          {items.length === 0 && <tr><td colSpan={3} className="px-3 py-3 text-sm text-zinc-500">{declaredEmpty ? "Иностранные языки: нет сведений." : "Иностранные языки: записей пока нет."}</td></tr>}
         </tbody>
       </table>
     </div>
@@ -84,8 +85,6 @@ function AwardsBlock({
   items: PprAdditionalAwardResponse[];
   declaredEmpty: boolean;
 }) {
-  if (declaredEmpty) return <NoneDeclaredMessage label="Награды" />;
-  if (items.length === 0) return <EmptyRecordsMessage label="Награды" />;
   return (
     <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
       <table className="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800" data-testid="ppr-additional-awards-table">
@@ -97,6 +96,7 @@ function AwardsBlock({
             <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">Кем выдана</th>
             <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">Дата</th>
             <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">№ документа</th>
+            <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">Действия</th>
           </tr>
         </thead>
         <tbody>
@@ -104,18 +104,20 @@ function AwardsBlock({
             const normalized = normalizeIntakeAwardEntry(item);
             return (
               <tr key={`ppr-award-${index}`} data-testid={`ppr-additional-award-row-${index}`}>
-                <td className="px-3 py-2 text-sm">
+                <td className="break-words px-3 py-2 text-sm">
                   <div>{resolveIntakeAwardNameDisplay(normalized)}</div>
                   {normalized.category ? (
                     <div className="mt-0.5 text-xs text-zinc-500">{resolveIntakeAwardCategoryDisplay(normalized)}</div>
                   ) : null}
                 </td>
-                <td className="px-3 py-2 text-sm">{intakeAdditionalCellValue(normalized.issued_by)}</td>
+                <td className="break-words px-3 py-2 text-sm">{intakeAdditionalCellValue(normalized.issued_by)}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-sm">{formatIntakeAwardDateCell(normalized.awarded_at)}</td>
-                <td className="px-3 py-2 text-sm">{intakeAdditionalCellValue(normalized.document_number)}</td>
+                <td className="break-words px-3 py-2 text-sm">{intakeAdditionalCellValue(normalized.document_number)}</td>
+                <td className="px-3 py-2 text-sm">—</td>
               </tr>
             );
           })}
+          {items.length === 0 && <tr><td colSpan={5} className="px-3 py-3 text-sm text-zinc-500">{declaredEmpty ? "Награды: нет сведений." : "Награды: записей пока нет."}</td></tr>}
         </tbody>
       </table>
     </div>
@@ -129,8 +131,6 @@ function AcademicDegreesBlock({
   items: PprAdditionalAcademicDegreeResponse[];
   declaredEmpty: boolean;
 }) {
-  if (declaredEmpty) return <NoneDeclaredMessage label="Учёные степени" />;
-  if (items.length === 0) return <EmptyRecordsMessage label="Учёные степени" />;
   return (
     <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
       <table
@@ -150,6 +150,7 @@ function AcademicDegreesBlock({
           </tr>
         </thead>
         <tbody>
+          {items.length === 0 && <tr><td colSpan={4} className="px-3 py-3 text-sm text-zinc-500">{declaredEmpty ? "Учёные степени: нет сведений." : "Учёные степени: записей пока нет."}</td></tr>}
           {items.map((item, index) => {
             const normalized = normalizeIntakeAcademicDegreeEntry({
               ...item,
@@ -180,8 +181,6 @@ function AcademicTitlesBlock({
   items: PprAdditionalAcademicTitleResponse[];
   declaredEmpty: boolean;
 }) {
-  if (declaredEmpty) return <NoneDeclaredMessage label="Учёные звания" />;
-  if (items.length === 0) return <EmptyRecordsMessage label="Учёные звания" />;
   return (
     <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
       <table
@@ -201,6 +200,7 @@ function AcademicTitlesBlock({
           </tr>
         </thead>
         <tbody>
+          {items.length === 0 && <tr><td colSpan={4} className="px-3 py-3 text-sm text-zinc-500">{declaredEmpty ? "Учёные звания: нет сведений." : "Учёные звания: записей пока нет."}</td></tr>}
           {items.map((item, index) => {
             const normalized = normalizeIntakeAcademicTitleEntry({
               ...item,
@@ -270,35 +270,30 @@ function StatusFactsBlock({ additional }: { additional: PprAdditionalProfileResp
   );
 }
 
-const CATEGORY_LABELS: Record<string, string> = {
-  highest: "Высшая",
-  first: "Первая",
-  second: "Вторая",
-};
-
-function QualificationCategoriesBlock({ items }: { items: PprQualificationCategoryRecordResponse[] }) {
+function QualificationCategoriesBlock({ items, approvedRecords = [] }: { items: PprQualificationCategoryRecordResponse[]; approvedRecords?: ApprovedCardRecord[] }) {
   if (items.length === 0) return <EmptyRecordsMessage label="Категория" />;
   return (
     <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
-      <table className="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800" data-testid="ppr-qualification-categories-table">
+      <table className="w-full min-w-[1150px] table-fixed divide-y divide-zinc-200 text-left text-sm dark:divide-zinc-800" data-testid="ppr-qualification-categories-table">
         <thead className="bg-zinc-50 dark:bg-zinc-900/60"><tr>
-          <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">Специальность</th>
-          <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">Категория</th>
-          <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">Дата присвоения</th>
-          <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500">Действует до</th>
+          <th className="w-24 px-2 py-2">Версия</th>
+          {cardCompareColumns.category.map((column) => <th key={column.key} className="px-2 py-2">{column.label}</th>)}
+          <th className="w-48 px-2 py-2">Файл</th><th className="w-44 px-2 py-2">Статус документа</th>
         </tr></thead>
-        <tbody>{items.map((item, index) => <tr key={`ppr-category-${index}`} data-testid={`ppr-qualification-category-row-${index}`}>
-          <td className="px-3 py-2 text-sm">{intakeAdditionalCellValue(item.specialty)}</td>
-          <td className="px-3 py-2 text-sm">{CATEGORY_LABELS[item.category] ?? intakeAdditionalCellValue(item.category)}</td>
-          <td className="px-3 py-2 text-sm">{intakeAdditionalCellValue(item.assigned_at)}{item.assigned_at_calculated ? " (рассчитана)" : ""}</td>
-          <td className="px-3 py-2 text-sm">{intakeAdditionalCellValue(item.valid_until)}</td>
-        </tr>)}</tbody>
+        <tbody>{items.map((item, index) => { const document = approvedRecords.find((entry) => entry.record_id === index + 1)?.document;
+          return <tr key={`ppr-category-${index}`} data-testid={`ppr-qualification-category-row-${index}`} className="border-t">
+            <th scope="row" className="px-2 py-2 text-left">Сейчас</th>
+            {cardCompareColumns.category.map((column) => { const value = compareCellValue("category", column, item as unknown as Record<string, unknown>);
+              return <td key={column.key} className="truncate px-2 py-2" title={value}>{value}</td>; })}
+            <td className="px-2 py-2"><SelfCardFileCell document={document} /></td>
+            <td className={`px-2 py-2 ${document ? "bg-lime-100/70 dark:bg-lime-950/35" : ""}`}>{document ? "Одобрен кадровиком" : "Нет документа"}</td>
+          </tr>; })}</tbody>
       </table>
     </div>
   );
 }
 
-export default function PprCardAdditionalSection({ additional, mode = "additional", personId, editableStatusFacts = false, showStatusFacts = true, onStatusFactsSaved }: Props) {
+export default function PprCardAdditionalSection({ additional, mode = "additional", personId, editableStatusFacts = false, showStatusFacts = true, onStatusFactsSaved, approvedCategoryRecords = [] }: Props) {
   if (mode === "languages") {
     return (
       <div className="space-y-3" data-testid="ppr-foreign-languages-section">
@@ -307,7 +302,10 @@ export default function PprCardAdditionalSection({ additional, mode = "additiona
     );
   }
   if (mode === "category") {
-    return <QualificationCategoriesBlock items={additional.qualification_categories ?? []} />;
+    return <QualificationCategoriesBlock items={additional.qualification_categories ?? []} approvedRecords={approvedCategoryRecords} />;
+  }
+  if (mode === "awards") {
+    return <AwardsBlock items={additional.awards} declaredEmpty={additional.awards_none} />;
   }
   if (mode === "notes") {
     return <StatusFactsBlock additional={additional} />;

@@ -224,8 +224,11 @@ export type PprAdditionalAcademicTitleResponse = {
 
 export type PprQualificationCategoryRecordResponse = {
   specialty: string;
+  medical_specialty_id?: number | null;
   category: "highest" | "first" | "second" | string;
   assigned_at: string;
+  document_number?: string;
+  document_date?: string;
   valid_until?: string;
   assigned_at_calculated: boolean;
   review_status: "AUTO_READY" | "REVIEW_REQUIRED" | string;

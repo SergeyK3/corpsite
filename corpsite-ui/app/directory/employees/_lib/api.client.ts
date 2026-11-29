@@ -468,6 +468,25 @@ export async function correctEmployee(
   );
 }
 
+/** Correct only the current primary assignment's position, without an order. */
+export async function correctEmployeePosition(
+  employeeId: string,
+  body: {
+    expected_assignment_id: number;
+    expected_position_id: number;
+    position_id: number;
+    reason: string;
+  },
+): Promise<EmployeeCorrectResponse> {
+  const id = String(employeeId).trim();
+  if (!id) throw new Error("Employee id is empty");
+  if (!body.reason.trim()) throw new Error("reason is required");
+  return apiPostJson<EmployeeCorrectResponse>(
+    `/directory/employees/${encodeURIComponent(id)}/correct-position`,
+    { ...body, reason: body.reason.trim() },
+  );
+}
+
 /** Administrative work-status correction; it does not create a personnel order. */
 export async function correctEmployeeStatus(
   employeeId: string,

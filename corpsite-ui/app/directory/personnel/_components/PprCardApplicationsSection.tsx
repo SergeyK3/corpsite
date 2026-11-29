@@ -75,14 +75,6 @@ export default function PprCardApplicationsSection({ personId }: Props) {
     );
   }
 
-  if (items.length === 0) {
-    return (
-      <p className="text-sm text-zinc-500" data-testid="ppr-applications-section-empty">
-        Кадровых обращений по этой персоне пока нет.
-      </p>
-    );
-  }
-
   return (
     <div className="overflow-x-auto" data-testid="ppr-applications-section">
       <table className="min-w-full divide-y divide-zinc-200 text-sm dark:divide-zinc-800">
@@ -92,10 +84,11 @@ export default function PprCardApplicationsSection({ personId }: Props) {
             <th className="px-3 py-2">Статус</th>
             <th className="px-3 py-2">Предполагаемое место работы</th>
             <th className="px-3 py-2">HR</th>
-            <th className="px-3 py-2" />
+            <th className="px-3 py-2">Действия</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-100 dark:divide-zinc-900">
+          {items.length === 0 && <tr data-testid="ppr-applications-section-empty"><td colSpan={5} className="px-3 py-3 text-zinc-500">Кадровых обращений по этой персоне пока нет.</td></tr>}
           {items.map((item) => (
             <tr key={item.application_id} data-testid={`ppr-application-row-${item.application_id}`}>
               <td className="px-3 py-2">{formatPersonnelApplicationDate(item.application_received_at)}</td>

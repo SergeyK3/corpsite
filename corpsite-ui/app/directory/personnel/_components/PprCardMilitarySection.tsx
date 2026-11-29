@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import PersonnelCardTable from "./PersonnelCardTable";
 
 import IntakeMilitaryCombobox from "@/app/intake/_components/IntakeMilitaryCombobox";
 import {
@@ -55,7 +56,7 @@ type Props = {
 
 type RecordFormState = MilitaryServiceFormState;
 
-const EMPTY_FORM: RecordFormState = {
+export const EMPTY_MILITARY_FORM: RecordFormState = {
   record_kind: PPR_MILITARY_RECORD_KIND_REGISTRATION,
   obligation_status: "",
   registration_category: "",
@@ -166,6 +167,23 @@ function MilitaryRecordCard({ record }: { record: PprMilitaryRecordResponse }) {
   );
 }
 
+function MilitaryRecordsTable({ records, actions }: { records: PprMilitaryRecordResponse[];
+  actions?: (record: PprMilitaryRecordResponse) => React.ReactNode }) {
+  return <PersonnelCardTable columns={["Вид", "Воинская обязанность", "Категория учёта", "Состав", "Звание", "Статус учёта", "Годность", "ВУС", "Военкомат", "Постановка", "Снятие", "Документы и примечание", "Статус"]}
+    rows={records.map((record, index) => ({ key: record.record_id ?? index, testId: `military-record-${record.record_id ?? "unknown"}`,
+      cells: [militaryRecordKindLabel(record.record_kind), obligationStatusLabel(record.obligation_status),
+        record.registration_category || "—", personnelCompositionLabel(record.personnel_composition ||
+          (record.military_rank ? inferIntakeMilitaryCompositionFromRank(record.military_rank) : "")),
+        record.military_rank || "—", registrationStatusLabel(record.registration_status), record.fitness_category || "—",
+        record.military_specialty_code || "—", record.commissariat_name || "—",
+        record.registered_at ? formatPprDate(record.registered_at, "day") : "—",
+        record.deregistered_at ? formatPprDate(record.deregistered_at, "day") : "—",
+        <div key="details">{RESTRICTED_FIELD_SPECS.map((spec) => {
+          const value = restrictedFieldValue(record, spec.key); return isPprDisplayValue(value) ? <p key={spec.key}>{spec.label}: {value}</p> : null;
+        })}{record.notes && <p>{record.notes}</p>}</div>, record.lifecycle_status],
+      actions: actions?.(record) }))} empty="Нет действующей записи." actionColumn={Boolean(actions)} testId="ppr-military-records-table" />;
+}
+
 function CollapsibleGroup({
   title,
   records,
@@ -188,20 +206,13 @@ function CollapsibleGroup({
         {title} ({records.length})
       </button>
       {open ? (
-        <div className="space-y-2">
-          {records.map((record) => (
-            <MilitaryRecordCard
-              key={record.record_id ?? `${record.record_kind}-${record.notes}-${record.military_rank}`}
-              record={record}
-            />
-          ))}
-        </div>
+        <MilitaryRecordsTable records={records} />
       ) : null}
     </div>
   );
 }
 
-function RecordFormFields({
+export function MilitaryRecordFormFields({
   form,
   onChange,
 }: {
@@ -394,7 +405,7 @@ export default function PprCardMilitarySection({
   onMutated,
 }: Props) {
   const [showCreate, setShowCreate] = React.useState(false);
-  const [createForm, setCreateForm] = React.useState<RecordFormState>(EMPTY_FORM);
+  const [createForm, setCreateForm] = React.useState<RecordFormState>(EMPTY_MILITARY_FORM);
   const [createLoading, setCreateLoading] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
   const [createSuccess, setCreateSuccess] = React.useState<string | null>(null);
@@ -407,7 +418,7 @@ export default function PprCardMilitarySection({
   const [voidStaleConflict, setVoidStaleConflict] = React.useState(false);
 
   const [supersedeTarget, setSupersedeTarget] = React.useState<PprMilitaryRecordResponse | null>(null);
-  const [supersedeForm, setSupersedeForm] = React.useState<RecordFormState>(EMPTY_FORM);
+  const [supersedeForm, setSupersedeForm] = React.useState<RecordFormState>(EMPTY_MILITARY_FORM);
   const [supersedeLoading, setSupersedeLoading] = React.useState(false);
   const [supersedeError, setSupersedeError] = React.useState<string | null>(null);
   const [supersedeSuccess, setSupersedeSuccess] = React.useState<string | null>(null);
@@ -457,7 +468,7 @@ export default function PprCardMilitarySection({
       });
       createCommandIdRef.current = null;
       setCreateSuccess("Запись добавлена.");
-      setCreateForm(EMPTY_FORM);
+      setCreateForm(EMPTY_MILITARY_FORM);
       setShowCreate(false);
       await onMutated?.();
     } catch (e) {
@@ -517,7 +528,7 @@ export default function PprCardMilitarySection({
       supersedeCommandIdRef.current = null;
       setSupersedeSuccess("Запись сохранена.");
       setSupersedeTarget(null);
-      setSupersedeForm(EMPTY_FORM);
+      setSupersedeForm(EMPTY_MILITARY_FORM);
       await onMutated?.();
     } catch (e) {
       supersedeCommandIdRef.current = null;
@@ -526,24 +537,6 @@ export default function PprCardMilitarySection({
     } finally {
       setSupersedeLoading(false);
     }
-  }
-
-  if (active.length === 0 && superseded.length === 0 && voided.length === 0 && !showCreate) {
-    return (
-      <div className="space-y-3" data-testid="military-empty">
-        <p className="text-sm text-zinc-500">Сведения о воинском учёте отсутствуют.</p>
-        {editable ? (
-          <button
-            type="button"
-            className="rounded border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700"
-            onClick={() => setShowCreate(true)}
-            data-testid="military-create-btn"
-          >
-            Добавить
-          </button>
-        ) : null}
-      </div>
-    );
   }
 
   return (
@@ -561,7 +554,7 @@ export default function PprCardMilitarySection({
               }}
               data-testid="military-create-btn"
             >
-              {showCreate ? "Скрыть форму" : "Добавить"}
+              {showCreate ? "Скрыть форму" : "Добавить запись"}
             </button>
           ) : (
             <p className="text-sm text-zinc-500" data-testid="military-edit-hint">
@@ -573,7 +566,7 @@ export default function PprCardMilitarySection({
 
       {showCreate && editable ? (
         <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800" data-testid="military-create-form">
-          <RecordFormFields form={createForm} onChange={setCreateForm} />
+          <MilitaryRecordFormFields form={createForm} onChange={setCreateForm} />
           {createError ? (
             <p className="mt-2 text-sm text-red-600 dark:text-red-400" data-testid="military-create-error">
               {createError}
@@ -603,39 +596,13 @@ export default function PprCardMilitarySection({
 
       <div className="space-y-2">
         <h3 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">Действующая запись</h3>
-        {active.length === 0 ? (
-          <p className="text-sm text-zinc-500">Нет действующей записи.</p>
-        ) : (
-          active.map((record) => (
-            <div key={record.record_id ?? record.military_rank} className="space-y-2">
-              <MilitaryRecordCard record={record} />
-              {editable && record.record_id != null ? (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700"
-                    onClick={() => openSupersedeForm(record)}
-                    data-testid={`military-edit-btn-${record.record_id}`}
-                  >
-                    Изменить
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700"
-                    onClick={() => {
-                      setVoidTarget(record);
-                      setVoidReason("");
-                      setVoidError(null);
-                    }}
-                    data-testid={`military-void-btn-${record.record_id}`}
-                  >
-                    Аннулировать
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ))
-        )}
+        <MilitaryRecordsTable records={active} actions={editable ? (record) => record.record_id != null ? <>
+          <button type="button" className="rounded border px-2 py-1 text-xs" data-testid={`military-edit-btn-${record.record_id}`}
+            onClick={() => openSupersedeForm(record)}>Изменить</button>
+          <button type="button" className="rounded border px-2 py-1 text-xs" data-testid={`military-void-btn-${record.record_id}`}
+            onClick={() => { if (!window.confirm(`Аннулировать запись «${record.military_rank || record.record_id}»?`)) return;
+              setVoidTarget(record); setVoidReason(""); setVoidError(null); }}>Удалить</button>
+        </> : null : undefined} />
       </div>
 
       <CollapsibleGroup title="История замен" records={superseded} />
@@ -692,7 +659,7 @@ export default function PprCardMilitarySection({
         >
           <p className="text-sm font-medium">Изменение записи #{supersedeTarget.record_id}</p>
           <div className="mt-2">
-            <RecordFormFields form={supersedeForm} onChange={setSupersedeForm} />
+            <MilitaryRecordFormFields form={supersedeForm} onChange={setSupersedeForm} />
           </div>
           {supersedeError ? (
             <p className="mt-2 text-sm text-red-600 dark:text-red-400" data-testid="military-supersede-error">
@@ -722,7 +689,7 @@ export default function PprCardMilitarySection({
               className="rounded border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700"
               onClick={() => {
                 setSupersedeTarget(null);
-                setSupersedeForm(EMPTY_FORM);
+                setSupersedeForm(EMPTY_MILITARY_FORM);
                 setSupersedeError(null);
                 setSupersedeSuccess(null);
               }}

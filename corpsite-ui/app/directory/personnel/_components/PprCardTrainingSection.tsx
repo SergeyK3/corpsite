@@ -7,6 +7,9 @@ import { useCurrentUser } from "@/lib/currentUser";
 import { trainingSummaryRecordFromPprRecord } from "@/lib/trainingSummary";
 import type { PprTrainingRecordResponse } from "../_lib/pprQueryTypes";
 import { formatPersonnelDate, formatPersonnelDateRange } from "@/lib/personnelDateFormat";
+import { cardCompareColumns, compareCellValue } from "../self-change-review/CardRequestCompare";
+import { SelfCardFileCell } from "@/app/profile/personal-card/_components/SelfCardProposalRow";
+import type { ApprovedCardRecord } from "../_lib/pprQueryApi.client";
 import {
   listTrainingReviewRecords,
   getTrainingSplitPreview,
@@ -24,6 +27,7 @@ type Props = {
   superseded: PprTrainingRecordResponse[];
   voided: PprTrainingRecordResponse[];
   employeeId?: string | null;
+  approvedRecords?: ApprovedCardRecord[];
 };
 
 function trainingTitleForDisplay(value: string | null): string {
@@ -393,7 +397,7 @@ export function ImportedTrainingReviewBlock({ employeeId }: { employeeId?: strin
 
 function TrainingRecordCard({ record }: { record: PprTrainingRecordResponse }) {
   return (
-    <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-800">
+    <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-800" data-testid={record.record_id != null ? `ppr-training-record-${record.record_id}` : undefined}>
       <div className="font-medium text-zinc-900 dark:text-zinc-50">
         {record.title || "Обучение без названия"}
       </div>
@@ -453,7 +457,7 @@ function CollapsibleGroup({
   );
 }
 
-export default function PprCardTrainingSection({ active, superseded, voided, employeeId }: Props) {
+export default function PprCardTrainingSection({ active, superseded, voided, employeeId, approvedRecords = [] }: Props) {
   const summaryRecords = React.useMemo(
     () => active.map((record) => trainingSummaryRecordFromPprRecord(record)),
     [active],
@@ -468,7 +472,18 @@ export default function PprCardTrainingSection({ active, superseded, voided, emp
         {active.length === 0 ? (
           <p className="text-sm text-zinc-500">Нет действующих записей.</p>
         ) : (
-          active.map((record) => <TrainingRecordCard key={record.record_id ?? record.title} record={record} />)
+          <div className="overflow-x-auto"><table className="w-full min-w-[1150px] table-fixed text-left text-sm" aria-label="Записи об обучении кадровика">
+            <thead className="bg-zinc-50 text-xs"><tr><th className="w-24 px-2 py-2">Версия</th>
+              {cardCompareColumns.training.map((column) => <th key={column.key} className="px-2 py-2">{column.label}</th>)}
+              <th className="w-48 px-2 py-2">Файл</th><th className="w-44 px-2 py-2">Статус документа</th></tr></thead>
+            <tbody>{active.map((record) => { const document = approvedRecords.find((item) => item.record_id === record.record_id)?.document;
+              return <tr key={record.record_id ?? record.title} data-testid={record.record_id != null ? `ppr-training-record-${record.record_id}` : undefined} className="border-t">
+                <th scope="row" className="px-2 py-2 text-left">Сейчас</th>
+                {cardCompareColumns.training.map((column) => { const value = compareCellValue("training", column, record as unknown as Record<string, unknown>);
+                  return <td key={column.key} className="truncate px-2 py-2" title={value}>{value}</td>; })}
+                <td className="px-2 py-2"><SelfCardFileCell document={document} /></td>
+                <td className={`px-2 py-2 ${document ? "bg-lime-100/70 dark:bg-lime-950/35" : ""}`}>{document ? "Одобрен кадровиком" : "Нет документа"}</td>
+              </tr>; })}</tbody></table></div>
         )}
       </div>
       <CollapsibleGroup title="Заменённые записи" records={superseded} />

@@ -5,16 +5,20 @@ import * as React from "react";
 import type { PprEducationRecordResponse } from "../_lib/pprQueryTypes";
 import { formatPersonnelDateRange } from "@/lib/personnelDateFormat";
 import { educationKindLabel } from "../_lib/pprCardPresentation";
+import { cardCompareColumns, compareCellValue } from "../self-change-review/CardRequestCompare";
+import { SelfCardFileCell } from "@/app/profile/personal-card/_components/SelfCardProposalRow";
+import type { ApprovedCardRecord } from "../_lib/pprQueryApi.client";
 
 type Props = {
   active: PprEducationRecordResponse[];
   superseded: PprEducationRecordResponse[];
   voided: PprEducationRecordResponse[];
+  approvedRecords?: ApprovedCardRecord[];
 };
 
 function EducationRecordCard({ record }: { record: PprEducationRecordResponse }) {
   return (
-    <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-800">
+    <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-800" data-testid={record.record_id != null ? `ppr-education-record-${record.record_id}` : undefined}>
       <div className="font-medium text-zinc-900 dark:text-zinc-50">
         {record.institution_name || "Учебное заведение не указано"}
       </div>
@@ -82,7 +86,7 @@ function CollapsibleGroup({
   );
 }
 
-export default function PprCardEducationSection({ active, superseded, voided }: Props) {
+export default function PprCardEducationSection({ active, superseded, voided, approvedRecords = [] }: Props) {
   if (active.length === 0 && superseded.length === 0 && voided.length === 0) {
     return <p className="text-sm text-zinc-500">Записи об образовании отсутствуют.</p>;
   }
@@ -94,7 +98,18 @@ export default function PprCardEducationSection({ active, superseded, voided }: 
         {active.length === 0 ? (
           <p className="text-sm text-zinc-500">Нет действующих записей.</p>
         ) : (
-          active.map((record) => <EducationRecordCard key={record.record_id ?? record.institution_name} record={record} />)
+          <div className="overflow-x-auto"><table className="w-full min-w-[1150px] table-fixed text-left text-sm" aria-label="Записи об образовании кадровика">
+            <thead className="bg-zinc-50 text-xs"><tr><th className="w-24 px-2 py-2">Версия</th>
+              {cardCompareColumns.education.map((column) => <th key={column.key} className="px-2 py-2">{column.label}</th>)}
+              <th className="w-48 px-2 py-2">Файл</th><th className="w-44 px-2 py-2">Статус документа</th></tr></thead>
+            <tbody>{active.map((record) => { const document = approvedRecords.find((item) => item.record_id === record.record_id)?.document;
+              return <tr key={record.record_id ?? record.institution_name} data-testid={record.record_id != null ? `ppr-education-record-${record.record_id}` : undefined} className="border-t">
+                <th scope="row" className="px-2 py-2 text-left">Сейчас</th>
+                {cardCompareColumns.education.map((column) => { const value = compareCellValue("education", column, record as unknown as Record<string, unknown>);
+                  return <td key={column.key} className="truncate px-2 py-2" title={value}>{value}</td>; })}
+                <td className="px-2 py-2"><SelfCardFileCell document={document} /></td>
+                <td className={`px-2 py-2 ${document ? "bg-lime-100/70 dark:bg-lime-950/35" : ""}`}>{document ? "Одобрен кадровиком" : "Нет документа"}</td>
+              </tr>; })}</tbody></table></div>
         )}
       </div>
       <CollapsibleGroup title="Заменённые записи" records={superseded} />
