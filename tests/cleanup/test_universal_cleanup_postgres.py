@@ -237,7 +237,7 @@ def test_reviewed_card_json_history_is_retained_and_pending_is_blocked() -> None
         group_id = int(conn.scalar(text('''SELECT group_id FROM medical_specialty_groups
             ORDER BY group_id LIMIT 1''')))
         specialty_ids = []
-        for index in range(3):
+        for index in range(4):
             specialty_ids.append(int(conn.scalar(text('''INSERT INTO medical_specialties
                 (group_id,code,name,is_active)
                 VALUES (:group,:code,:name,true) RETURNING medical_specialty_id'''),
@@ -245,7 +245,8 @@ def test_reviewed_card_json_history_is_retained_and_pending_is_blocked() -> None
                  'name': f'Analysis specialty {index}'})))
         for index, status, named in ((0, 'approved', True),
                                      (1, 'pending', True),
-                                     (2, 'approved', False)):
+                                     (2, 'approved', False),
+                                     (3, 'approved', True)):
             proposed = {'medical_specialty_id': specialty_ids[index]}
             if named:
                 proposed['specialty'] = f'Analysis specialty {index}'
@@ -256,6 +257,14 @@ def test_reviewed_card_json_history_is_retained_and_pending_is_blocked() -> None
                 {'request': str(uuid4()), 'person': person_id,
                  'proposed': json.dumps(proposed),
                  'status': status, 'actor': actor_id})
+        conn.execute(text('''INSERT INTO personnel_record_metadata
+            (person_id,additional_profile) VALUES (:person,CAST(:profile AS jsonb))'''),
+            {'person': person_id, 'profile': json.dumps({
+                'qualification_categories': [{
+                    'medical_specialty_id': specialty_ids[3],
+                    'specialty': 'Analysis specialty 3',
+                }],
+            })})
 
     def plan_for(specialty_id: int) -> dict:
         return cleanup.preview('medical_specialty', [specialty_id],
@@ -266,7 +275,11 @@ def test_reviewed_card_json_history_is_retained_and_pending_is_blocked() -> None
     assert approved['items'][0]['retained_counts']['person_card_change_requests'] == 1
     pending = plan_for(specialty_ids[1])
     unnamed = plan_for(specialty_ids[2])
+    active = plan_for(specialty_ids[3])
     assert not pending['can_delete'] and not unnamed['can_delete']
+    assert not active['can_delete']
+    assert active['items'][0]['blocked_counts']['personnel_record_metadata.additional_profile'] == 1
+    assert active['items'][0]['retained_counts']['person_card_change_requests'] == 1
     assert any('личной карточки' in value for value in pending['items'][0]['blockers'])
 
     result = cleanup.delete(kind='medical_specialty', object_ids=[specialty_ids[0]],

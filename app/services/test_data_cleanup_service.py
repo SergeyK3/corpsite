@@ -235,6 +235,21 @@ def _specialty_card_requests(conn: Connection, specialty_id: int,
     return result
 
 
+def _specialty_active_cards(conn: Connection, specialty_id: int,
+                            *, lock: bool = False) -> list[dict[str, Any]]:
+    """The approved request's proposed JSON is also copied to live PPR state."""
+    rows = conn.execute(text('''SELECT m.person_id,m.additional_profile
+        FROM public.personnel_record_metadata m
+        WHERE jsonb_path_exists(m.additional_profile,
+            '$.qualification_categories[*] ? (@.medical_specialty_id == $numeric_id || @.medical_specialty_id == $text_id)',
+            jsonb_build_object('numeric_id',CAST(:id AS integer),
+                               'text_id',CAST(:text_id AS text)))
+        ORDER BY m.person_id''' + (' FOR UPDATE OF m' if lock else '')),
+        {'id': specialty_id, 'text_id': str(specialty_id)}).mappings()
+    return [{'person_id': int(row['person_id']),
+             'digest': _hash(dict(row))} for row in rows]
+
+
 def _task_history(conn: Connection, task_id: int) -> dict[str, list[dict[str, Any]]]:
     queries = {
         'task_reports': ('SELECT * FROM public.task_reports WHERE task_id=:id ORDER BY report_id',
@@ -420,6 +435,11 @@ def _preview_one(conn: Connection, kind: str, object_id: int,
         blockers.extend(f'{key}: {amount}' for key, amount in counts.items())
     elif kind == 'medical_specialty':
         counts = _fk_counts(conn, table, object_id)
+        active_cards = _specialty_active_cards(conn, object_id, lock=lock)
+        detail['active_card_person_ids'] = [row['person_id'] for row in active_cards]
+        if active_cards:
+            counts['personnel_record_metadata.additional_profile'] = len(active_cards)
+            blockers.append(f'Действующие специальности в личных карточках: {len(active_cards)}')
         card_requests = _specialty_card_requests(conn, object_id, lock=lock)
         detail['card_requests'] = card_requests
         historical = sum(bool(request['retained']) for request in card_requests)
