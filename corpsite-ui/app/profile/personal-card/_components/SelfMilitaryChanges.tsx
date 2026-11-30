@@ -37,7 +37,6 @@ export default function SelfMilitaryChanges({ records, requests, onSaved }: Prop
   const [form, setForm] = React.useState<MilitaryServiceFormState>(EMPTY_MILITARY_FORM);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
-  const pendingAddition = requests.some((item) => item.request_kind === "addition" && item.status === "pending");
 
   function begin(record: PprMilitaryRecordResponse | null, request: CardChangeRequest | null = null) {
     setTarget(record); setRetry(request);
@@ -66,9 +65,9 @@ export default function SelfMilitaryChanges({ records, requests, onSaved }: Prop
   }
 
   return <div className="space-y-3">
-    {records.length === 0 && <button type="button" disabled={pendingAddition}
+    <button type="button"
       data-testid="self-military-add" className="mt-3 text-sm text-blue-700 underline disabled:opacity-50"
-      onClick={() => begin(null)}>Добавить сведения</button>}
+      onClick={() => begin(null)}>Добавить сведения</button>
     <div className="overflow-x-auto"><table className="w-full min-w-[900px] table-fixed text-left text-sm" aria-label="Воинский учёт">
       <thead className="bg-zinc-50"><tr>{columns.map(([, label]) => <th key={label} className="px-2 py-2">{label}</th>)}<th className="w-44 px-2 py-2">Действия</th></tr></thead>
       <tbody>

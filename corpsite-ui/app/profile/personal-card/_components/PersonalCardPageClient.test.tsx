@@ -16,6 +16,7 @@ vi.mock("@/app/directory/personnel/_components/PprPersonPhoto", () => ({
 const getMyPersonalCard = vi.fn();
 const getMyOperationalAssignment = vi.fn();
 const getMyContacts = vi.fn();
+const getMyForeignLanguages = vi.fn();
 const getMyCardChangeRequests = vi.fn();
 const getMyCardDocuments = vi.fn();
 
@@ -23,6 +24,7 @@ vi.mock("../_lib/selfPersonalCardApi.client", () => ({
   getMyPersonalCard: (...args: unknown[]) => getMyPersonalCard(...args),
   getMyOperationalAssignment: (...args: unknown[]) => getMyOperationalAssignment(...args),
   getMyContacts: (...args: unknown[]) => getMyContacts(...args),
+  getMyForeignLanguages: (...args: unknown[]) => getMyForeignLanguages(...args),
   getMyCardChangeRequests: (...args: unknown[]) => getMyCardChangeRequests(...args),
   getMyCardDocuments: (...args: unknown[]) => getMyCardDocuments(...args),
 }));
@@ -35,6 +37,7 @@ afterEach(() => {
   getMyPersonalCard.mockReset();
   getMyOperationalAssignment.mockReset();
   getMyContacts.mockReset();
+  getMyForeignLanguages.mockReset();
   getMyCardChangeRequests.mockReset();
   getMyCardDocuments.mockReset();
 });
@@ -65,6 +68,7 @@ function ready(assignedRate: number | null = null) {
   };
   getMyOperationalAssignment.mockResolvedValue({ status: "READY", operational_assignment: assignment, assignments: [assignment] });
   getMyContacts.mockResolvedValue({ canonical: { mobile_phone: "+77001234567", email: null, registration_address: null, residence_address: null }, fallback: null });
+  getMyForeignLanguages.mockResolvedValue({ foreign_languages: [], updated_at: null });
 }
 
 describe("PersonalCardPageClient", () => {
@@ -92,6 +96,48 @@ describe("PersonalCardPageClient", () => {
     fireEvent.click(within(view).getByRole("tab", { name: "Контакты" }));
     fireEvent.click(within(view).getByRole("button", { name: "Внести изменения" }));
     expect(await screen.findByDisplayValue("+77001234567")).toBeInTheDocument();
+  });
+
+  it("keeps addition available and lists each pending proposal in repeatable sections", async () => {
+    ready();
+    const pending = (requestId: string, section: string, proposed: Record<string, unknown>) => ({
+      request_id: requestId, section, request_kind: "addition", record_id: null,
+      current: {}, proposed, status: "pending", revision: 1, reason: "",
+      current_document: null, proposed_document: null, request_document: null,
+    });
+    getMyCardChangeRequests.mockResolvedValue({ items: [
+      pending("masters", "education", { education_kind: "masters", institution_name: "TEST магистратура" }),
+      pending("bachelors", "education", { education_kind: "basic", institution_name: "TEST бакалавриат" }),
+      pending("course", "training", { training_kind: "course", title: "TEST курс" }),
+      pending("category", "category", { specialty: "TEST специальность", category: "first" }),
+      pending("award", "awards", { name: "TEST награда" }),
+      pending("employment", "employment_biography", { record_kind: "narrative_summary", notes: "TEST стаж" }),
+      pending("language", "languages", { language: "Немецкий", proficiency: "B1" }),
+      pending("military", "military", { record_kind: "service", military_rank: "TEST" }),
+    ] });
+    render(<PersonalCardPageClient />);
+    const view = await screen.findByTestId("self-personal-card-ready");
+
+    fireEvent.click(within(view).getByRole("tab", { name: "Образование" }));
+    expect(within(view).getByTestId("self-proposal-row-masters")).toBeInTheDocument();
+    expect(within(view).getByTestId("self-proposal-row-bachelors")).toBeInTheDocument();
+    expect(within(view).getByRole("button", { name: "Добавить запись" })).toBeEnabled();
+
+    for (const [tab, section] of [["Обучение и повышение квалификации", "training"], ["Категория", "category"]] as const) {
+      fireEvent.click(within(view).getByRole("tab", { name: tab }));
+      const table = within(view).getByTestId(`self-${section}-changes`);
+      expect(within(table).getByRole("button", { name: "Добавить запись" })).toBeEnabled();
+      expect(within(table).getByTestId(`self-proposal-row-${section === "training" ? "course" : "category"}`)).toBeInTheDocument();
+    }
+    fireEvent.click(within(view).getByRole("tab", { name: "Награды" }));
+    expect(within(view).getByTestId("self-awards-changes").querySelector("button")?.disabled).toBe(false);
+    fireEvent.click(within(view).getByRole("tab", { name: "Трудовая биография" }));
+    expect(within(view).getByTestId("self-employment-editor")).toHaveTextContent("Добавить запись");
+    expect(within(view).getByTestId("self-employment-editor").querySelector("button")?.disabled).toBe(false);
+    fireEvent.click(within(view).getByRole("tab", { name: "Знание иностранных языков" }));
+    expect(within(view).getByTestId("self-languages-editor").querySelector("button")?.disabled).toBe(false);
+    fireEvent.click(within(view).getByRole("tab", { name: "Воинский учёт" }));
+    expect(within(view).getByTestId("self-military-add")).toBeEnabled();
   });
 
   it("keeps a genuinely absent employment rate empty", async () => {

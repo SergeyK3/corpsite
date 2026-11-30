@@ -61,7 +61,6 @@ export default function SelfRelativeChanges({ records, onSaved }: { records: Rel
   const latestFor = (record: Relative) => requests.find((item) => (item.status === "pending" || item.status === "returned") &&
     (item.relative_id === record.record_id || item.approved_relative_id === record.record_id));
   const editableRecords = records.filter((record) => latestFor(record)?.status !== "pending");
-  const pendingAddition = requests.find((item) => item.request_kind === "addition" && item.status === "pending");
   const additions = requests.filter((item) => item.request_kind === "addition" && (item.status === "pending" || item.status === "returned"));
 
   async function removeRecord(record: Relative) {
@@ -153,10 +152,9 @@ export default function SelfRelativeChanges({ records, onSaved }: { records: Rel
     {success && <p role="status" className="rounded border border-green-300 bg-green-50 p-2 text-sm text-green-900">{success}</p>}
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="text-lg font-semibold">Родственники</h2>
-      <button type="button" className={`${buttonClass} disabled:opacity-50`} disabled={!!pendingAddition} onClick={() => add()}>Добавить запись</button>
+      <button type="button" className={buttonClass} onClick={() => add()}>Добавить запись</button>
     </div>
     <p className="text-sm text-zinc-600">Новая запись или исправление действующей записи поступят кадровику на проверку. Сведения принимаются со слов сотрудника, подтверждающие документы не требуются.</p>
-    {pendingAddition && <p className="text-sm text-amber-800">Новый родственник уже на проверке. Дождитесь решения кадровика.</p>}
     <div className="overflow-x-auto"><table className="w-full min-w-[1250px] table-fixed text-left text-sm" aria-label="Родственники"><thead className="bg-zinc-50"><tr>
       <th className="w-24 px-2 py-2">Версия</th><th className="px-2 py-2">ФИО</th><th className="px-2 py-2">Степень родства</th>
       <th className="px-2 py-2">Дата рождения</th><th className="px-2 py-2">Организация</th><th className="px-2 py-2">Адрес</th>

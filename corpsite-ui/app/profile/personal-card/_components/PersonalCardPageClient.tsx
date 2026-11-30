@@ -43,9 +43,9 @@ function RecordFields({ fields }: { fields: Array<[string, string]> }) {
   </tbody></table></div>;
 }
 
-function EducationRecords({ card, documents, requests, onAdd, addDisabled, onEdit, onRetry, onChanged, pending, onSaved }: {
+function EducationRecords({ card, documents, requests, onAdd, onEdit, onRetry, onChanged, pending, onSaved }: {
   card: SelfPersonalCard; documents: CardRecordDocument[]; requests: CardChangeRequest[];
-  onAdd: () => void; addDisabled: boolean; onEdit: (record: Record<string, unknown>) => void;
+  onAdd: () => void; onEdit: (record: Record<string, unknown>) => void;
   onRetry: (request: CardChangeRequest) => void; onChanged: () => Promise<void>;
   pending: (id: number) => boolean; onSaved: (accepted?: CardChangeRequest) => Promise<void>;
 }) {
@@ -62,7 +62,7 @@ function EducationRecords({ card, documents, requests, onAdd, addDisabled, onEdi
   }
   return <div data-testid="self-education-records">
     <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-lg font-semibold">Образование</h2>
-      <button type="button" disabled={addDisabled} onClick={onAdd} className="rounded border border-blue-600 px-3 py-1.5 text-sm text-blue-700 disabled:opacity-50 dark:border-blue-400 dark:text-blue-300">Добавить запись</button></div>
+      <button type="button" onClick={onAdd} className="rounded border border-blue-600 px-3 py-1.5 text-sm text-blue-700 disabled:opacity-50 dark:border-blue-400 dark:text-blue-300">Добавить запись</button></div>
     {error && <p role="alert" className="mb-2 text-sm text-rose-700">{error}</p>}
     <div className="overflow-x-auto"><table className="w-full min-w-[1350px] table-fixed text-left text-sm" aria-label="Записи об образовании">
       <thead className="bg-zinc-50 text-xs text-zinc-600 dark:bg-zinc-800 dark:text-zinc-200"><tr>
@@ -258,11 +258,11 @@ function PersonalCardTabs({ card, operationalAssignment, assignments, assignment
       {activeTab === "general" && <Overview card={card} operationalAssignment={operationalAssignment} assignments={assignments}
         requests={bySection("general")} onSaved={saved} />}
       {activeTab === "contacts" && <div className="space-y-4"><Card title="Контакты"><p className="mt-2 text-base text-zinc-600 dark:text-zinc-400">Укажите актуальные способы связи и адреса. Изменения появятся после одобрения кадровиком.</p></Card><ContactsEditor onSaved={saved} retry={retry?.section === "contacts" ? retry : null} disabled={pending("contacts")} />{status("contacts")}</div>}
-      {activeTab === "education" && recordsReady && <div className="space-y-4"><Card><EducationRecords card={card} documents={documents} requests={bySection("education")} onAdd={() => { setEducationToEdit(null); setRetry(null); setEducationAddSignal((value) => value + 1); }} addDisabled={bySection("education").some((item) => item.status === "pending" && item.request_kind === "addition")} onEdit={(record) => { setRetry(null); setEducationToEdit(record); setEducationEditSignal((value) => value + 1); }} onRetry={(item) => void retryEducation(item)} onChanged={changed} pending={(id) => pending("education", id)} onSaved={saved} /></Card><EducationEditor onSaved={saved} editRecord={educationToEdit} editSignal={educationEditSignal} addSignal={educationAddSignal} onAddHandled={() => setEducationAddSignal(0)} retry={retry?.section === "education" ? retry : null} disabled={educationToEdit ? pending("education", Number(educationToEdit.record_id)) : bySection("education").some((item) => item.status === "pending" && item.request_kind === "addition")} /></div>}
+      {activeTab === "education" && recordsReady && <div className="space-y-4"><Card><EducationRecords card={card} documents={documents} requests={bySection("education")} onAdd={() => { setEducationToEdit(null); setRetry(null); setEducationAddSignal((value) => value + 1); }} onEdit={(record) => { setRetry(null); setEducationToEdit(record); setEducationEditSignal((value) => value + 1); }} onRetry={(item) => void retryEducation(item)} onChanged={changed} pending={(id) => pending("education", id)} onSaved={saved} /></Card><EducationEditor onSaved={saved} editRecord={educationToEdit} editSignal={educationEditSignal} addSignal={educationAddSignal} onAddHandled={() => setEducationAddSignal(0)} retry={retry?.section === "education" ? retry : null} disabled={Boolean(educationToEdit && pending("education", Number(educationToEdit.record_id)))} /></div>}
       {activeTab === "training" && recordsReady && <SelfOtherSectionChanges section="training" records={(card.sections["PPR-TRAINING"]?.active ?? []) as Record<string, unknown>[]} documents={documents.filter((item) => item.section === "training")} requests={bySection("training")} onSaved={saved} onChanged={changed} />}
       {activeTab === "category" && recordsReady && <SelfOtherSectionChanges section="category" records={categories as Record<string, unknown>[]} documents={documents.filter((item) => item.section === "category")} version={card.additional.qualification_categories_version} requests={bySection("category")} onSaved={saved} onChanged={changed} />}
       {activeTab === "awards" && <SelfOtherSectionChanges section="awards" records={card.additional.awards as Record<string, unknown>[]} version={card.additional.qualification_categories_version} requests={bySection("awards")} onSaved={saved} onChanged={changed} />}
-      {activeTab === "employment_biography" && <div className="space-y-4"><EmploymentEditor editRecord={employmentToEdit} retry={retry?.section === "employment_biography" ? retry : null} disabled={bySection("employment_biography").some((item) => item.status === "pending" && item.request_kind === "addition")} onEditClosed={() => setEmploymentToEdit(null)} onSaved={saved} />
+      {activeTab === "employment_biography" && <div className="space-y-4"><EmploymentEditor editRecord={employmentToEdit} retry={retry?.section === "employment_biography" ? retry : null} disabled={Boolean(employmentToEdit && pending("employment_biography", employmentToEdit.record_id))} onEditClosed={() => setEmploymentToEdit(null)} onSaved={saved} />
         <Card title="Трудовая биография"><EmploymentRecords card={card} requests={bySection("employment_biography")} onEdit={(record) => { setRetry(null); setEmploymentToEdit(record); }} onRetry={retryEmployment} onChanged={changed} onSaved={saved} /></Card>
         {employmentDeletionRetry && <Card title="Редактирование заявки"><p>Комментарий кадровика: {employmentDeletionRetry.reason}</p><p className="mt-2">Удаление будет повторно отправлено после подтверждения.</p>
           <div className="mt-3 flex flex-wrap gap-2"><button type="button" className="rounded bg-blue-700 px-3 py-2 text-sm text-white" onClick={() => void resendEmploymentDeletion()}>Сохранить и отправить кадровику</button>
@@ -274,8 +274,7 @@ function PersonalCardTabs({ card, operationalAssignment, assignments, assignment
         requests={bySection("military")} onSaved={saved} /></Card>}
       {activeTab === "family" && <Card><SelfRelativeChanges records={(card.sections["PPR-FAMILY"]?.active ?? []) as React.ComponentProps<typeof SelfRelativeChanges>["records"]} onSaved={onSaved} /></Card>}
       {activeTab === "languages" && <LanguagesEditor onSaved={saved} initialItems={card.additional.foreign_languages} retry={retry?.section === "languages" ? retry : null}
-        requests={bySection("languages")} onRetry={setRetry} onChanged={changed}
-        disabled={bySection("languages").some((item) => item.status === "pending" && item.request_kind === "addition")} />}
+        requests={bySection("languages")} onRetry={setRetry} onChanged={changed} />}
     </div>
   </div>;
 }

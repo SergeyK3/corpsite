@@ -60,7 +60,6 @@ export default function SelfOtherSectionChanges({ section, records, documents = 
   const [documentType, setDocumentType] = React.useState("");
   const [fileInputKey, setFileInputKey] = React.useState(0);
   const hasDocument = section === "training" || section === "category";
-  const pendingAddition = requests.some((item) => item.request_kind === "addition" && item.status === "pending");
   async function remove(record: Record<string, unknown>, id: number) {
     const name = String(record.name ?? record.title ?? record.specialty ?? `Запись ${id}`);
     if (!window.confirm(`Удалить запись «${name}»? Она останется доступной до одобрения кадровиком.`)) return;
@@ -130,7 +129,7 @@ export default function SelfOtherSectionChanges({ section, records, documents = 
   }
   return <section className="space-y-3 rounded-xl border p-4" data-testid={`self-${section}-changes`}>
     <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">{label[section]}</h2>
-      <button type="button" disabled={pendingAddition} className="rounded border border-blue-600 px-3 py-1.5 text-sm text-blue-700 disabled:opacity-50 dark:border-blue-400 dark:text-blue-300" onClick={() => open()}>Добавить запись</button></div>
+      <button type="button" className="rounded border border-blue-600 px-3 py-1.5 text-sm text-blue-700 disabled:opacity-50 dark:border-blue-400 dark:text-blue-300" onClick={() => open()}>Добавить запись</button></div>
     <p className="text-sm text-zinc-600 dark:text-zinc-400">Заявка поступит кадровику. Действующие сведения изменятся после одобрения.</p>
     {records.length === 0 && <p className="text-sm text-zinc-500">Сведений пока нет.</p>}
     <div className="overflow-x-auto"><table className="w-full min-w-[1050px] table-fixed text-left text-sm" aria-label={`Записи: ${label[section]}`}>
