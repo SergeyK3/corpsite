@@ -609,7 +609,6 @@ export default function PprPersonalCardPageClient({
             {review ? <PersonalCardSectionTabs sections={visibleCardSections} active={review.activeSection}
               onSelect={review.onSelectSection} pending={review.pendingSections} />
               : <PprCardSectionNav sections={visibleCardSections} />}
-            {review?.footer}
             {review?.sectionPanels?.[review.activeSection]}
 
             {canReadMigration && migrationUniverses.length > 1 ? (
@@ -891,6 +890,7 @@ export default function PprPersonalCardPageClient({
               </p>
             </div>
             </ReviewCardSectionContext.Provider>
+            {review?.footer}
           </>
         ) : null}
       </div>

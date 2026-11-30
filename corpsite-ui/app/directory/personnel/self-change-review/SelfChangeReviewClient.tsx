@@ -11,12 +11,13 @@ import CardDocumentOpenButton from "@/app/profile/personal-card/_components/Card
 import type { CardDocument } from "@/app/profile/personal-card/_lib/selfPersonalCardApi.client";
 import CardRequestCompare, { type CompareSection } from "./CardRequestCompare";
 
-type Photo = { version_id: string; person_id: number; kind: string; title: string; revision: number; state: string; full_name: string };
+type Photo = { version_id: string; person_id: number; kind: string; title: string; revision: number; state: string; full_name: string; created_at?: string };
 type RelativeRequest = { request_id: string; request_kind: "correction" | "addition" | "deletion"; person_id: number; relative_id: number | null; revision: number; employee_name: string;
-  current: Record<string, unknown>; proposed: Record<string, unknown> };
+  current: Record<string, unknown>; proposed: Record<string, unknown>; submitted_at?: string };
 type CardRequest = { request_id: string; request_kind: "correction" | "addition" | "deletion"; person_id: number; section: PprCardSectionId;
   record_id: number | null; revision: number; employee_name: string; current: Record<string, unknown>; proposed: Record<string, unknown>;
-  current_document: CardDocument | null; proposed_document: CardDocument | null };
+  current_document: CardDocument | null; proposed_document: CardDocument | null; submitted_at?: string };
+type CompletedDecision = { status: "approved" | "returned"; decidedAt: string | null; reason: string };
 const documentTypeLabels: Record<string, string> = {
   diploma: "Диплом", certificate: "Сертификат", completion_document: "Документ об окончании",
   qualification_document: "Документ о квалификации", other: "Другой документ",
@@ -33,6 +34,8 @@ const cardLabels: Partial<Record<PprCardSectionId, string>> = { general: "Общ
   military: "Воинский учёт", languages: "Знание иностранных языков", awards: "Награды" };
 const reviewFieldLabels: Record<string, string> = {
   iin: "ИИН", birth_date: "Дата рождения", record_kind: "Вид записи",
+  mobile_phone: "Мобильный телефон", email: "Email",
+  registration_address: "Адрес регистрации", residence_address: "Адрес проживания",
   obligation_status: "Воинская обязанность", registration_category: "Категория учёта",
   military_rank: "Воинское звание", military_specialty_code: "Номер ВУС",
   personnel_composition: "Состав", fitness_category: "Категория годности",
@@ -42,9 +45,11 @@ const reviewFieldLabels: Record<string, string> = {
   registration_certificate_series: "Серия справки", registration_certificate_number: "Номер справки",
   notes: "Примечание",
 };
+const hiddenReviewFields = new Set(["version", "updated_at", "created_at", "created_by_user_id", "updated_by_user_id", "source_kind"]);
+const reviewDateFields = new Set(["birth_date", "document_date", "assigned_at", "registered_at", "deregistered_at", "started_at", "ended_at", "awarded_at", "completed_at"]);
 function reviewValue(key: string, value: unknown): string {
   if (value == null || value === "") return "—";
-  return key.endsWith("_date") || key.endsWith("_at") ? formatPersonnelDayDateForDisplay(String(value), "birth") : String(value);
+  return reviewDateFields.has(key) ? formatPersonnelDayDateForDisplay(String(value), key === "birth_date" ? "birth" : "document") : String(value);
 }
 const isCompareSection = (section: PprCardSectionId): section is CompareSection =>
   section === "education" || section === "training" || section === "category" ||
@@ -81,7 +86,7 @@ function decisionError(caught: unknown): string {
   return "Не удалось подтвердить решение. Обновите очередь и проверьте статус заявки.";
 }
 
-function PhotoCompare({ photo, actions }: { photo: Photo; actions: React.ReactNode }) {
+function PhotoCompare({ photo, actions, completed }: { photo: Photo; actions: React.ReactNode; completed?: boolean }) {
   const [current, setCurrent] = React.useState<string | null>(null);
   const [proposed, setProposed] = React.useState<string | null>(null);
   const [currentLoaded, setCurrentLoaded] = React.useState(false);
@@ -115,7 +120,7 @@ function PhotoCompare({ photo, actions }: { photo: Photo; actions: React.ReactNo
     <div><p className="text-sm font-medium">Текущее фото</p>{current ? <img src={current} alt="Текущее фото" className="mt-2 h-48 w-36 rounded object-contain" /> : <p className="mt-2 text-sm text-zinc-500">{currentLoaded ? "Фото отсутствует" : "Загрузка фото…"}</p>}</div>
     <div className="flex flex-wrap items-start gap-5">
       <div><p className="text-sm font-medium">Новое фото на проверке</p>{proposed ? <button type="button" onClick={() => setLargeOpen(true)} aria-label="Открыть новое фото крупно" className="mt-2 rounded text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"><img src={proposed} alt="Новое фото на проверке" className="h-48 w-36 rounded object-contain" /><span className="mt-1 block text-sm text-blue-700 underline dark:text-blue-300">Открыть крупно</span></button> : <p className="mt-2 text-sm text-zinc-500">{proposedLoaded ? "Не удалось загрузить новое фото. Обновите карточку." : "Загрузка фото…"}</p>}</div>
-      <div className="min-w-56">{proposed && currentLoaded ? actions : <p className="text-sm text-zinc-500">Решение доступно после загрузки фото для сравнения.</p>}</div>
+      <div className="min-w-56">{completed || (proposed && currentLoaded) ? actions : <p className="text-sm text-zinc-500">Решение доступно после загрузки фото для сравнения.</p>}</div>
     </div>
     {largeOpen && proposed && <div role="presentation" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setLargeOpen(false); }}>
       <section role="dialog" aria-modal="true" aria-label={`Новое фото на проверке: ${photo.full_name}`} className="max-h-[95vh] w-full max-w-[700px] overflow-y-auto rounded-xl bg-white p-4 text-zinc-900 shadow-xl dark:bg-zinc-950 dark:text-zinc-50">
@@ -135,7 +140,7 @@ export default function SelfChangeReviewClient() {
   const [reasons, setReasons] = React.useState<Record<string, string>>({});
   const [error, setError] = React.useState("");
   const [confirmation, setConfirmation] = React.useState("");
-  const [completed, setCompleted] = React.useState<Record<string, "approved" | "returned">>({});
+  const [completed, setCompleted] = React.useState<Record<string, CompletedDecision>>({});
   const [busy, setBusy] = React.useState(false);
   const [stale, setStale] = React.useState(false);
   const [reviewEpoch, setReviewEpoch] = React.useState(0);
@@ -203,7 +208,7 @@ export default function SelfChangeReviewClient() {
     if (selectedPersonId === null || !ready || busy || stale) return;
     setBusy(true); setError("");
     try {
-      const result = await request<{ results: { kind: string; id: string; status: string }[] }>(
+      const result = await request<{ results: { kind: string; id: string; status: string }[]; has_remaining_pending: boolean }>(
         `/api/ppr/self-change-review/persons/${selectedPersonId}/complete`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ decisions: items.map((item) => ({ kind: item.kind, id: item.id,
@@ -213,7 +218,9 @@ export default function SelfChangeReviewClient() {
         item.status !== (decisions[item.id] === "approve" ? "approved" : "returned"))) {
         throw new Error("Сервер вернул неполный результат. Обновите очередь и проверьте решения.");
       }
-      setConfirmation(`Проверка сотрудника ${selected?.name ?? ""} завершена. Все решения сохранены вместе.`);
+      setConfirmation(result.has_remaining_pending
+        ? `Доступные решения по сотруднику ${selected?.name ?? ""} сохранены. Другие заявки остаются на проверке у уполномоченных пользователей.`
+        : `Проверка сотрудника ${selected?.name ?? ""} завершена. Все решения сохранены вместе.`);
       setPhotos((old) => old.filter((item) => item.person_id !== selectedPersonId));
       setRelatives((old) => old.filter((item) => item.person_id !== selectedPersonId));
       setCards((old) => old.filter((item) => item.person_id !== selectedPersonId));
@@ -230,17 +237,19 @@ export default function SelfChangeReviewClient() {
   async function completeOne(kind: "photo" | "relative" | "card", id: string, revision: number) {
     const action = decisions[id];
     const reason = reasons[id] ?? "";
-    if (!action || (action === "return" && !reason.trim()) || busy || stale) return;
+    if (completed[id] || !action || (action === "return" && !reason.trim()) || busy || stale) return;
     setBusy(true); setError("");
     try {
       const path = kind === "photo" ? `/api/personnel-files/versions/${id}/decision`
         : kind === "relative" ? `/api/ppr/relative-change-requests/${id}/decision`
         : `/api/ppr/card-change-requests/${id}/decision`;
-      await request(path, {
+      const result = await request<{ status?: string; state?: string; decided_at?: string | null }>(path, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ expected_revision: revision, action, reason }),
       });
-      setCompleted((old) => ({ ...old, [id]: action === "approve" ? "approved" : "returned" }));
+      const status = action === "approve" ? "approved" : "returned";
+      if ((result.status ?? result.state) !== status) throw new Error("Сервер вернул неполный результат. Обновите очередь.");
+      setCompleted((old) => ({ ...old, [id]: { status, decidedAt: result.decided_at ?? null, reason: action === "return" ? reason.trim() : "" } }));
       setConfirmation(action === "approve" ? "Одобрено" : "Возвращено на доработку");
       setDecisions((old) => { const next = { ...old }; delete next[id]; return next; });
       setReasons((old) => { const next = { ...old }; delete next[id]; return next; });
@@ -250,15 +259,27 @@ export default function SelfChangeReviewClient() {
     } finally { setBusy(false); }
   }
   const singleDecision = (kind: "photo" | "relative" | "card", id: string, revision: number) =>
-    <div className="mt-3 flex flex-wrap items-center gap-3">
+    completed[id] ? null : <div className="mt-3 flex flex-wrap items-center gap-3">
       <button type="button" data-testid={`review-single-${kind}-${id}`}
-        disabled={Boolean(completed[id]) || !decisions[id] || (decisions[id] === "return" && !(reasons[id] ?? "").trim()) || busy || stale}
+        disabled={!decisions[id] || (decisions[id] === "return" && !(reasons[id] ?? "").trim()) || busy || stale}
         className="rounded border border-blue-600 px-3 py-1.5 text-sm text-blue-700 disabled:opacity-50"
         onClick={() => void completeOne(kind, id, revision)}>Завершить решение по этой заявке</button>
-      {completed[id] && <span role="status" className="font-medium text-emerald-700" data-testid={`review-single-status-${id}`}>
-        {completed[id] === "approved" ? "Одобрено" : "Возвращено на доработку"}</span>}
     </div>;
-  const actions = (id: string, kind: "photo" | "relative" | "card") => <fieldset className="mt-4 flex flex-wrap items-center gap-3 text-sm" disabled={busy || stale}>
+  const actions = (id: string, kind: "photo" | "relative" | "card") => completed[id] ?
+    <div className="mt-4 text-sm" data-testid={`review-single-status-${id}`}>
+      <p className="font-medium text-emerald-700">{completed[id].status === "approved" ? "Одобрено" : "Возвращено на доработку"}</p>
+      <details className="mt-2"><summary className="cursor-pointer text-blue-700">История рассмотрения</summary>
+        <ol className="mt-2 list-inside list-decimal text-zinc-600">
+          {(() => { const submittedAt = kind === "photo" ? selected?.photos.find((item) => item.version_id === id)?.created_at
+            : kind === "relative" ? selected?.relatives.find((item) => item.request_id === id)?.submitted_at
+              : selected?.cards.find((item) => item.request_id === id)?.submitted_at;
+            return submittedAt ? <li>Заявка отправлена: {new Date(submittedAt).toLocaleString("ru-RU")}</li> : null; })()}
+          <li>{completed[id].status === "approved" ? "Одобрено" : "Возвращено на доработку"}
+            {completed[id].decidedAt ? `: ${new Date(completed[id].decidedAt!).toLocaleString("ru-RU")}` : ""}</li>
+        </ol>
+        {completed[id].reason ? <p className="mt-1">Пояснение: {completed[id].reason}</p> : null}
+      </details>
+    </div> : <fieldset className="mt-4 flex flex-wrap items-center gap-3 text-sm" disabled={busy || stale}>
     <legend className="font-medium">Решение по заявке</legend>
     <label><input type="radio" name={`decision-${id}`} checked={decisions[id] === "approve"} onChange={() => setDecisions((old) => ({ ...old, [id]: "approve" }))} /> Одобрить</label>
     <label><input type="radio" name={`decision-${id}`} checked={decisions[id] === "return"} onChange={() => setDecisions((old) => ({ ...old, [id]: "return" }))} /> Вернуть на доработку</label>
@@ -274,7 +295,7 @@ export default function SelfChangeReviewClient() {
   const generalPanel = selected?.photos.length ? <section className="mt-5 border-t pt-4">
     <h3 className="text-lg font-semibold">Фото на проверке</h3>
     {selected.photos.map((photo) => <article key={photo.version_id} className="my-3 rounded-lg border p-4">
-      <PhotoCompare photo={photo} actions={<>{actions(photo.version_id, "photo")}{singleDecision("photo", photo.version_id, photo.revision)}</>} />
+      <PhotoCompare photo={photo} completed={Boolean(completed[photo.version_id])} actions={<>{actions(photo.version_id, "photo")}{singleDecision("photo", photo.version_id, photo.revision)}</>} />
     </article>)}
   </section> : null;
   const familyPanel = selected?.relatives.length ? <section className="mt-5 border-t pt-4">
@@ -296,7 +317,7 @@ export default function SelfChangeReviewClient() {
           actions={<div className="space-y-2">{actions(item.request_id, "card")}
             {singleDecision("card", item.request_id, item.revision)}</div>} /> : <>
         <div className="mt-3 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th>Поле</th><th>Сейчас</th><th>Предложено</th></tr></thead><tbody>
-           {[...new Set([...Object.keys(item.current), ...Object.keys(item.proposed)])].map((key) => <tr key={key} className="border-t"><th className="py-2">{reviewFieldLabels[key] ?? key}</th><td className="py-2">{reviewValue(key, item.current[key])}</td><td className="py-2">{reviewValue(key, item.proposed[key])}</td></tr>)}
+           {[...new Set([...Object.keys(item.current), ...Object.keys(item.proposed)])].filter((key) => !hiddenReviewFields.has(key)).map((key) => <tr key={key} className="border-t"><th className="py-2">{reviewFieldLabels[key] ?? key}</th><td className="py-2">{reviewValue(key, item.current[key])}</td><td className="py-2">{reviewValue(key, item.proposed[key])}</td></tr>)}
         </tbody></table></div>
         {item.proposed_document && <div data-testid={`review-document-${item.request_id}`} className="mt-3 flex flex-wrap items-center gap-4 rounded border border-blue-200 bg-blue-50 p-3 text-sm">
           {String(item.section) === "category" && <>
@@ -315,7 +336,7 @@ export default function SelfChangeReviewClient() {
       </article>)}
     </section>])) as Partial<Record<PprCardSectionId, React.ReactNode>>;
   const sectionLinks = (sections: PprCardSectionId[]) => sections.map((section, index) => <React.Fragment key={section}>{index > 0 ? ", " : null}<button type="button" className="font-semibold text-blue-700 underline underline-offset-2 hover:text-blue-900 dark:text-blue-300" onClick={() => setActiveSection(section)}>{sectionName(section)}</button></React.Fragment>);
-  const reviewFooter = <div className="sticky top-14 z-20 mt-4 rounded-xl border-2 border-blue-500 bg-white p-4 shadow-lg dark:bg-zinc-950" data-testid="review-progress">
+  const reviewFooter = <div className="mt-6 rounded-xl border-2 border-blue-500 bg-white p-4 dark:bg-zinc-950" data-testid="review-progress">
     <div className="flex flex-wrap items-center justify-between gap-4">
       <div><p className="text-lg font-bold">На проверке: {items.length} {requestWord(items.length)}. Выбрано {chosenCount} решений.</p>
         {missingDecisionSections.length > 0 && <p className="mt-1 text-sm">Осталось: {sectionLinks(missingDecisionSections)}</p>}

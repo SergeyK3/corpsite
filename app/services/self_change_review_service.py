@@ -37,13 +37,25 @@ def complete(user: dict, person_id: int, decisions: list[dict]) -> dict:
         card_requests = [dict(row) for row in conn.execute(text("""SELECT request_id AS id,revision
             FROM public.person_card_change_requests WHERE person_id=:pid AND status='pending'"""),
             {"pid": person_id}).mappings()]
-        if photos and not access(conn, user, person_id).reviewer:
-            raise HTTPException(403, "Недостаточно прав для проверки фото сотрудника.")
+        can_review_photos = bool(photos) and access(conn, user, person_id).reviewer
+        can_review_card = False
         if requests or card_requests:
-            require_personnel_card_edit_for_person(user, person_id)
-        current = {("photo", str(row["id"])): row["revision"] for row in photos}
-        current.update({("relative", str(row["id"])): row["revision"] for row in requests})
-        current.update({("card", str(row["id"])): row["revision"] for row in card_requests})
+            try:
+                require_personnel_card_edit_for_person(user, person_id)
+                can_review_card = True
+            except HTTPException as exc:
+                if exc.status_code not in (403, 404):
+                    raise
+
+        all_pending = {("photo", str(row["id"])): row["revision"] for row in photos}
+        all_pending.update({("relative", str(row["id"])): row["revision"] for row in requests})
+        all_pending.update({("card", str(row["id"])): row["revision"] for row in card_requests})
+        current = {
+            key: revision for key, revision in all_pending.items()
+            if (can_review_photos if key[0] == "photo" else can_review_card)
+        }
+        if set(submitted) & (set(all_pending) - set(current)):
+            raise HTTPException(403, "Недостаточно прав для решения по одной из заявок.")
         if set(submitted) != set(current) or any(
             item["expected_revision"] != current[key] for key, item in submitted.items()
         ):
@@ -63,4 +75,5 @@ def complete(user: dict, person_id: int, decisions: list[dict]) -> dict:
                     item["expected_revision"], item["action"], item["reason"])
             results.append({"kind": key[0], "id": key[1],
                 "status": result["state"] if key[0] == "photo" else result["status"]})
-        return {"person_id": person_id, "results": results}
+        return {"person_id": person_id, "results": results,
+                "has_remaining_pending": len(all_pending) > len(results)}
