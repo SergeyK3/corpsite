@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from app.services.adr048_person_resolution_service import resolve_person_create_or_link_exact_iin_tx
 from app.services.iin_writer_protocol import (
     IinWriterProtocolError,
     ensure_employee_iin_identity_tx,
@@ -43,11 +44,14 @@ def confirm_employee_iin_tx(
     if employee["person_id"] is not None:
         raise EmployeeIinConfirmationError("PERSON_ALREADY_LINKED", "Личная карточка уже связана с сотрудником.")
 
-    # The shared writer validates the 12-digit identifier and serializes absent-row writes.
-    # Check Person holders under the same advisory lock so the next card-creation step is viable.
+    # The same Person resolver used by the active personal-card workflow must
+    # approve a new card before an Employee can claim the identifier.
     try:
-        state = lock_and_recheck_iin_tx(conn, iin=iin)
-        if state.person_ids:
+        lock_and_recheck_iin_tx(conn, iin=iin)
+        resolution = resolve_person_create_or_link_exact_iin_tx(
+            conn, iin=iin, target_employee_id=employee_id,
+        )
+        if resolution.decision != "P0_CREATE":
             raise EmployeeIinConfirmationError(
                 "PERSON_IIN_EXISTS", "Для этого ИИН уже существует личная карточка. Требуется сверка личности."
             )
