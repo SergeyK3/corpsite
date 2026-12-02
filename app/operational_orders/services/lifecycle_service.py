@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.db.engine import engine
 from app.db.models.operational_orders import (
@@ -19,6 +20,7 @@ from app.db.models.operational_orders import (
     LIFECYCLE_AUDIT_ACTION_DOCUMENT_READY_FOR_SIGNATURE,
     LIFECYCLE_AUDIT_ACTION_DOCUMENT_RETURNED_TO_CREATED,
     LIFECYCLE_AUDIT_ACTION_DOCUMENT_SIGNED,
+    LIFECYCLE_AUDIT_ACTION_DOCUMENT_REGISTERED,
     LIFECYCLE_AUDIT_ACTION_SIGNATURE_READINESS_FAILED,
     LIFECYCLE_AUDIT_ACTION_SIGNATURE_READINESS_VALIDATED,
     LIFECYCLE_AUDIT_ACTION_SIGNING_AUTHORITY_ASSIGNED,
@@ -42,6 +44,7 @@ from app.operational_orders.errors import (
     OperationalOrderDocumentStatusConflictError,
     OperationalOrderDocumentVersionConflictError,
     OperationalOrderLifecycleTransitionForbiddenError,
+    OperationalOrderRegistrationNumberConflictError,
     OperationalOrderSigningAuthorityConflictError,
     OperationalOrderSigningAuthorityInvalidError,
     OperationalOrderSignIdempotencyConflictError,
@@ -1372,3 +1375,91 @@ def assert_document_ready_for_read(*, document_id: int) -> dict[str, Any]:
     if str(detail["document"]["status"]) != DOCUMENT_STATUS_READY_FOR_SIGNATURE:
         raise OperationalOrderDocumentNotReadyError("Document is not ready for signature.")
     return detail
+
+
+def register_document(
+    *,
+    document_id: int,
+    actor_user_id: int,
+    registration_number: str,
+    registration_date: date,
+    expected_document_version: int,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    _require_available()
+    number = registration_number.strip()
+    if not number:
+        raise OperationalOrderValidationError("Укажите номер приказа.")
+    if not 1900 <= registration_date.year <= 2100:
+        raise OperationalOrderValidationError("Укажите дату с годом от 1900 до 2100.")
+
+    try:
+        with engine.begin() as conn:
+            document = conn.execute(
+                text(
+                    """
+                    SELECT *
+                    FROM public.operational_order_documents
+                    WHERE id = :document_id
+                    FOR UPDATE
+                    """
+                ),
+                {"document_id": document_id},
+            ).mappings().first()
+            if document is None:
+                raise OperationalOrderDocumentNotFoundError("Приказ не найден.")
+
+            if document["status"] == DOCUMENT_STATUS_REGISTERED and (
+                document["registration_number"] == number
+                and document["registration_date"] == registration_date
+            ):
+                return _build_document_detail(conn, document_id)
+
+            if document["status"] != DOCUMENT_STATUS_SIGNED or document["signed_at"] is None:
+                raise OperationalOrderDocumentStatusConflictError(
+                    "Зарегистрировать можно только подписанный приказ."
+                )
+            _assert_document_version(document, expected_document_version)
+            new_version = document["version"] + 1
+            conn.execute(
+                text(
+                    """
+                    UPDATE public.operational_order_documents
+                    SET status = :status, version = :version,
+                        registration_number = :number, registration_year = :year,
+                        registration_date = :registration_date,
+                        registered_at = :registered_at, registered_by_user_id = :actor
+                    WHERE id = :document_id
+                    """
+                ),
+                {
+                    "document_id": document_id,
+                    "status": DOCUMENT_STATUS_REGISTERED,
+                    "version": new_version,
+                    "number": number,
+                    "year": registration_date.year,
+                    "registration_date": registration_date,
+                    "registered_at": _utcnow(),
+                    "actor": actor_user_id,
+                },
+            )
+            _append_lifecycle_audit(
+                conn,
+                document_id=document_id,
+                action=LIFECYCLE_AUDIT_ACTION_DOCUMENT_REGISTERED,
+                actor_user_id=actor_user_id,
+                transition_from=DOCUMENT_STATUS_SIGNED,
+                transition_to=DOCUMENT_STATUS_REGISTERED,
+                reason=(reason or "").strip() or None,
+                metadata={"registration_number": number, "registration_date": registration_date.isoformat()},
+                document_version_before=document["version"],
+                document_version_after=new_version,
+            )
+            return _build_document_detail(conn, document_id)
+    except IntegrityError as exc:
+        constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+        if constraint != "uq_oo_documents_registration_year_number":
+            raise
+        raise OperationalOrderRegistrationNumberConflictError(
+            "Приказ с таким номером уже зарегистрирован в этом году."
+        ) from exc

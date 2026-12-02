@@ -127,6 +127,10 @@ class OperationalOrderDocumentStatusConflictError(OperationalOrderError):
     code = "OO_DOCUMENT_STATUS_CONFLICT"
 
 
+class OperationalOrderRegistrationNumberConflictError(OperationalOrderDocumentStatusConflictError):
+    code = "OO_REGISTRATION_NUMBER_CONFLICT"
+
+
 class OperationalOrderDocumentAlreadyReadyError(OperationalOrderError):
     code = "OO_DOCUMENT_ALREADY_READY_FOR_SIGNATURE"
 

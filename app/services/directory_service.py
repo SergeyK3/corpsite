@@ -869,6 +869,7 @@ def list_employees(
     sort: Optional[str],
     order: Optional[str],
     include_applicants: bool = False,
+    include_test_marks: bool = False,
 ) -> Dict[str, Any]:
     emp_rel, emp_cols = _employees_relation()
     emp_id_col = _employees_id_col(emp_cols)
@@ -909,7 +910,12 @@ def list_employees(
     if q:
         qq = q.strip().lower()
         params["q"] = f"%{qq}%"
-        parts: List[str] = [f"LOWER(CAST(e.{emp_id_col} AS TEXT)) LIKE :q"]
+        parts: List[str] = []
+        if qq.isdecimal():
+            params["searched_employee_id"] = int(qq)
+            parts.append(f"e.{emp_id_col} = :searched_employee_id")
+        else:
+            parts.append(f"LOWER(CAST(e.{emp_id_col} AS TEXT)) LIKE :q")
         if fio_col:
             parts.append(f"LOWER(CAST(e.{fio_col} AS TEXT)) LIKE :q")
         if last_col:
@@ -1042,6 +1048,13 @@ def list_employees(
         rows = conn.execute(q_list, params).mappings().all()
 
     items = [_normalize_employee_joined(dict(r), emp_rel) for r in rows]
+    if include_test_marks and items:
+        employee_ids = [int(item["id"]) for item in items if item.get("id") is not None]
+        with engine.connect() as conn:
+            marked_ids = set(conn.execute(text("""SELECT employee_id FROM public.test_employee_marks
+                WHERE employee_id = ANY(:ids)"""), {"ids": employee_ids}).scalars())
+        for item in items:
+            item["is_test_marked"] = int(item["id"]) in marked_ids
     if include_applicants:
         from app.services.ppr_candidate_service import list_ppr_applicants
 
@@ -1121,7 +1134,9 @@ def get_employee(
         if include_assignments and person_id is not None and ("person_assignments", "table") in _list_relations():
             position_relation = 'public.position_directory' if ('position_directory','view') in _list_relations() else 'public.positions'
             assignment_rows = conn.execute(text(f"""
-                SELECT pa.assignment_id, pa.position_id, pa.org_unit_id, pa.rate, pa.is_primary, to_jsonb(p) AS position, to_jsonb(ou) AS org_unit
+                SELECT pa.assignment_id, pa.position_id, pa.org_unit_id, pa.rate, pa.is_primary,
+                       pa.employment_type, pa.start_date, pa.assignment_key,
+                       to_jsonb(p) AS position, to_jsonb(ou) AS org_unit
                 FROM public.person_assignments pa
                 LEFT JOIN {position_relation} p ON p.position_id=pa.position_id
                 LEFT JOIN public.org_units ou ON ou.unit_id=pa.org_unit_id

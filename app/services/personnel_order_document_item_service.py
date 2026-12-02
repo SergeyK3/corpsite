@@ -26,6 +26,11 @@ def _safe_context(payload: Mapping[str, Any], context: Optional[Mapping[str, Any
             out["source_position_name"] = text_value
             out["document_forms_ru"] = {**dict(out.get("document_forms_ru") or {}), "position_document_nominative_ru": text_value}
         elif key == "org_unit_name": out["source_org_unit_name"] = text_value
+        elif key in {"employee_full_name_dative_ru", "employee_full_name_dative_kk"}:
+            if not text_value or len(text_value) > 300: raise ValueError("INVALID_DOCUMENT_NAME_FORM")
+            locale = key.rsplit("_", 1)[-1]
+            forms_key = f"document_forms_{locale}"
+            out[forms_key] = {**dict(out.get(forms_key) or {}), key: text_value}
         elif key in {"recall_position_kk", "recall_org_unit_kk", "basis_ru", "basis_kk"}: out[key] = text_value
         elif key == "specialty": out["document_specialty"] = text_value or None
         elif key == "rate": out["document_rate"] = text_value or None

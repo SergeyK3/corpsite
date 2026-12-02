@@ -51,6 +51,18 @@ class PprSelfOperationalAssignmentDataResponse(BaseModel):
     iin: str | None = None
 
 
+class PprSelfAssignmentRow(BaseModel):
+    assignment_id: int | None = None
+    department_group_name: str | None = None
+    org_unit_name: str
+    position_name: str
+    employment_type: str | None = None
+    operational_status: str | None = None
+    employment_rate: float | None = None
+    start_date: date | None = None
+    order_id: int | None = None
+
+
 class PprSelfOperationalAssignmentResponse(BaseModel):
     status: Literal[
         "READY",
@@ -59,6 +71,7 @@ class PprSelfOperationalAssignmentResponse(BaseModel):
         "IDENTITY_AMBIGUOUS",
     ]
     operational_assignment: PprSelfOperationalAssignmentDataResponse | None = None
+    assignments: list[PprSelfAssignmentRow] = Field(default_factory=list)
 
 
 class PprSelfOrderItem(BaseModel):

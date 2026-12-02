@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError
@@ -28,6 +28,17 @@ _ACTIVE_STATUS_FILTER = tuple(
     status for status in APPLICATION_STATUSES if is_active_application_status(status)
 )
 
+def _original_user_id(column: str):
+    # The immutable sidecar preserves actor identity after a confirmed test
+    # account is removed; callers keep the historical ID in their snapshots.
+    archive = literal_column(f"""(SELECT r.original_user_id
+        FROM public.test_data_retained_user_refs r
+        WHERE r.source_table='personnel_applications'
+          AND r.source_key=personnel_applications.application_id::text
+          AND r.source_column='{column}')""")
+    return func.coalesce(getattr(PersonnelApplication, column), archive).label(column)
+
+
 _SELECT_COLUMNS = (
     PersonnelApplication.application_id,
     PersonnelApplication.person_id,
@@ -36,7 +47,7 @@ _SELECT_COLUMNS = (
     PersonnelApplication.application_source,
     PersonnelApplication.vacancy_check_status,
     PersonnelApplication.vacancy_checked_at,
-    PersonnelApplication.vacancy_checked_by_user_id,
+    _original_user_id('vacancy_checked_by_user_id'),
     PersonnelApplication.intended_org_group_id,
     PersonnelApplication.intended_org_unit_id,
     PersonnelApplication.intended_position_id,
@@ -50,7 +61,7 @@ _SELECT_COLUMNS = (
     PersonnelApplication.director_resolution_note,
     PersonnelApplication.personnel_order_id,
     PersonnelApplication.registered_at,
-    PersonnelApplication.registered_by_user_id,
+    _original_user_id('registered_by_user_id'),
     PersonnelApplication.hr_note,
     PersonnelApplication.idempotency_key,
     PersonnelApplication.created_at,
@@ -62,7 +73,7 @@ def _mapping_to_snapshot(row: RowMapping | dict[str, Any]) -> PersonnelApplicati
     rate = row.get("intended_employment_rate")
     return PersonnelApplicationSnapshot(
         application_id=int(row["application_id"]),
-        person_id=int(row["person_id"]),
+        person_id=int(row["person_id"]) if row["person_id"] is not None else None,
         status=str(row["status"]),
         application_received_at=row["application_received_at"],
         application_source=str(row["application_source"]),

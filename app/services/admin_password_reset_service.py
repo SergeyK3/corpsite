@@ -79,7 +79,7 @@ def _issue_for_locked_user(conn, *, user: Dict[str, Any], actor_user_id: int, em
     }).mappings().one()
     write_security_event(
         event_type="TEMP_PASSWORD_ISSUED", actor_user_id=int(actor_user_id), target_user_id=int(user["user_id"]),
-        target_person_id=int(employee["person_id"]) if employee else None,
+        target_person_id=int(employee["person_id"]) if employee and employee["person_id"] is not None else None,
         target_employee_id=int(employee["employee_id"]) if employee else None,
         metadata={"action": "administrative_credential_reset", "brute_force_lock_cleared": brute_force_lock_cleared}, conn=conn,
     )

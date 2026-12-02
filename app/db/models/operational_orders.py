@@ -18,6 +18,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     SmallInteger,
     Text,
     UniqueConstraint,
@@ -186,6 +187,11 @@ AUDIT_ACTION_EDITORIAL_PACKAGE_VALIDATION_FAILED = "EDITORIAL_PACKAGE_VALIDATION
 AUDIT_ACTION_WORKSPACE_FROZEN = "WORKSPACE_FROZEN"
 AUDIT_ACTION_PROMOTION_REPLAY = "PROMOTION_REPLAY"
 AUDIT_ACTION_REVISION_ADVISORY_RETURNED = "REVISION_ADVISORY_RETURNED"
+AUDIT_ACTION_AUTHOR_ASSIGNMENT_SELECTED = "AUTHOR_ASSIGNMENT_SELECTED"
+AUDIT_ACTION_AUTHOR_ASSIGNMENT_CONFIRMED = "AUTHOR_ASSIGNMENT_CONFIRMED"
+AUDIT_ACTION_SUPERVISOR_AUTHORITY_CONFIRMED = "SUPERVISOR_AUTHORITY_CONFIRMED"
+AUDIT_ACTION_SUPERVISOR_AUTHORITY_GRANTED = "SUPERVISOR_AUTHORITY_GRANTED"
+AUDIT_ACTION_SUPERVISOR_AUTHORITY_REVOKED = "SUPERVISOR_AUTHORITY_REVOKED"
 
 DRAFT_AUDIT_ACTIONS = (
     AUDIT_ACTION_SUBMISSION_CREATED,
@@ -213,6 +219,11 @@ DRAFT_AUDIT_ACTIONS = (
     AUDIT_ACTION_WORKSPACE_FROZEN,
     AUDIT_ACTION_PROMOTION_REPLAY,
     AUDIT_ACTION_REVISION_ADVISORY_RETURNED,
+    AUDIT_ACTION_AUTHOR_ASSIGNMENT_SELECTED,
+    AUDIT_ACTION_AUTHOR_ASSIGNMENT_CONFIRMED,
+    AUDIT_ACTION_SUPERVISOR_AUTHORITY_CONFIRMED,
+    AUDIT_ACTION_SUPERVISOR_AUTHORITY_GRANTED,
+    AUDIT_ACTION_SUPERVISOR_AUTHORITY_REVOKED,
 )
 
 ASSIGNMENT_STATUS_REQUESTED = "REQUESTED"
@@ -336,7 +347,12 @@ LIFECYCLE_AUDIT_ACTION_SIGNATURE_READINESS_FAILED = "SIGNATURE_READINESS_FAILED"
 LIFECYCLE_AUDIT_ACTION_DOCUMENT_READY_FOR_SIGNATURE = "DOCUMENT_READY_FOR_SIGNATURE"
 LIFECYCLE_AUDIT_ACTION_READY_FOR_SIGNATURE_REPLAY = "READY_FOR_SIGNATURE_REPLAY"
 LIFECYCLE_AUDIT_ACTION_DOCUMENT_RETURNED_TO_CREATED = "DOCUMENT_RETURNED_TO_CREATED"
+LIFECYCLE_AUDIT_ACTION_DOCUMENT_REGISTERED = "DOCUMENT_REGISTERED"
 LIFECYCLE_AUDIT_ACTION_DOCUMENT_SIGNED = "DOCUMENT_SIGNED"
+LIFECYCLE_AUDIT_ACTION_AUTHOR_AUTHORITY_SNAPSHOT = "AUTHOR_AUTHORITY_SNAPSHOT"
+LIFECYCLE_AUDIT_ACTION_SUPERVISOR_AUTHORITY_CONFIRMED = "SUPERVISOR_AUTHORITY_CONFIRMED"
+LIFECYCLE_AUDIT_ACTION_SUPERVISOR_AUTHORITY_GRANTED = "SUPERVISOR_AUTHORITY_GRANTED"
+LIFECYCLE_AUDIT_ACTION_SUPERVISOR_AUTHORITY_REVOKED = "SUPERVISOR_AUTHORITY_REVOKED"
 
 LIFECYCLE_AUDIT_ACTIONS = (
     LIFECYCLE_AUDIT_ACTION_SIGNING_AUTHORITY_ASSIGNED,
@@ -347,6 +363,11 @@ LIFECYCLE_AUDIT_ACTIONS = (
     LIFECYCLE_AUDIT_ACTION_READY_FOR_SIGNATURE_REPLAY,
     LIFECYCLE_AUDIT_ACTION_DOCUMENT_RETURNED_TO_CREATED,
     LIFECYCLE_AUDIT_ACTION_DOCUMENT_SIGNED,
+    LIFECYCLE_AUDIT_ACTION_DOCUMENT_REGISTERED,
+    LIFECYCLE_AUDIT_ACTION_AUTHOR_AUTHORITY_SNAPSHOT,
+    LIFECYCLE_AUDIT_ACTION_SUPERVISOR_AUTHORITY_CONFIRMED,
+    LIFECYCLE_AUDIT_ACTION_SUPERVISOR_AUTHORITY_GRANTED,
+    LIFECYCLE_AUDIT_ACTION_SUPERVISOR_AUTHORITY_REVOKED,
 )
 
 LIFECYCLE_COMMAND_TYPE_SIGN = "SIGN"
@@ -374,6 +395,11 @@ class OperationalOrderDraftWorkspace(Base):
     content_author_type: Mapped[str] = mapped_column(Text, nullable=False)
     content_author_reference: Mapped[str] = mapped_column(Text, nullable=False)
     content_author_display_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    author_person_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    author_assignment_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    author_assignment_confirmed_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    author_assignment_confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    author_assignment_confirmation_basis: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     submitting_org_unit_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("org_units.unit_id", ondelete="RESTRICT"), nullable=False
     )
@@ -491,6 +517,28 @@ class OperationalOrderClarification(Base):
     resolution_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OperationalOrderAssignmentSupervisor(Base):
+    """Verified supervisor authority for the author's selected assignment."""
+
+    __tablename__ = "operational_order_assignment_supervisors"
+    __table_args__ = (Index("ix_oo_assignment_supervisors_workspace", "workspace_id", "author_assignment_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("operational_order_draft_workspaces.workspace_id", ondelete="CASCADE"), nullable=False)
+    author_assignment_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    supervisor_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.user_id"), nullable=False)
+    org_unit_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("org_units.unit_id"), nullable=False)
+    basis: Mapped[str] = mapped_column(Text, nullable=False)
+    confirmed_by_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.user_id"), nullable=False)
+    granted_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("users.user_id"), nullable=True)
+    granted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("users.user_id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class OperationalOrderDraftAudit(Base):
@@ -684,6 +732,12 @@ class OperationalOrderDocument(Base):
     published_by_user_id: Mapped[Optional[int]] = mapped_column(
         BigInteger, ForeignKey("users.user_id", ondelete="SET NULL"), nullable=True
     )
+    issuer_org_unit_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    issuer_verified_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    issuer_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    issuer_signed_version_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    issuer_verification_basis: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    employee_access_suspended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     signing_authority_id: Mapped[Optional[int]] = mapped_column(
         BigInteger,
         ForeignKey("operational_order_signing_authority.id", ondelete="SET NULL"),
@@ -718,6 +772,45 @@ class OperationalOrderDocumentVersion(Base):
     created_by_user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("users.user_id", ondelete="RESTRICT"), nullable=False
     )
+
+
+class OperationalOrderAudienceEntry(Base):
+    """Audited reader decision, separate from the order's subject units."""
+
+    __tablename__ = "operational_order_audience_entries"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("operational_order_documents.id", ondelete="CASCADE"), nullable=False)
+    audience_type: Mapped[str] = mapped_column(Text, nullable=False)
+    org_unit_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    reader_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    granted_by_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    grant_level: Mapped[str] = mapped_column(Text, nullable=False)
+    basis: Mapped[str] = mapped_column(Text, nullable=False)
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    revoke_basis: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class OperationalOrderOfficialPdf(Base):
+    """Immutable official PDF bytes bound to the signed version and registration."""
+
+    __tablename__ = "operational_order_official_pdfs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("operational_order_documents.id", ondelete="CASCADE"), unique=True, nullable=False)
+    document_version_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("operational_order_document_versions.id", ondelete="RESTRICT"), nullable=False)
+    registration_number: Mapped[str] = mapped_column(Text, nullable=False)
+    registration_date: Mapped[date] = mapped_column(Date, nullable=False)
+    issuer_org_unit_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    locale: Mapped[str] = mapped_column(Text, nullable=False)
+    generator: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    pdf_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_by_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class OperationalOrderDocumentLocalization(Base):

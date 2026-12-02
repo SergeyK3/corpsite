@@ -731,6 +731,34 @@ class OrgUnitsService:
             is_active=bool(r["is_active"]),
         )
 
+    def update_org_unit_name_kk(self, *, unit_id: int, name_kk: Optional[str]) -> OrgUnit:
+        """Update the Kazakh directory name without changing the document form."""
+        sql = text(
+            f"""
+            UPDATE {self._schema}.{self._org_units_table}
+            SET name_kk = :name_kk
+            WHERE unit_id = :unit_id
+            RETURNING unit_id, parent_unit_id, name,
+                     NULLIF(BTRIM(name_kk), '') AS name_kk,
+                     NULLIF(BTRIM(document_genitive_kk), '') AS document_genitive_kk,
+                     code, group_id, COALESCE(is_active, true) AS is_active
+            """
+        )
+        with self._engine.begin() as c:
+            r = c.execute(sql, {"unit_id": int(unit_id), "name_kk": self._trim_opt(name_kk)}).mappings().first()
+        if not r:
+            raise LookupError(f"org unit not found: unit_id={unit_id}")
+        return OrgUnit(
+            unit_id=int(r["unit_id"]),
+            parent_unit_id=int(r["parent_unit_id"]) if r["parent_unit_id"] is not None else None,
+            name=str(r["name"]) if r["name"] is not None else "",
+            name_kk=str(r["name_kk"]) if r["name_kk"] is not None else None,
+            document_genitive_kk=str(r["document_genitive_kk"]) if r["document_genitive_kk"] is not None else None,
+            code=str(r["code"]) if r["code"] is not None else None,
+            group_id=int(r["group_id"]) if r.get("group_id") is not None else None,
+            is_active=bool(r["is_active"]),
+        )
+
     def rename_org_unit(
         self,
         *,

@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from typing import Any
-from datetime import date
+from datetime import date, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 
 from app.auth import get_current_user
 from app.directory.common import as_http500, call_service
@@ -59,6 +60,7 @@ from app.operational_orders.editorial_permissions import (
     can_read_editorial,
     can_reconcile,
     can_work_translation,
+    user_matches_content_author,
 )
 from app.operational_orders.permissions import (
     PERMISSION_INTAKE_OPERATE,
@@ -76,6 +78,7 @@ from app.operational_orders.lifecycle_permissions import (
     can_mark_ready_for_signature,
     can_read_signature_readiness,
     can_return_from_signature,
+    can_register_document,
     can_sign_document,
 )
 from app.operational_orders.scope import (
@@ -91,12 +94,14 @@ from app.operational_orders.schemas.draft_workspace import (
     DraftBlockAddIn,
     DraftBlockEffectivePatchIn,
     DraftWorkspaceCreateIn,
+    DraftWorkspaceEditIn,
     DraftWorkspaceDetailOut,
     DraftWorkspaceListOut,
     VersionedActionIn,
 )
 from app.operational_orders.schemas.document_aggregate import (
     DocumentDetailOut,
+    RegisterDocumentIn,
     DocumentListOut,
     DocumentLocalizationListOut,
     DocumentVersionDetailOut,
@@ -134,12 +139,18 @@ from app.operational_orders.schemas.archive_review import (
     ArchiveReviewUpdateIn,
 )
 from app.operational_orders.schemas.journal import JournalListOut
+from app.operational_orders.schemas.author_authority import (
+    AuthorAssignmentConfirmIn, AuthorAssignmentSelectIn, AuthorAssignmentStateOut,
+    SupervisorAuthorityConfirmIn, SupervisorAuthorityOut,
+)
 from app.operational_orders.services import draft_intake_service as svc
+from app.operational_orders.services import author_authority_service as authority_svc
 from app.operational_orders.services import archive_review_service as archive_review_svc
 from app.operational_orders.services import journal_service as journal_svc
 from app.operational_orders.services import editorial_workflow_service as editorial_svc
 from app.operational_orders.services import promotion_service as promotion_svc
 from app.operational_orders.services import lifecycle_service as lifecycle_svc
+from app.operational_orders.services import publication_service as publication_svc
 from app.operational_orders.repository import lifecycle_available
 from app.operational_orders.schemas import mappers
 
@@ -175,6 +186,7 @@ def list_journal_endpoint(
             status=status,
             submitting_org_unit_id=submitting_org_unit_id,
             scope_unit_ids=sorted(scope) if scope is not None else None,
+            viewer_user_id=user_id,
             include_documents=can_read_documents,
             limit=limit,
             offset=offset,
@@ -192,6 +204,8 @@ def _require_user_id(user: dict[str, Any]) -> int:
 
 
 def _domain_http(exc: Exception) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
     code = getattr(exc, "code", "OO_ERROR")
     if isinstance(exc, OperationalOrderArchiveRowNotFoundError):
         return HTTPException(status_code=404, detail={"code": code, "message": str(exc)})
@@ -431,7 +445,149 @@ def get_draft_workspace(
         detail = call_service(svc.get_workspace, workspace_id=workspace_id)
         if not can_read_workspace(user, detail["workspace"]):
             raise OperationalOrderForbiddenError("Access denied.")
+        ws = detail["workspace"]
+        detail["can_edit"] = (can_operate_intake(user, ws) and ws["document_id"] is None
+                              and ws["stage"] in {"SUBMITTED", "ACCEPTED", "INTAKE_REVIEW",
+                                                  "CLARIFICATION_REQUIRED"})
         return mappers.to_detail_out(detail)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/draft-workspaces/{workspace_id}/initiating-memo")
+def get_draft_initiating_memo(
+    workspace_id: int,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        detail = call_service(svc.get_workspace, workspace_id=workspace_id)
+        if not can_read_workspace(user, detail["workspace"]):
+            raise OperationalOrderForbiddenError("Access denied.")
+        return call_service(svc.get_initiating_memo, workspace_id=workspace_id,
+                            user_id=_require_user_id(user))
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/draft-workspaces/{workspace_id}/editor-options")
+def get_draft_editor_options(
+    workspace_id: int,
+    q: str = Query(default="", max_length=120),
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        detail = call_service(svc.get_workspace, workspace_id=workspace_id)
+        if not can_operate_intake(user, detail["workspace"]):
+            raise OperationalOrderForbiddenError("Access denied.")
+        scope = resolve_user_scope_unit_ids(user)
+        return call_service(svc.get_editor_options, workspace_id=workspace_id,
+                            query=q, scope_unit_ids=sorted(scope) if scope is not None else None)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.patch("/draft-workspaces/{workspace_id}", response_model=DraftWorkspaceDetailOut)
+def edit_draft_workspace(
+    workspace_id: int,
+    body: DraftWorkspaceEditIn,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        detail = call_service(svc.get_workspace, workspace_id=workspace_id)
+        if not can_operate_intake(user, detail["workspace"]):
+            raise OperationalOrderForbiddenError("Access denied.")
+        assert_submitting_unit_in_scope(user, body.submitting_org_unit_id)
+        edited = call_service(
+            svc.edit_workspace, workspace_id=workspace_id,
+            actor_user_id=_require_user_id(user), **body.model_dump(),
+        )
+        edited["can_edit"] = True
+        return mappers.to_detail_out(edited)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+def _author_assignment_state(detail: dict[str, Any]) -> AuthorAssignmentStateOut:
+    ws = detail["workspace"]
+    return AuthorAssignmentStateOut.model_validate({
+        key: ws.get(key) for key in AuthorAssignmentStateOut.model_fields
+    })
+
+
+@router.post("/draft-workspaces/{workspace_id}/author-assignment", response_model=AuthorAssignmentStateOut)
+def select_author_assignment(
+    workspace_id: int, body: AuthorAssignmentSelectIn,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        detail = call_service(svc.get_workspace, workspace_id=workspace_id)
+        if not can_read_workspace(user, detail["workspace"]) or not user_matches_content_author(
+            user, detail["workspace"]
+        ):
+            raise OperationalOrderForbiddenError("Access denied.")
+        return _author_assignment_state(call_service(
+            authority_svc.select_author_assignment,
+            workspace_id=workspace_id, author_person_id=body.author_person_id,
+            author_assignment_id=body.author_assignment_id,
+            actor_user_id=_require_user_id(user), expected_version=body.expected_version,
+        ))
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/draft-workspaces/{workspace_id}/author-assignment/confirm", response_model=AuthorAssignmentStateOut)
+def confirm_author_assignment(
+    workspace_id: int, body: AuthorAssignmentConfirmIn,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        return _author_assignment_state(call_service(
+            authority_svc.confirm_author_assignment,
+            workspace_id=workspace_id, actor_user_id=_require_user_id(user),
+            basis=body.basis, expected_version=body.expected_version,
+        ))
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/draft-workspaces/{workspace_id}/supervisor-authorities/confirm", response_model=SupervisorAuthorityOut)
+def confirm_supervisor_authority(
+    workspace_id: int, body: SupervisorAuthorityConfirmIn,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        return call_service(
+            authority_svc.confirm_supervisor_authority,
+            workspace_id=workspace_id, supervisor_user_id=body.supervisor_user_id,
+            actor_user_id=_require_user_id(user), basis=body.basis,
+            starts_at=body.starts_at, ends_at=body.ends_at,
+        )
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/draft-workspaces/{workspace_id}/supervisor-authorities/{authority_id}/grant", response_model=SupervisorAuthorityOut)
+def grant_supervisor_authority(
+    workspace_id: int, authority_id: int,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        return call_service(authority_svc.change_supervisor_authority,
+                            workspace_id=workspace_id, authority_id=authority_id,
+                            actor_user_id=_require_user_id(user))
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/draft-workspaces/{workspace_id}/supervisor-authorities/{authority_id}/revoke", response_model=SupervisorAuthorityOut)
+def revoke_supervisor_authority(
+    workspace_id: int, authority_id: int,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        return call_service(authority_svc.change_supervisor_authority,
+                            workspace_id=workspace_id, authority_id=authority_id,
+                            actor_user_id=_require_user_id(user), revoke=True)
     except Exception as exc:
         raise _domain_http(exc) from exc
 
@@ -945,12 +1101,16 @@ def promote_workspace_endpoint(
         detail = call_service(svc.get_workspace, workspace_id=workspace_id)
         if not can_promote_workspace(user, detail["workspace"]):
             raise OperationalOrderForbiddenError("Access denied.")
+        from app.internal_memos.order_workflow import assert_approved_for_promotion, bind_promoted_version
+        linked_memo_project = assert_approved_for_promotion(workspace_id)
         result = call_service(
             promotion_svc.promote_workspace,
             workspace_id=workspace_id,
             actor_user_id=_require_user_id(user),
             expected_workspace_version=body.expected_workspace_version,
         )
+        if linked_memo_project:
+            bind_promoted_version(workspace_id, result["document"]["current_version"]["id"])
         return mappers.to_promotion_result_out(result)
     except Exception as exc:
         raise _domain_http(exc) from exc
@@ -978,7 +1138,32 @@ def list_documents_endpoint(
             limit=limit,
             offset=offset,
         )
+        for item in result["items"]:
+            if not publication_svc.has_official_service_access(
+                user_id=_require_user_id(user), document_id=int(item["document_id"])
+            ):
+                for field in ("registration_number", "registration_year", "registration_date",
+                              "signing_authority_id", "signatory_display_name",
+                              "signatory_party_reference", "signatory_position"):
+                    item[field] = None
         return mappers.to_document_list_out(result)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/documents/{document_id}/service-metadata")
+def get_document_service_metadata(document_id: int,
+                                  user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        detail = call_service(promotion_svc.get_document, document_id=document_id)
+        doc = detail["document"]
+        if not can_read_document(user, doc):
+            raise OperationalOrderForbiddenError("Access denied.")
+        return {key: doc.get(key) for key in (
+            "document_id", "workspace_id", "document_kind", "status",
+            "created_at", "ready_for_signature_at", "signed_at", "registered_at",
+            "published_at", "submitting_org_unit_id",
+        )}
     except Exception as exc:
         raise _domain_http(exc) from exc
 
@@ -995,7 +1180,15 @@ def get_document_endpoint(
             detail = call_service(promotion_svc.get_document, document_id=document_id)
         if not can_read_document(user, detail["document"]):
             raise OperationalOrderForbiddenError("Access denied.")
-        return mappers.to_document_detail_out(detail)
+        if not publication_svc.has_official_service_access(
+            user_id=_require_user_id(user), document_id=document_id
+        ):
+            raise OperationalOrderForbiddenError("Official content requires an exact service grant.")
+        detail["document"]["effective_date"] = publication_svc.get_approved_effective_date(
+            document_id=document_id)
+        response = mappers.to_document_detail_out(detail)
+        response.can_register = lifecycle_available() and can_register_document(user, detail["document"])
+        return response
     except Exception as exc:
         raise _domain_http(exc) from exc
 
@@ -1009,6 +1202,10 @@ def get_signature_readiness_endpoint(
         detail = call_service(promotion_svc.get_document, document_id=document_id)
         if not can_read_signature_readiness(user, detail["document"]):
             raise OperationalOrderForbiddenError("Access denied.")
+        if not publication_svc.has_official_service_access(
+            user_id=_require_user_id(user), document_id=document_id
+        ):
+            raise OperationalOrderForbiddenError("Official content requires an exact service grant.")
         result = call_service(lifecycle_svc.get_signature_readiness, document_id=document_id)
         return mappers.to_signature_readiness_out(result)
     except Exception as exc:
@@ -1024,6 +1221,10 @@ def get_signing_authority_endpoint(
         detail = call_service(promotion_svc.get_document, document_id=document_id)
         if not can_read_signature_readiness(user, detail["document"]):
             raise OperationalOrderForbiddenError("Access denied.")
+        if not publication_svc.has_official_service_access(
+            user_id=_require_user_id(user), document_id=document_id
+        ):
+            raise OperationalOrderForbiddenError("Official content requires an exact service grant.")
         result = call_service(lifecycle_svc.get_signing_authority, document_id=document_id)
         return SigningAuthorityResultOut(
             document_id=int(result["document_id"]),
@@ -1104,6 +1305,8 @@ def mark_ready_for_signature_endpoint(
         detail = call_service(promotion_svc.get_document, document_id=document_id)
         if not can_mark_ready_for_signature(user, detail["document"]):
             raise OperationalOrderForbiddenError("Access denied.")
+        from app.internal_memos.order_workflow import assert_approved_for_signature
+        assert_approved_for_signature(document_id)
         result = call_service(
             lifecycle_svc.mark_ready_for_signature,
             document_id=document_id,
@@ -1125,6 +1328,8 @@ def sign_document_endpoint(
         detail = call_service(promotion_svc.get_document, document_id=document_id)
         if not can_sign_document(user, detail["document"]):
             raise OperationalOrderForbiddenError("Access denied.")
+        from app.internal_memos.order_workflow import assert_approved_for_signature
+        assert_approved_for_signature(document_id)
         result = call_service(
             lifecycle_svc.sign_document,
             document_id=document_id,
@@ -1134,6 +1339,27 @@ def sign_document_endpoint(
             expected_document_version=body.expected_document_version,
         )
         return mappers.to_sign_document_result_out(result)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/documents/{document_id}/register", response_model=DocumentDetailOut)
+def register_document_endpoint(
+    document_id: int,
+    body: RegisterDocumentIn,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        detail = call_service(lifecycle_svc.get_document_detail, document_id=document_id)
+        if not can_register_document(user, detail["document"]):
+            raise OperationalOrderForbiddenError("Access denied.")
+        result = call_service(
+            lifecycle_svc.register_document,
+            document_id=document_id,
+            actor_user_id=_require_user_id(user),
+            **body.model_dump(),
+        )
+        return mappers.to_document_detail_out(result)
     except Exception as exc:
         raise _domain_http(exc) from exc
 
@@ -1169,6 +1395,10 @@ def list_document_versions_endpoint(
         result = call_service(promotion_svc.list_document_versions, document_id=document_id)
         if not can_read_document(user, result["document"]):
             raise OperationalOrderForbiddenError("Access denied.")
+        if not publication_svc.has_official_service_access(
+            user_id=_require_user_id(user), document_id=document_id
+        ):
+            raise OperationalOrderForbiddenError("Official content requires an exact service grant.")
         return result
     except Exception as exc:
         raise _domain_http(exc) from exc
@@ -1188,6 +1418,10 @@ def get_document_version_endpoint(
         )
         if not can_read_document(user, result["document"]):
             raise OperationalOrderForbiddenError("Access denied.")
+        if not publication_svc.has_official_service_access(
+            user_id=_require_user_id(user), document_id=document_id
+        ):
+            raise OperationalOrderForbiddenError("Official content requires an exact service grant.")
         return DocumentVersionDetailOut.model_validate(result)
     except Exception as exc:
         raise _domain_http(exc) from exc
@@ -1203,11 +1437,200 @@ def list_document_localizations_endpoint(
         detail = call_service(promotion_svc.get_document, document_id=document_id)
         if not can_read_document(user, detail["document"]):
             raise OperationalOrderForbiddenError("Access denied.")
+        if not publication_svc.has_official_service_access(
+            user_id=_require_user_id(user), document_id=document_id
+        ):
+            raise OperationalOrderForbiddenError("Official content requires an exact service grant.")
         result = call_service(
             promotion_svc.list_document_localizations,
             document_id=document_id,
             version_number=version_number,
         )
         return DocumentLocalizationListOut.model_validate(result)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+class IssuerConfirmationIn(BaseModel):
+    issuer_org_unit_id: int = Field(ge=1)
+    signed_version_id: int = Field(ge=1)
+    basis: str = Field(min_length=1)
+
+
+class AudienceEntryIn(BaseModel):
+    audience_type: str
+    org_unit_id: int | None = None
+    reader_user_id: int | None = None
+    basis: str = Field(min_length=1)
+    expires_at: datetime | None = None
+
+
+class AudienceRevokeIn(BaseModel):
+    basis: str = Field(min_length=1)
+
+
+class PublishIn(BaseModel):
+    expected_version: int = Field(ge=1)
+
+
+@router.get("/documents/{document_id}/publication")
+def get_publication_state_endpoint(document_id: int,
+                                   user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        detail = call_service(promotion_svc.get_document, document_id=document_id)
+        if not can_read_document(user, detail["document"]):
+            raise OperationalOrderForbiddenError("Access denied.")
+        if not publication_svc.has_official_service_access(
+            user_id=_require_user_id(user), document_id=document_id
+        ):
+            raise OperationalOrderForbiddenError("Official content requires an exact service grant.")
+        return publication_svc.get_publication_state(document_id=document_id)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+def _assert_registrar_document_scope(user: dict[str, Any], document_id: int) -> None:
+    detail = call_service(promotion_svc.get_document, document_id=document_id)
+    assert_document_in_scope(user, detail["document"])
+
+
+@router.post("/documents/{document_id}/issuer-confirmation")
+def confirm_document_issuer(document_id: int, body: IssuerConfirmationIn,
+                            user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        _assert_registrar_document_scope(user, document_id)
+        return publication_svc.confirm_issuer(document_id=document_id, actor=_require_user_id(user),
+                                              **body.model_dump())
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/documents/{document_id}/audience")
+def add_document_audience(document_id: int, body: AudienceEntryIn,
+                          user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        return publication_svc.add_audience(document_id=document_id, actor=_require_user_id(user),
+                                            **body.model_dump())
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/documents/{document_id}/audience/{entry_id}/revoke")
+def revoke_document_audience(document_id: int, entry_id: int, body: AudienceRevokeIn,
+                             user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        return publication_svc.revoke_audience(document_id=document_id, entry_id=entry_id,
+                                               actor=_require_user_id(user), basis=body.basis)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/documents/{document_id}/official-pdf/generate")
+def generate_document_pdf(document_id: int, user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        _assert_registrar_document_scope(user, document_id)
+        return publication_svc.generate_official_pdf(document_id=document_id, actor=_require_user_id(user))
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+def _assert_service_file_access(user: dict[str, Any], document_id: int) -> None:
+    detail = call_service(promotion_svc.get_document, document_id=document_id)
+    if not can_read_document(user, detail["document"]):
+        raise OperationalOrderForbiddenError("Access denied.")
+    if not publication_svc.has_official_service_access(
+        user_id=_require_user_id(user), document_id=document_id
+    ):
+        raise OperationalOrderForbiddenError("Official content requires an exact service grant.")
+
+
+@router.get("/documents/{document_id}/official-pdf")
+def get_service_official_pdf(document_id: int, user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        _assert_service_file_access(user, document_id)
+        raw = publication_svc.get_service_pdf(document_id=document_id)
+        return Response(content=raw, media_type="application/pdf",
+                        headers={"Cache-Control": "private, no-store", "Vary": "Authorization",
+                                 "X-Content-Type-Options": "nosniff"})
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/documents/{document_id}/attachments/{result_id}/file")
+def get_service_order_attachment(document_id: int, result_id: int,
+                                 user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        _assert_service_file_access(user, document_id)
+        raw = publication_svc.get_service_attachment(document_id=document_id, result_id=result_id)
+        return Response(content=raw,
+                        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Cache-Control": "private, no-store", "Vary": "Authorization",
+                                 "X-Content-Type-Options": "nosniff"})
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.post("/documents/{document_id}/publish")
+def publish_document_endpoint(document_id: int, body: PublishIn,
+                              user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        _assert_registrar_document_scope(user, document_id)
+        return publication_svc.publish_document(document_id=document_id, actor=_require_user_id(user),
+                                                expected_version=body.expected_version)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/official-documents")
+def list_employee_official_documents(response: Response,
+                                     q: str | None = Query(default=None, max_length=200),
+                                     limit: int = Query(default=50, ge=1, le=200),
+                                     offset: int = Query(default=0, ge=0),
+                                     user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Vary"] = "Authorization"
+        return publication_svc.list_employee_documents(user_id=_require_user_id(user),
+                                                       search=q, limit=limit, offset=offset)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/official-documents/{document_id}")
+def get_employee_official_document(document_id: int,
+                                   response: Response,
+                                   user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Vary"] = "Authorization"
+        return publication_svc.get_employee_document(document_id=document_id,
+                                                     user_id=_require_user_id(user))
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/official-documents/{document_id}/pdf")
+def get_employee_official_pdf(document_id: int,
+                              user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        raw = publication_svc.get_employee_pdf(document_id=document_id,
+                                               user_id=_require_user_id(user))
+        return Response(content=raw, media_type="application/pdf",
+                        headers={"Cache-Control": "private, no-store", "Vary": "Authorization",
+                                 "X-Content-Type-Options": "nosniff"})
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/official-documents/{document_id}/attachments/{result_id}/file")
+def get_employee_official_attachment(document_id: int, result_id: int,
+                                     user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        raw = publication_svc.get_employee_attachment(
+            document_id=document_id, result_id=result_id, user_id=_require_user_id(user))
+        return Response(content=raw,
+                        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Cache-Control": "private, no-store", "Vary": "Authorization",
+                                 "X-Content-Type-Options": "nosniff"})
     except Exception as exc:
         raise _domain_http(exc) from exc

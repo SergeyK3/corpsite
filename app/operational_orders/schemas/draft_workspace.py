@@ -51,6 +51,20 @@ class DraftBlockEffectivePatchIn(BaseModel):
     expected_version: int | None = None
 
 
+class DraftBlockEditIn(BaseModel):
+    block_id: int = Field(..., ge=1)
+    text: str = Field(..., min_length=1)
+
+
+class DraftWorkspaceEditIn(BaseModel):
+    expected_version: int = Field(..., ge=1)
+    submitting_org_unit_id: int = Field(..., ge=1)
+    initiator_user_id: int = Field(..., ge=1)
+    content_author_user_id: int = Field(..., ge=1)
+    proposed_title: str = Field(..., min_length=1)
+    blocks: list[DraftBlockEditIn] = Field(default_factory=list)
+
+
 class VersionedActionIn(BaseModel):
     expected_version: int | None = None
 
@@ -130,8 +144,18 @@ class DraftWorkspaceSummaryOut(BaseModel):
     stage: str
     submitting_org_unit_id: int
     record_creator_user_id: int
+    creation_actor_user_id: int | None = None
     content_author_reference: str
     content_author_type: str
+    initiator_type: str | None = None
+    initiator_reference: str | None = None
+    initiator_display_name: str | None = None
+    content_author_display_name: str | None = None
+    submitting_org_unit_name: str | None = None
+    content_author_position: str | None = None
+    initiator_position: str | None = None
+    record_creator_display_name: str | None = None
+    record_creator_position: str | None = None
     proposed_title: str | None
     submitted_at: datetime
     accepted_at: datetime | None
@@ -153,6 +177,7 @@ class LocaleCompletenessOut(BaseModel):
 
 class DraftWorkspaceDetailOut(BaseModel):
     workspace: DraftWorkspaceSummaryOut
+    can_edit: bool = False
     blocks: list[DraftBlockOut]
     provenance: list[ProvenanceSummaryOut]
     clarifications: list[ClarificationOut]

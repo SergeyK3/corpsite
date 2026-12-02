@@ -234,13 +234,13 @@ def _get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
                     r.name AS role_name_ru,
                     u.unit_id,
                     u.is_active,
-                    u.full_name,
+                    COALESCE(NULLIF(BTRIM(e.full_name), ''), u.full_name) AS full_name,
                     u.login,
                     u.employee_id,
                     u.telegram_id,
                     u.telegram_username,
-                    p.position_id,
-                    p.name AS position_name
+                    COALESCE(current_assignment.position_id, p.position_id) AS position_id,
+                    COALESCE(current_assignment.position_name, p.name) AS position_name
                 FROM public.users u
                 LEFT JOIN public.roles r
                     ON r.role_id = u.role_id
@@ -248,6 +248,19 @@ def _get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
                     ON e.employee_id = u.employee_id
                 LEFT JOIN public.positions p
                     ON p.position_id = e.position_id
+                LEFT JOIN LATERAL (
+                    SELECT a.position_id, active_position.name AS position_name
+                    FROM public.person_assignments a
+                    JOIN public.positions active_position
+                        ON active_position.position_id = a.position_id
+                    WHERE a.person_id = e.person_id
+                      AND a.active_flag
+                      AND a.lifecycle_status = 'active'
+                      AND a.start_date <= CURRENT_DATE
+                      AND (a.end_date IS NULL OR a.end_date >= CURRENT_DATE)
+                    ORDER BY a.is_primary DESC, a.start_date DESC, a.assignment_id DESC
+                    LIMIT 1
+                ) current_assignment ON TRUE
                 WHERE u.user_id = :uid
                 """
             ),
@@ -310,6 +323,7 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
             "has_personnel_admin": False, "has_personnel_card_edit": False,
             "has_user_access_admin": False, "has_hr_governance": False,
             "has_hr_enrollment_manager": False, "can_hard_delete_employee": False,
+            "has_personnel_files_review": False,
             "can_view_all_tasks": False, "has_personnel_events_read": True,
             "has_personnel_visibility": True, "show_org_sidebar": True,
             "personnel_visibility": {"has_visibility": True, "show_org_sidebar": True,
@@ -319,6 +333,22 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
         out["assistant_permissions"] = {
             code: has_admin_permission(int(out["user_id"]), code) for code in PERMISSIONS
         } if is_assistant(out) else {}
+        if is_assistant(out):
+            from app.security.sysadmin_assistant import HR_SUPPORT, CARD_EDIT, STAGE_PERMISSIONS
+            granted = out["assistant_permissions"]
+            out.update({
+                "has_personnel_admin": granted.get(HR_SUPPORT, False),
+                "has_hr_governance": False,
+                "has_personnel_card_edit": granted.get(CARD_EDIT, False),
+                "has_hr_enrollment_manager": granted.get(HR_SUPPORT, False),
+                "has_control_list_export": granted.get("CONTROL_LIST_EXPORT", False),
+                "has_ppr_migration_status_read": granted.get("PPR_MIGRATION_STATUS_READ", False),
+                "has_personnel_orders_archive": granted.get("PERSONNEL_ORDERS_ARCHIVE", False),
+                "has_personnel_orders_restore": granted.get("PERSONNEL_ORDERS_RESTORE", False),
+                "has_working_contacts_read": granted.get("ASSISTANT_WORKING_CONTACTS_READ", False),
+                "ppr_stage_permissions": {str(stage): granted.get(code, False)
+                                          for stage, code in STAGE_PERMISSIONS.items()},
+            })
         return out
     out["is_privileged"] = is_privileged(out)
     out["is_system_admin"] = int(out.get("role_id") or 0) == 2
@@ -333,6 +363,15 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
     out["has_user_access_admin"] = has_admin_permission(uid, USER_ACCESS_ADMIN)
     out["has_hr_governance"] = out["has_sysadmin_api"] or has_hr_governance_permission(uid)
     out["has_hr_enrollment_manager"] = has_admin_permission(uid, HR_ENROLLMENT_MANAGER_CODE)
+    # File reviewers are distinct from technical administrators and assistants.
+    # The per-person file API still applies resource and organization scope.
+    out["has_personnel_files_review"] = (
+        not out["is_system_admin"]
+        and (
+            has_admin_permission(uid, HR_ENROLLMENT_MANAGER_CODE)
+            or has_admin_permission(uid, "PERSONNEL_FILES_REVIEW")
+        )
+    )
     out["has_control_list_export"] = has_admin_permission(
         uid, CONTROL_LIST_EXPORT_PERMISSION
     )
@@ -373,6 +412,17 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
     from app.services.tasks_service import can_view_team_tasks
 
     out = enrich_user_with_personnel_visibility(out)
+
+    # Navigation mirrors the existing server-side card role gate. The target
+    # Person and department scope are still checked by each card API request.
+    from app.services.ppr_query_access_service import require_personnel_card_reader
+    try:
+        require_personnel_card_reader(out)
+        out["has_personnel_card_read"] = True
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        out["has_personnel_card_read"] = False
 
     can_view_all_tasks = False
     role_id = int(out.get("role_id") or 0)

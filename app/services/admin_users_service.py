@@ -111,13 +111,21 @@ def list_admin_users(*, limit: int = 100, offset: int = 0) -> Dict[str, Any]:
         if extra:
             base_select = base_select.rstrip() + ",\n            " + ",\n            ".join(extra)
 
-        total = int(conn.execute(text("SELECT COUNT(*) FROM public.users")).scalar_one())
+        visible = """NOT EXISTS (SELECT 1 FROM public.test_system_identity_provenance p
+            WHERE p.object_type='USER' AND p.object_id=u.user_id
+              AND p.source='SYSADMIN_TEST_ACCOUNT_DELETED')"""
+        total = int(conn.execute(text(f"SELECT COUNT(*) FROM public.users u WHERE {visible}")).scalar_one())
         rows = conn.execute(
             text(
                 f"""
-                SELECT {base_select}
+                SELECT {base_select}, EXISTS (
+                    SELECT 1 FROM public.test_system_identity_provenance p
+                    WHERE p.object_type='USER' AND p.object_id=u.user_id
+                      AND p.source='SYSADMIN_TEST_ACCOUNT_CREATED'
+                ) AS is_test_account
                 FROM public.users u
                 LEFT JOIN public.roles r ON r.role_id = u.role_id
+                WHERE {visible}
                 ORDER BY u.user_id
                 LIMIT :limit OFFSET :offset
                 """

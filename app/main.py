@@ -49,7 +49,12 @@ from app.api.ppr_stage3_training_router import router as ppr_stage3_training_rou
 from app.api.ppr_migration_status_router import router as ppr_migration_status_router
 from app.api.ppr_router import router as ppr_router
 from app.api.ppr_self_router import router as ppr_self_router
+from app.api.person_card_change_request_router import router as person_card_change_request_router
+from app.api.relative_change_request_router import router as relative_change_request_router
+from app.personnel_files.photo_router import router as personnel_photo_router
 from app.api.ppr_self_orders_router import router as ppr_self_orders_router
+from app.api.ppr_self_orders_router import public_router as ppr_self_orders_public_router
+from app.api.ppr_self_applications_router import router as ppr_self_applications_router
 from app.api.ppr_command_router import router as ppr_command_router
 from app.api.ppr_card_command_router import router as ppr_card_command_router
 from app.api.personnel_verification_router import router as personnel_verification_router
@@ -57,6 +62,12 @@ from app.api.personnel_intake_public_router import router as personnel_intake_pu
 from app.api.personnel_intake_tenure_router import router as personnel_intake_tenure_router
 from app.operational_orders.router import router as operational_orders_router
 from app.incoming_information.router import router as incoming_information_router
+from app.internal_memos.router import router as internal_memos_router
+from app.internal_memos.resolutions import resolution_router as internal_memo_resolution_router, task_router as internal_memo_task_router
+from app.internal_memos.results import task_result_router as internal_memo_task_result_router, result_router as internal_memo_result_router
+from app.internal_memos.diagnostics import router as internal_memo_diagnostics_router
+from app.internal_memos.review_chain import router as internal_memo_review_chain_router
+from app.internal_memos.order_workflow import router as internal_memo_order_workflow_router
 
 
 class UTF8JSONResponse(JSONResponse):
@@ -146,9 +157,18 @@ app.include_router(ppr_stage1_general_router)
 app.include_router(ppr_stage2_education_router)
 app.include_router(ppr_stage3_training_router)
 app.include_router(ppr_migration_status_router)
+from app.personnel_files.router import router as personnel_files_router
+from app.personnel_files.upload_limit import PersonnelFileUploadLimit
+app.add_middleware(PersonnelFileUploadLimit)
+app.include_router(personnel_files_router)
 app.include_router(ppr_router)
+app.include_router(personnel_photo_router)
 app.include_router(ppr_self_router)
+app.include_router(person_card_change_request_router)
+app.include_router(relative_change_request_router)
 app.include_router(ppr_self_orders_router)
+app.include_router(ppr_self_orders_public_router)
+app.include_router(ppr_self_applications_router)
 app.include_router(ppr_command_router)
 app.include_router(ppr_card_command_router)
 from app.api.education_program_kinds_router import router as education_program_kinds_router
@@ -160,6 +180,14 @@ app.include_router(personnel_intake_public_router)
 app.include_router(personnel_intake_tenure_router)
 app.include_router(operational_orders_router)
 app.include_router(incoming_information_router)
+app.include_router(internal_memos_router)
+app.include_router(internal_memo_resolution_router)
+app.include_router(internal_memo_task_router)
+app.include_router(internal_memo_task_result_router)
+app.include_router(internal_memo_result_router)
+app.include_router(internal_memo_review_chain_router)
+app.include_router(internal_memo_order_workflow_router)
+app.include_router(internal_memo_diagnostics_router)
 
 # -----------------------
 # Routers (internal)
@@ -248,6 +276,16 @@ def create_period(
         label=str(row[4]),
         is_closed=bool(row[5]),
     )
+
+
+@app.get("/periods/current")
+def get_current_period(user: Dict[str, Any] = Depends(get_current_user)):
+    from app.personnel_applications.application.hire_approval_task_service import current_hire_task_period
+
+    with engine.connect() as conn:
+        period = current_hire_task_period(conn)
+    return {"period_id": int(period["period_id"]) if period else 0,
+            "name": str(period["label"] or "") if period else ""}
 
 
 @app.get("/periods", response_model=List[PeriodOut])

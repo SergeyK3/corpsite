@@ -1,0 +1,177 @@
+"""Create one ordinary personnel-order draft from the approved leave version."""
+from __future__ import annotations
+
+import json
+from datetime import date
+from typing import Any
+
+from sqlalchemy import text
+
+from app.db.engine import engine
+from app.security.admin_guard import evaluate_admin_access
+from app.security.admin_permissions import HR_ENROLLMENT_MANAGER_CODE, has_admin_permission
+from app.services.leave_application_visa_service import _can_view
+from app.services.personnel_employee_application_service import EmployeeApplicationError
+from app.services.personnel_orders_command_service import (
+    create_personnel_order_draft_tx,
+    create_personnel_order_item_tx,
+)
+
+
+ORDER_TYPE_BY_APPLICATION = {
+    "LEAVE.ANNUAL.GRANT": "LEAVE.ANNUAL.GRANT",
+    "LEAVE.UNPAID.REQUEST": "LEAVE.UNPAID.GRANT",
+}
+
+
+def can_prepare_leave_order(user: dict[str, Any]) -> bool:
+    user_id = int(user["user_id"])
+    return (
+        evaluate_admin_access(user)
+        or has_admin_permission(user_id, HR_ENROLLMENT_MANAGER_CODE)
+    )
+
+
+def _accessible_row(conn, user: dict[str, Any], application_id: int, *, lock: bool = False) -> dict[str, Any]:
+    suffix = " FOR UPDATE" if lock else ""
+    row = conn.execute(text("""
+        SELECT application_id,owner_user_id,employee_id,type_code,status,revision,
+               template_version_id,submitted_snapshot,submitted_at,visa_user_id,
+               visa_route_code,visa_decided_by_user_id,visa_decided_at,
+               substitute_consent_status,personnel_order_id
+        FROM public.personnel_employee_application_drafts
+        WHERE application_id=:id
+    """ + suffix), {"id": application_id}).mappings().first()
+    if row is None or not _can_view(conn, user, dict(row)):
+        raise EmployeeApplicationError("APPLICATION_NOT_FOUND", "Заявление недоступно.", status=404)
+    return dict(row)
+
+
+def order_action_state(user: dict[str, Any], application_id: int) -> dict[str, Any]:
+    with engine.connect() as conn:
+        row = _accessible_row(conn, user, application_id)
+        order_id = row["personnel_order_id"]
+        return {
+            "can_prepare_personnel_order": row["status"] == "VISA_APPROVED" and can_prepare_leave_order(user),
+            "personnel_order_id": int(order_id) if order_id is not None else None,
+        }
+
+
+def _approved_snapshot(conn, row: dict[str, Any]) -> tuple[dict[str, Any], str, date, date]:
+    snapshot = row["submitted_snapshot"]
+    if (row["status"] != "VISA_APPROVED" or not isinstance(snapshot, dict)
+            or row["visa_decided_at"] is None or row["visa_user_id"] is None
+            or row["visa_decided_by_user_id"] != row["visa_user_id"]):
+        raise EmployeeApplicationError("POSITIVE_VISA_REQUIRED", "Нужна положительная виза по отправленной версии заявления.", status=409)
+    visa_event = conn.execute(text("""
+        SELECT 1 FROM public.personnel_employee_application_events
+        WHERE application_id=:id AND event_code='visa_approved'
+          AND actor_user_id=:reviewer AND submitted_snapshot=CAST(:snapshot AS jsonb)
+        LIMIT 1
+    """), {"id": row["application_id"], "reviewer": row["visa_user_id"],
+           "snapshot": json.dumps(snapshot, ensure_ascii=False)}).first()
+    if visa_event is None:
+        raise EmployeeApplicationError("VISA_VERSION_MISMATCH", "Виза не относится к текущей отправленной версии заявления.", status=409)
+    if snapshot.get("type_code") != row["type_code"] or snapshot.get("template_version_id") != row["template_version_id"]:
+        raise EmployeeApplicationError("APPLICATION_VERSION_MISMATCH", "Тип или шаблон заявления изменён после отправки.", status=409)
+    order_type = ORDER_TYPE_BY_APPLICATION.get(row["type_code"])
+    if order_type is None:
+        raise EmployeeApplicationError("ORDER_TYPE_UNSUPPORTED", "Для этого вида заявления нет кадрового приказа.", status=422)
+    try:
+        start = date.fromisoformat(str(snapshot["leave_start_date"]))
+        end = date.fromisoformat(str(snapshot["leave_end_date"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise EmployeeApplicationError("APPLICATION_DATES_MISSING", "В отправленной версии нет дат отпуска.", status=409) from exc
+    if end < start:
+        raise EmployeeApplicationError("APPLICATION_DATES_INVALID", "Даты отпуска в отправленной версии некорректны.", status=409)
+    context = snapshot.get("context_snapshot") or {}
+    if (context.get("employee_id") != row["employee_id"]
+            or not snapshot.get("org_unit_id")
+            or (snapshot.get("substitute") is not None and row["substitute_consent_status"] != "APPROVED")):
+        raise EmployeeApplicationError("APPLICATION_SNAPSHOT_INVALID", "Данные сотрудника, подразделения или согласия замещающего не совпадают с отправленной версией.", status=409)
+    return snapshot, order_type, start, end
+
+
+def create_order_from_approved_application(user: dict[str, Any], application_id: int) -> dict[str, Any]:
+    if not can_prepare_leave_order(user):
+        raise EmployeeApplicationError("PERSONNEL_ORDER_PREPARE_FORBIDDEN", "Нет права подготовки кадровых приказов.", status=403)
+    actor = int(user["user_id"])
+    with engine.begin() as conn:
+        # The application row serializes simultaneous clicks and owns the single link.
+        row = _accessible_row(conn, user, application_id, lock=True)
+        snapshot, order_type, start, end = _approved_snapshot(conn, row)
+        if row["personnel_order_id"] is not None:
+            order_id = int(row["personnel_order_id"])
+            return {"order_id": order_id, "created": False, "order_type_code": order_type}
+
+        employee = snapshot["context_snapshot"].get("employee") or {}
+        position = employee.get("position") or {}
+        unit = employee.get("org_unit") or {}
+        if not employee.get("fio") or not unit.get("name") or not position.get("name"):
+            raise EmployeeApplicationError("APPLICATION_REQUISITES_MISSING", "В завизированной версии не хватает ФИО, должности или подразделения.", status=409)
+        days = (end - start).days + 1
+        basis_date = row["submitted_at"].date().isoformat()
+        source_url = f"/profile/orders?visa_application_id={application_id}"
+        basis = {"kind": "PERSONAL_APPLICATION", "date": basis_date,
+                 "number": str(application_id), "application_id": application_id, "url": source_url}
+        payload: dict[str, Any] = {
+            "source_employee_name": employee["fio"],
+            "source_position_name": position["name"],
+            "source_org_unit_name": unit["name"],
+            "position_title_kk": position.get("name_kk") or "",
+            "org_unit_title_kk": unit.get("name_kk") or "",
+            "org_unit_id": int(snapshot["org_unit_id"]),
+            "document_forms_ru": employee.get("document_forms_ru") or {},
+            "document_forms_kk": employee.get("document_forms_kk") or {},
+            "application_date": basis_date,
+            "application_number": str(application_id),
+            "basis": basis,
+            "source_application": {"application_id": application_id, "url": source_url,
+                                   "submitted_revision": snapshot.get("revision")},
+        }
+        if order_type == "LEAVE.UNPAID.GRANT":
+            payload["leave"] = {"period_type": "SINGLE_DAY" if start == end else "CONTINUOUS_RANGE",
+                                "start": start.isoformat(), "end": end.isoformat(), "days": days}
+        else:
+            payload.update({"leave_start": start.isoformat(), "leave_end": end.isoformat(),
+                            "leave_days": days})
+        order_id = create_personnel_order_draft_tx(
+            conn, created_by=actor, order_number=f"ПРОЕКТ-ЗАЯВЛЕНИЕ-{application_id}",
+            order_date=row["visa_decided_at"].date(), order_type_code=order_type,
+            storage_json={"source_application": {"application_id": application_id,
+                                                  "url": source_url,
+                                                  "submitted_revision": snapshot.get("revision")}},
+        )
+        conn.execute(text("""UPDATE public.personnel_orders SET basis_summary=:basis
+                             WHERE order_id=:order_id"""),
+                     {"basis": f"Заявление №{application_id} от {basis_date}", "order_id": order_id})
+        item_id = create_personnel_order_item_tx(
+            conn, order_id=order_id, item_type_code=order_type,
+            effective_date=start, employee_id=int(row["employee_id"]), payload=payload,
+        )
+        conn.execute(text("""
+            INSERT INTO public.personnel_order_item_bases
+              (order_item_id,basis_type,subject_employee_id,document_date,document_number)
+            VALUES (:item_id,'PERSONAL_APPLICATION',:employee_id,:document_date,:document_number)
+        """), {"item_id": item_id, "employee_id": int(row["employee_id"]),
+               "document_date": row["submitted_at"].date(),
+               "document_number": str(application_id)})
+        conn.execute(text("""UPDATE public.personnel_order_items
+                             SET period_start=:start,period_end=:end WHERE item_id=:item_id"""),
+                     {"start": start, "end": end, "item_id": item_id})
+        conn.execute(text("""UPDATE public.personnel_employee_application_drafts
+                             SET personnel_order_id=:order_id,updated_at=now()
+                             WHERE application_id=:id"""),
+                     {"order_id": order_id, "id": application_id})
+        conn.execute(text("""INSERT INTO public.personnel_employee_application_events
+                             (application_id,actor_user_id,event_code,submitted_snapshot)
+                             VALUES (:id,:actor,'personnel_order_draft_created',CAST(:snapshot AS jsonb))"""),
+                     {"id": application_id, "actor": actor,
+                      "snapshot": json.dumps(snapshot, ensure_ascii=False)})
+        conn.execute(text("""INSERT INTO public.audit_log
+                             (actor_user_id,entity,entity_id,action,after_data)
+                             VALUES (:actor,'personnel_employee_application',:id,
+                                     'personnel_order_draft_created',CAST(:data AS jsonb))"""),
+                     {"actor": actor, "id": application_id,
+                      "data": json.dumps({"order_id": order_id, "order_type_code": order_type})})
+    return {"order_id": order_id, "created": True, "order_type_code": order_type}

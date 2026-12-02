@@ -13,6 +13,8 @@ class DocumentationAccountCreate(BaseModel):
     login: str = Field(min_length=1, max_length=200)
     temporary_password: str = Field(min_length=8, max_length=200, repr=False)
     profile_code: Literal["DOCUMENTATION_VIEWER", "SYSADMIN_ASSISTANT"] = "DOCUMENTATION_VIEWER"
+    must_change_password: bool = True
+    test_account: bool = False
 
 
 class PersonnelReplacementPreview(BaseModel):
@@ -323,6 +325,7 @@ class AdminUserResponse(BaseModel):
     locked_reason: Optional[str] = None
     token_version: int = 1
     created_at: Optional[str] = None
+    is_test_account: bool = False
 
 
 class AccessRoleRefResponse(BaseModel):

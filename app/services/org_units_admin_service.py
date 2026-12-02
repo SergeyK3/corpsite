@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import text
@@ -69,6 +70,7 @@ def check_org_unit_dependencies(
     unit_id: int,
     *,
     db_engine: Engine = engine,
+    db_connection: Optional[Connection] = None,
     subtree_unit_ids: Optional[Set[int]] = None,
 ) -> OrgUnitDependencySummary:
     deps: Dict[str, int] = {}
@@ -114,12 +116,17 @@ def check_org_unit_dependencies(
               )
             """
         ),
+        "personnel_record_metadata": (
+            "SELECT COUNT(*)::int FROM public.personnel_record_metadata "
+            "WHERE intended_org_unit_id = :uid"
+        ),
     }
 
     table_by_key = {
         "child_org_units": "org_units",
         "active_employees": "employees",
         "personnel_order_items": "personnel_order_items",
+        "personnel_record_metadata": "personnel_record_metadata",
         "operational_order_draft_workspaces": "operational_order_draft_workspaces",
         "operational_order_text_provenance": "operational_order_text_provenance",
         "permission_template_contour_rule": "permission_template_contour_rule",
@@ -134,7 +141,7 @@ def check_org_unit_dependencies(
         "employee_events": "employee_events",
     }
 
-    with db_engine.begin() as conn:
+    with nullcontext(db_connection) if db_connection is not None else db_engine.begin() as conn:
         for key, sql in static_queries.items():
             table = table_by_key.get(key, key)
             if not _table_exists(conn, table):
@@ -273,6 +280,8 @@ def _org_unit_to_dict(unit: OrgUnit) -> Dict[str, Any]:
         "parent_unit_id": unit.parent_unit_id,
         "parent_id": unit.parent_unit_id,
         "name": unit.name,
+        "name_kk": unit.name_kk,
+        "document_genitive_kk": unit.document_genitive_kk,
         "code": unit.code,
         "group_id": unit.group_id,
         "is_active": unit.is_active,
@@ -572,6 +581,7 @@ def update_admin_org_unit(
     actor_user_id: int,
     unit_id: int,
     name: Optional[str] = None,
+    name_kk: Optional[str] = ...,  # type: ignore[assignment]
     code: Optional[str] = None,
     group_id: Optional[int] = None,
     parent_unit_id: Optional[int] = ...,  # type: ignore[assignment]
@@ -601,6 +611,9 @@ def update_admin_org_unit(
                 f"duplicate org unit name under same parent: existing unit_id={dup_id}"
             )
         updated = _ORG_UNITS.rename_org_unit(unit_id=int(unit_id), new_name=nm)
+
+    if name_kk is not ...:
+        updated = _ORG_UNITS.update_org_unit_name_kk(unit_id=int(unit_id), name_kk=name_kk)
 
     if code is not None:
         updated = _ORG_UNITS.update_org_unit_code(unit_id=int(unit_id), code=code)
@@ -1014,37 +1027,18 @@ def bulk_delete_admin_org_units(
                         "is_active": True,
                         "status": "active",
                     }
-                    try:
-                        _delete_org_unit_in_conn(conn, unit_id=unit_id)
-                        _audit_org_unit_event(
-                            event_type="ORG_UNIT_DELETED",
-                            actor_user_id=int(actor_user_id),
-                            org_unit_id=unit_id,
-                            before=before,
-                            conn=conn,
-                        )
-                        deleted_ids.append(unit_id)
-                    except LookupError:
-                        failed.append(
-                            {
-                                "id": unit_id,
-                                "name": str(node["name"] or f"ID {unit_id}"),
-                                "reason_code": "NOT_FOUND",
-                                "message": _bulk_delete_failure_message(reason_code="NOT_FOUND"),
-                            }
-                        )
-                    except Exception as exc:
-                        failed.append(
-                            {
-                                "id": unit_id,
-                                "name": str(node["name"] or f"ID {unit_id}"),
-                                "reason_code": "VALIDATION_ERROR",
-                                "message": _bulk_delete_failure_message(
-                                    reason_code="VALIDATION_ERROR",
-                                    detail=str(exc),
-                                ),
-                            }
-                        )
+                    # A PostgreSQL statement error aborts the whole transaction.
+                    # Let it propagate so no in-memory success list can escape
+                    # after the database rolls back earlier deletions.
+                    _delete_org_unit_in_conn(conn, unit_id=unit_id)
+                    _audit_org_unit_event(
+                        event_type="ORG_UNIT_DELETED",
+                        actor_user_id=int(actor_user_id),
+                        org_unit_id=unit_id,
+                        before=before,
+                        conn=conn,
+                    )
+                    deleted_ids.append(unit_id)
 
     return {
         "deleted_ids": deleted_ids,

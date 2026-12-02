@@ -17,6 +17,7 @@ from app.db.models.personnel_orders import (
 )
 from app.services.personnel_orders_editorial.availability import require_available
 from app.services.personnel_orders_editorial.basis_policy import resolve_basis_required
+from app.services.personnel_orders_editorial.leave_application_basis import linked_annual_leave_basis_problem
 from app.services.personnel_orders_editorial.constants import ALLOWED_LOCALES
 from app.services.personnel_orders_editorial.mapper import effective_text
 from app.services.personnel_orders_editorial.repository import (
@@ -131,6 +132,9 @@ def evaluate_ready_gate(order_id: int) -> List[Dict[str, Any]]:
         for item in items:
             item_id = int(item["item_id"])
             basis_required, unsupported = resolve_basis_required(str(item["item_type_code"]))
+            application_basis_problem = linked_annual_leave_basis_problem(conn, order_id=order_id, item=item)
+            if application_basis_problem:
+                problems.append({"code": application_basis_problem, "order_item_id": item_id})
             if unsupported:
                 problems.append(
                     {

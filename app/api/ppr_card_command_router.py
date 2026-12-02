@@ -58,6 +58,20 @@ class ForeignLanguage(_Strict):
 class ForeignLanguagesCommand(_Command):
     expected_updated_at: datetime | None = None
     foreign_languages: list[ForeignLanguage]
+class GeneralNameCorrection(_Strict):
+    expected_full_name: str = Field(min_length=1, max_length=500)
+    last_name: str = Field(min_length=1, max_length=200)
+    first_name: str = Field(min_length=1, max_length=200)
+    middle_name: str | None = Field(default=None, max_length=200)
+    reason: str = Field(min_length=3, max_length=1000)
+
+    @field_validator("expected_full_name", "last_name", "first_name", "middle_name", "reason")
+    @classmethod
+    def normalize_name_text(cls, value: str | None) -> str | None:
+        if value is None: return None
+        cleaned = " ".join(value.split())
+        if not cleaned: raise ValueError("Value is required")
+        return cleaned
 _METHODS = {"education": (Education, "add_education", "supersede_education", "void_education", SECTION_CODE_PPR_EDUCATION), "training": (Training, "add_training", "supersede_training", "void_training", SECTION_CODE_PPR_TRAINING), "relatives": (Relative, "add_relative", "supersede_relative", "void_relative", SECTION_CODE_PPR_FAMILY)}
 
 def _service(user: dict[str, Any]) -> PprSectionApplicationService:
@@ -103,10 +117,68 @@ def _phone(value: str | None) -> str | None:
     if len(digits) < 7 or len(digits)>15: raise HTTPException(422, "Invalid mobile_phone")
     return "+"+digits
 
+@router.put("/general/name")
+def correct_general_name(
+    body: GeneralNameCorrection,
+    person_id: int = Path(ge=1),
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Correct the canonical name and every linked employee in one transaction."""
+    require_personnel_card_edit_for_person(user, person_id)
+    after = {
+        "last_name": body.last_name,
+        "first_name": body.first_name,
+        "middle_name": body.middle_name,
+    }
+    full_name = " ".join(part for part in after.values() if part)
+    with engine.begin() as conn:
+        before_row = conn.execute(text("""
+            SELECT person_id, person_status, full_name, last_name, first_name, middle_name
+            FROM public.persons WHERE person_id = :person_id FOR UPDATE
+        """), {"person_id": person_id}).mappings().one_or_none()
+        if before_row is None:
+            raise HTTPException(404, "Personal card not found")
+        if str(before_row["person_status"] or "").lower() == "merged":
+            raise HTTPException(409, "Open the canonical personal card")
+        before = {key: before_row[key] for key in ("full_name", "last_name", "first_name", "middle_name")}
+        if before["full_name"] != body.expected_full_name:
+            raise HTTPException(409, "Name changed; reload the personal card")
+        if before == {"full_name": full_name, **after}:
+            raise HTTPException(422, "Name is unchanged")
+        conn.execute(text("""
+            UPDATE public.persons
+            SET full_name = :full_name, last_name = :last_name,
+                first_name = :first_name, middle_name = :middle_name
+            WHERE person_id = :person_id
+        """), {"person_id": person_id, "full_name": full_name, **after})
+        employee_ids = list(conn.execute(text("""
+            UPDATE public.employees SET full_name = :full_name
+            WHERE person_id = :person_id RETURNING employee_id
+        """), {"person_id": person_id, "full_name": full_name}).scalars())
+        event_id = emit_personnel_record_event(
+            conn, person_id=person_id, domain_code="general_information",
+            record_table_name="persons", record_id=person_id,
+            event_type="PPR_GENERAL_NAME_HR_CORRECTED",
+            actor_id=str(user["user_id"]),
+            employee_context_id=employee_ids[0] if len(employee_ids) == 1 else None,
+            event_payload={
+                "section": "general", "action": "correct_name", "before": before,
+                "after": {"full_name": full_name, **after}, "reason": body.reason,
+                "employee_ids": employee_ids, "actor_user_id": int(user["user_id"]),
+            },
+        )
+    return {"person_id": person_id, "full_name": full_name,
+            "employee_ids": employee_ids, "event_id": event_id}
+
+
 @router.get("/contacts")
 def get_contacts(person_id:int=Path(ge=1), user:dict=Depends(get_current_user)):
-    from app.services.ppr_query_access_service import assert_ppr_read_allowed_for_person
-    assert_ppr_read_allowed_for_person(user, person_id)
+    from app.services.ppr_query_access_service import assert_personnel_card_scope_for_person, require_personnel_card_reader
+    from app.ppr.read.query_service import PprQueryApplicationService
+    full_reader = require_personnel_card_reader(user)
+    summary = PprQueryApplicationService().load_summary(person_id=person_id)
+    assert_personnel_card_scope_for_person(user, summary.person_id, employee_id=summary.employee_id, full_reader=full_reader)
+    person_id = summary.person_id
     with engine.connect() as conn:
         row=conn.execute(text("SELECT mobile_phone,email,registration_address,residence_address,version,updated_at FROM person_contacts WHERE person_id=:p"),{"p":person_id}).mappings().one_or_none()
         fallback = None

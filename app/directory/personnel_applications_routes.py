@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 
 from app.auth import get_current_user
 from app.db.engine import engine
@@ -478,6 +478,7 @@ def get_director_resolution_audit(
 @router.post("/{application_id}/hire-order-draft", response_model=HireOrderDraftOut)
 def post_hire_order_draft(
     application_id: int = Path(..., ge=1),
+    body: dict[str, str] = Body(default_factory=dict),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> HireOrderDraftOut:
     require_personnel_admin_or_403(user)
@@ -491,6 +492,7 @@ def post_hire_order_draft(
                 conn,
                 application_id=application_id,
                 created_by_user_id=user_id,
+                employee_full_name_accusative_ru=body.get("employee_full_name_accusative_ru"),
             )
         with engine.begin() as conn:
             dispatch_approval_notification(conn, application_id)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 from typing import Any, Dict, Optional, List, Literal, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -14,6 +15,7 @@ from app.auth import get_current_user
 from app.db.engine import engine
 from app.security.directory_scope import is_privileged as _is_privileged
 from app.security.admin_permissions import HR_ENROLLMENT_MANAGER_CODE, has_admin_permission
+from app.security.sysadmin_assistant import has_hr_support
 from app.services.employee_hard_delete_service import (
     BULK_HARD_DELETE_MAX,
 )
@@ -41,6 +43,10 @@ from app.services.manual_assignment_change_service import (
     change_employee_assignment,
 )
 from app.services.assignment_type_service import set_current_assignment_manual_type
+from app.services.current_assignment_position_correction import correct_current_assignment_position
+from app.services.first_primary_assignment_service import (
+    FirstPrimaryAssignmentError, create_first_primary_assignment,
+)
 
 from .common import as_http500, call_service
 from .rbac import (
@@ -119,9 +125,29 @@ class EmployeeAssignmentChangeIn(BaseModel):
     comment: Optional[str] = Field(default=None, max_length=2000)
 
 
+class FirstPrimaryAssignmentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_person_id: int = Field(..., ge=1)
+    org_unit_id: int = Field(..., ge=1)
+    position_id: int = Field(..., ge=1)
+    rate: Decimal = Field(..., gt=0, le=Decimal("1.5"))
+    start_date: date
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
 class EmployeeAssignmentTypeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     manual_type_code: Optional[int] = Field(..., ge=1, le=4)
+
+
+class EmployeePositionCorrectionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_assignment_id: int = Field(..., ge=1)
+    expected_position_id: int = Field(..., ge=1)
+    position_id: int = Field(..., ge=1)
+    reason: str = Field(..., min_length=1, max_length=500)
 
 
 class EmployeeCorrectOrgUnitIn(BaseModel):
@@ -181,6 +207,9 @@ class EmployeeStatusCorrectionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: Literal["working", "not_working"]
+    expected_assignment_id: Optional[int] = Field(default=None, ge=1)
+    expected_assignment_rate: Optional[float] = None
+    employment_rate: Optional[float] = Field(default=None, gt=0, le=1.5)
     reason: Optional[str] = Field(default=None, max_length=500)
     comment: Optional[str] = Field(default=None, max_length=2000)
 
@@ -449,6 +478,7 @@ def list_employees(
             org_unit_id=org_unit_id,
             include_children=include_children,
             include_applicants=include_applicants,
+            include_test_marks=(int(user.get("role_id") or 0) == 2 and not user.get("is_sysadmin_assistant")),
             limit=limit,
             offset=offset,
             sort=sort,
@@ -496,6 +526,37 @@ def export_employees(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="staff.xlsx"', "Cache-Control": "no-store"},
     )
+
+
+@router.get("/employees/reconciliation.xlsx")
+def export_staff_reconciliation(
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Response:
+    """Full current-assignment workbook under the same roster visibility scope."""
+    from app.services.staff_reconciliation_export import (
+        build_reconciliation_workbook, fetch_current_assignments,
+    )
+
+    try:
+        scope = compute_scope(int(user["user_id"]), user)
+        require_personnel_visibility_or_403(user, scope)
+        as_of, rows = fetch_current_assignments(
+            engine,
+            scope_unit_id=scope["scope_unit_id"],
+            scope_unit_ids=scope["scope_unit_ids"],
+        )
+        return Response(
+            content=build_reconciliation_workbook(rows, as_of=as_of),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": 'attachment; filename="staff-reconciliation.xlsx"',
+                "Cache-Control": "no-store",
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise as_http500(exc)
 
 
 @router.post("/employees", status_code=201)
@@ -734,6 +795,28 @@ def create_personnel_event_route(
         raise as_http500(e)
 
 
+@router.post("/employees/{employee_id}/first-primary-assignment")
+def first_primary_assignment_route(
+    employee_id: int = Path(..., ge=1),
+    body: FirstPrimaryAssignmentIn = ...,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    actor_user_id = int(user["user_id"])
+    if not (_is_privileged(user) or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)):
+        raise HTTPException(status_code=403, detail="HR enrollment management access required.")
+    try:
+        with engine.begin() as conn:
+            return create_first_primary_assignment(
+                conn, employee_id=employee_id, expected_person_id=body.expected_person_id,
+                org_unit_id=body.org_unit_id, position_id=body.position_id, rate=body.rate,
+                start_date=body.start_date, reason=body.reason, actor_user_id=actor_user_id,
+            )
+    except FirstPrimaryAssignmentError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from None
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="First assignment conflicted with current data.") from exc
+
+
 @router.post("/employees/{employee_id}/assignment-change")
 def change_employee_assignment_route(
     employee_id: int = Path(..., ge=1),
@@ -741,7 +824,7 @@ def change_employee_assignment_route(
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
     actor_user_id = int(user["user_id"])
-    if not has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE):
+    if not (has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE) or has_hr_support(user)):
         raise HTTPException(
             status_code=403,
             detail=f"Permission required: {HR_ENROLLMENT_MANAGER_CODE}",
@@ -855,6 +938,44 @@ def transfer_employee(
         raise as_http500(e)
 
 
+@router.post("/employees/{employee_id}/correct-position")
+def correct_employee_position(
+    employee_id: int = Path(..., ge=1),
+    body: EmployeePositionCorrectionIn = ...,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    actor_user_id = int(user["user_id"])
+    role_code = str(user.get("role_code") or "").strip().upper()
+    if not (
+        _is_privileged(user)
+        or role_code in {"ADMIN", "HR_HEAD"}
+        or has_hr_support(user)
+        or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
+    ):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+    try:
+        with engine.begin() as conn:
+            event = correct_current_assignment_position(
+                conn,
+                employee_id=employee_id,
+                expected_assignment_id=body.expected_assignment_id,
+                expected_position_id=body.expected_position_id,
+                position_id=body.position_id,
+                reason=body.reason,
+                actor_user_id=actor_user_id,
+            )
+        item = svc_get_employee(
+            employee_id=str(employee_id), scope_unit_id=None, scope_unit_ids=None,
+        )
+        return {"item": item, "event": event}
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Position correction conflicted with current state.") from exc
+    except Exception as exc:
+        raise as_http500(exc)
+
+
 @router.post("/employees/{employee_id}/correct")
 def correct_employee(
     employee_id: str = Path(..., min_length=1),
@@ -865,6 +986,7 @@ def correct_employee(
         actor_user_id = int(user["user_id"])
         if not (
             _is_privileged(user)
+            or has_hr_support(user)
             or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
         ):
             raise HTTPException(status_code=403, detail="Forbidden.")
@@ -945,6 +1067,7 @@ def correct_employee_status(
         allowed = (
             _is_privileged(user)
             or role_code in {"ADMIN", "HR_HEAD"}
+            or has_hr_support(user)
             or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
         )
         if not allowed:
@@ -957,6 +1080,9 @@ def correct_employee_status(
             employee_id=employee_id,
             status=body.status,
             reason=body.reason,
+            expected_assignment_id=body.expected_assignment_id,
+            expected_assignment_rate=body.expected_assignment_rate,
+            employment_rate=body.employment_rate,
             comment=body.comment,
             created_by=actor_user_id,
         )
@@ -1024,6 +1150,7 @@ def list_employee_events(
         actor_user_id = int(user["user_id"])
         if not (
             _is_privileged(user)
+            or has_hr_support(user)
             or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
         ):
             raise HTTPException(status_code=403, detail="Forbidden.")

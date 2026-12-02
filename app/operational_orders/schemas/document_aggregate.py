@@ -15,6 +15,13 @@ class PromotionIn(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class RegisterDocumentIn(BaseModel):
+    registration_number: str = Field(min_length=1)
+    registration_date: date
+    expected_document_version: int = Field(ge=1)
+    reason: str | None = None
+
+
 class DocumentSummaryOut(BaseModel):
     document_id: int
     workspace_id: int
@@ -37,6 +44,7 @@ class DocumentSummaryOut(BaseModel):
     registered_at: datetime | None = None
     registered_by_user_id: int | None = None
     published_at: datetime | None = None
+    effective_date: date | None = None
     published_by_user_id: int | None = None
     signing_authority_id: int | None = None
     signatory_display_name: str | None = None
@@ -163,6 +171,7 @@ class PromotionAuditOut(BaseModel):
 
 
 class DocumentDetailOut(BaseModel):
+    can_register: bool = False
     document: DocumentSummaryOut
     current_version: DocumentVersionOut | None = None
     promotion: PromotionSummaryOut | None = None

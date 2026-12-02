@@ -334,6 +334,19 @@ class ActiveEmployeePersonCardApplyOut(BaseModel):
     employee_full_name: str
 
 
+class EmployeeIinConfirmationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    iin: str = Field(min_length=12, max_length=12, pattern=r"^[0-9]{12}$")
+    confirmed_from_document: Literal[True]
+
+
+class EmployeeIinConfirmationOut(BaseModel):
+    employee_id: int
+    confirmed: bool
+    already_confirmed: bool
+
+
 class PersonnelLkRegistryItemOut(BaseModel):
     person_id: int
     record_kind: Literal["employee", "applicant"]
@@ -348,6 +361,7 @@ class PersonnelLkRegistryItemOut(BaseModel):
     rate: Decimal | float | None = None
     status: str
     application_status: str | None = None
+    is_test_marked: bool = False
 
 
 class PersonnelLkRegistryListOut(BaseModel):
@@ -369,4 +383,5 @@ def registry_row_to_out(row: PersonnelLkRegistryRow) -> PersonnelLkRegistryItemO
         rate=row.rate,
         status=row.status,
         application_status=row.application_status,
+        is_test_marked=row.is_test_marked,
     )

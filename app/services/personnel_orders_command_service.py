@@ -204,7 +204,9 @@ def _validate_leave_draft_item(
         work_periods = payload.get("work_periods")
         if work_periods is None:
             # Compatibility with existing leave drafts created before the constructor.
-            if not str(payload.get("work_period_start") or "").strip() or not str(payload.get("work_period_end") or "").strip():
+            linked_application = payload.get("source_application")
+            has_application_link = isinstance(linked_application, dict) and isinstance(linked_application.get("application_id"), int)
+            if not has_application_link and (not str(payload.get("work_period_start") or "").strip() or not str(payload.get("work_period_end") or "").strip()):
                 raise PersonnelOrderValidationError("Annual leave requires work_period_start and work_period_end.")
         else:
             if not isinstance(work_periods, list) or not work_periods:
@@ -393,6 +395,10 @@ def _validate_registerable_order(conn, order: Dict[str, Any]) -> None:
     from app.services.personnel_order_hire_from_person_service import validate_hire_item_identity
 
     for item in items:
+        from app.services.personnel_orders_editorial.leave_application_basis import linked_annual_leave_basis_problem
+        application_basis_problem = linked_annual_leave_basis_problem(conn, order_id=int(order["order_id"]), item=item)
+        if application_basis_problem:
+            raise PersonnelOrderValidationError(application_basis_problem)
         payload_raw = item.get("payload")
         payload = payload_raw if isinstance(payload_raw, dict) else {}
         validate_hire_item_identity(
@@ -409,6 +415,13 @@ def _validate_registerable_order(conn, order: Dict[str, Any]) -> None:
             raise PersonnelOrderValidationError(
                 f"Order item {item['item_id']} requires effective_date before registration."
             )
+
+
+def _require_journal_number(order: Dict[str, Any]) -> None:
+    if str(order.get("order_number") or "").strip().startswith("ПРОЕКТ-ЗАЯВЛЕНИЕ-"):
+        raise PersonnelOrderValidationError(
+            "Replace the application project number with the paper journal number before registration."
+        )
 
 
 def _resolve_header_type_from_items(conn, order_id: int, fallback: str) -> str:
@@ -684,8 +697,9 @@ def register_personnel_order_tx(conn, *, order_id: int, target_status: str) -> N
         raise PersonnelOrderConflictError(
             f"Personnel order {order_id} cannot be registered from status {order['status']}."
         )
-    _validate_registerable_order(conn, order)
     _require_hire_approval_for_order(conn, order_id)
+    _validate_registerable_order(conn, order)
+    _require_journal_number(order)
     resolved_type = _resolve_header_type_from_items(conn, int(order_id), str(order["order_type_code"]))
     conn.execute(
         text(
@@ -1184,7 +1198,8 @@ def update_personnel_order_item(
             from app.services.personnel_order_manual_draft_service import prepare_manual_item_payload
             current_date = conn.execute(text("SELECT effective_date FROM personnel_order_items WHERE item_id=:id"), {"id": item_id}).scalar_one()
             if str(merged_type) != "QUALIFICATION_CATEGORY":
-                merged_payload = prepare_manual_item_payload(conn, item_type_code=merged_type, employee_id=merged_employee_id, effective_date=updates.get("effective_date", current_date), period_start=period_start, period_end=period_end, item_payload=merged_payload, template_version_id=template_version_id)
+                prepared_payload = prepare_manual_item_payload(conn, item_type_code=merged_type, employee_id=merged_employee_id, effective_date=updates.get("effective_date", current_date), period_start=period_start, period_end=period_end, item_payload=merged_payload, template_version_id=template_version_id)
+                merged_payload = {**merged_payload, **prepared_payload} if str(merged_type) == "LEAVE.ANNUAL.GRANT" else prepared_payload
             updates["payload"] = json.dumps(merged_payload, ensure_ascii=False)
         elif str(merged_type) != str(current_item["item_type_code"]):
             raise PersonnelOrderValidationError("При изменении типа пункта выберите опубликованный шаблон.")
@@ -1446,8 +1461,8 @@ def mark_personnel_order_ready_for_signature(*, order_id: int) -> Dict[str, Any]
             raise PersonnelOrderConflictError(
                 f"Only DRAFT orders can move to READY_FOR_SIGNATURE (current: {order['status']})."
             )
-        _validate_registerable_order(conn, order)
         _require_hire_approval_for_order(conn, order_id)
+        _validate_registerable_order(conn, order)
 
     from app.services.personnel_orders_editorial_service import (
         PersonnelOrderReadyGateError,
@@ -1524,8 +1539,9 @@ def register_personnel_order(
                 f"Personnel order {order_id} cannot be registered from status {current_status}."
             )
 
-        _validate_registerable_order(conn, order)
         _require_hire_approval_for_order(conn, order_id)
+        _validate_registerable_order(conn, order)
+        _require_journal_number(order)
         resolved_type = _resolve_header_type_from_items(
             conn,
             int(order_id),

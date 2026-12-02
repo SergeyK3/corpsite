@@ -48,6 +48,7 @@ from app.operational_orders.errors import (
 )
 from app.operational_orders.repository import document_aggregate_available, fetch_workspace_row
 from app.operational_orders.services import draft_intake_service as intake_svc
+from app.operational_orders.services import author_authority_service as authority_svc
 from app.operational_orders.services import editorial_workflow_service as editorial_svc
 from app.operational_orders.services.workspace_drift_detector import detect_workspace_drift
 from app.operational_orders.services.workspace_freeze_service import (
@@ -633,6 +634,9 @@ def promote_workspace(
             },
         ).fetchone()
         document_id = int(document_row[0])
+        authority_svc.snapshot_author_authority(
+            conn, workspace=workspace, document_id=document_id, actor_user_id=actor_user_id,
+        )
         _append_promotion_audit(
             conn,
             promotion_id=promotion_id,

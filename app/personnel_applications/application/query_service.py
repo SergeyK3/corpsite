@@ -88,9 +88,9 @@ def list_personnel_applications(
     }
 
     if journal_view == JOURNAL_VIEW_ARCHIVE:
-        where.append(f"pa.status IN ({_TERMINAL_SQL})")
+        where.append(f"(pa.status IN ({_TERMINAL_SQL}) OR pa.archived_at IS NOT NULL)")
     else:
-        where.append(f"pa.status NOT IN ({_TERMINAL_SQL})")
+        where.append(f"pa.status NOT IN ({_TERMINAL_SQL}) AND pa.archived_at IS NULL")
 
     if q and str(q).strip():
         params["q"] = f"%{str(q).strip().lower()}%"
@@ -145,8 +145,10 @@ def list_personnel_applications(
                 ou.name AS intended_org_unit_name,
                 pos.name AS intended_position_name,
                 pa.registered_at,
-                pa.registered_by_user_id,
-                u.full_name AS registered_by_name,
+                COALESCE(pa.registered_by_user_id, archived_registrar.original_user_id)
+                    AS registered_by_user_id,
+                COALESCE(u.full_name, archived_registrar.original_name)
+                    AS registered_by_name,
                 pa.director_resolution_status,
                 pa.personnel_order_id,
                 pa.completed_at,
@@ -154,7 +156,7 @@ def list_personnel_applications(
                 ee.employee_id,
                 e.full_name AS employee_full_name,
                 CASE
-                    WHEN pa.status IN ({_TERMINAL_SQL}) THEN FALSE
+                    WHEN pa.status IN ({_TERMINAL_SQL}) OR pa.archived_at IS NOT NULL THEN FALSE
                     ELSE TRUE
                 END AS is_active
             FROM public.personnel_applications pa
@@ -163,6 +165,10 @@ def list_personnel_applications(
             LEFT JOIN public.org_units ou ON ou.unit_id = pa.intended_org_unit_id
             LEFT JOIN public.positions pos ON pos.position_id = pa.intended_position_id
             LEFT JOIN public.users u ON u.user_id = pa.registered_by_user_id
+            LEFT JOIN public.test_data_retained_user_refs archived_registrar
+              ON archived_registrar.source_table='personnel_applications'
+             AND archived_registrar.source_key=pa.application_id::text
+             AND archived_registrar.source_column='registered_by_user_id'
             LEFT JOIN LATERAL (
                 SELECT employee_id
                 FROM public.employee_events

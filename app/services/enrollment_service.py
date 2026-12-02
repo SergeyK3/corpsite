@@ -498,7 +498,7 @@ def _ensure_assignment_link(
     employee_id: int,
     assignment_id: int,
     actor_user_id: int,
-    queue_id: int,
+    queue_id: int | None,
 ) -> int:
     existing = conn.execute(
         text(
@@ -533,7 +533,7 @@ def _ensure_assignment_link(
             {
                 "link_id": int(existing["link_id"]),
                 "actor_user_id": int(actor_user_id),
-                "queue_id": int(queue_id),
+                "queue_id": int(queue_id) if queue_id is not None else None,
             },
         )
         return int(existing["link_id"])
@@ -562,7 +562,7 @@ def _ensure_assignment_link(
             "employee_id": int(employee_id),
             "assignment_id": int(assignment_id),
             "actor_user_id": int(actor_user_id),
-            "queue_id": int(queue_id),
+            "queue_id": int(queue_id) if queue_id is not None else None,
         },
     ).first()
     return int(row[0])
