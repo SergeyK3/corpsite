@@ -1,0 +1,123 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import {
+  createDirectProject, getDirectProjectOptions, searchDirectProjectPreparers,
+  type DirectProjectOptions,
+} from "@/app/directory/operational-orders/_lib/memoOrderApi";
+
+type Person = { user_id: number; name: string; position_name: string };
+
+export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => void }) {
+  const router = useRouter();
+  const [options, setOptions] = useState<DirectProjectOptions | null>(null);
+  const [title, setTitle] = useState("");
+  const [unitId, setUnitId] = useState("");
+  const [basis, setBasis] = useState("none");
+  const [preparer, setPreparer] = useState<Person | null>(null);
+  const [query, setQuery] = useState("");
+  const [matches, setMatches] = useState<Person[]>([]);
+  const [files, setFiles] = useState<Record<string, File | undefined>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    getDirectProjectOptions().then(value => {
+      if (!live) return;
+      setOptions(value);
+      setUnitId(value.default_unit_id == null ? "" : String(value.default_unit_id));
+    }).catch(cause => live && setError(cause instanceof Error ? cause.message : "Не удалось открыть форму"));
+    return () => { live = false; };
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    if (!unitId || query.trim().length < 2) { setMatches([]); return; }
+    const timer = window.setTimeout(() => {
+      searchDirectProjectPreparers(Number(unitId), query).then(result => {
+        if (live) setMatches(result.items);
+      }).catch(cause => { if (live) setError(cause instanceof Error ? cause.message : "Поиск недоступен"); });
+    }, 250);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [unitId, query]);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setError("");
+    setBusy(true);
+    try {
+      const form = new FormData();
+      form.append("title", title.trim());
+      form.append("unit_id", unitId);
+      if (preparer) form.append("preparer_user_id", String(preparer.user_id));
+      const [kind, id] = basis.split(":");
+      form.append("basis_kind", kind);
+      if (id) form.append("basis_id", id);
+      for (const [key, file] of Object.entries(files)) if (file) form.append(key, file);
+      const result = await createDirectProject(form);
+      router.push(`/directory/operational-orders/workspaces/${result.workspace_id}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось сохранить черновик");
+      setBusy(false);
+    }
+  }
+
+  return <form onSubmit={event => void save(event)} className="space-y-4 rounded-xl border border-blue-300 bg-blue-50/40 p-4 text-sm dark:border-blue-800 dark:bg-blue-950/20">
+    <h3 className="text-lg font-semibold">Новый проект приказа</h3>
+    {error && <p role="alert" className="rounded border border-red-300 bg-red-50 p-2 text-red-800">{error}</p>}
+    {!options ? <p>Загрузка формы…</p> : <>
+      <label className="block">Название проекта
+        <input required maxLength={300} value={title} onChange={event => setTitle(event.target.value)}
+          className="mt-1 w-full rounded border p-2 dark:bg-zinc-900" />
+      </label>
+      <label className="block">Подразделение
+        <select required value={unitId} onChange={event => { setUnitId(event.target.value); setPreparer(null); setQuery(""); }}
+          className="mt-1 w-full rounded border p-2 dark:bg-zinc-900">
+          <option value="">Выберите подразделение</option>
+          {options.units.map(unit => <option key={unit.unit_id} value={unit.unit_id}>{unit.name}</option>)}
+        </select>
+      </label>
+      <p>Инициатор: <strong>{options.initiator_name}</strong></p>
+      <div>
+        <p>Ответственный за подготовку: <strong>{preparer?.name || options.initiator_name}</strong></p>
+        <label className="mt-2 block">Найти другого ответственного в выбранном подразделении
+          <input value={query} onChange={event => setQuery(event.target.value)} disabled={!unitId}
+            className="mt-1 w-full rounded border p-2 dark:bg-zinc-900" />
+        </label>
+        {matches.length > 0 && <div className="mt-1 max-h-40 overflow-y-auto rounded border bg-white dark:bg-zinc-900">
+          {matches.map(person => <button type="button" key={person.user_id}
+            className="block w-full border-b p-2 text-left hover:bg-blue-50 dark:hover:bg-zinc-800"
+            onClick={() => { setPreparer(person); setQuery(""); setMatches([]); }}>
+            {person.name}{person.position_name ? ` · ${person.position_name}` : ""}
+          </button>)}
+        </div>}
+        {preparer && <button type="button" className="mt-1 text-blue-700 underline" onClick={() => setPreparer(null)}>Назначить себя</button>}
+      </div>
+      <label className="block">Основание · необязательно
+        <select value={basis} onChange={event => setBasis(event.target.value)} className="mt-1 w-full rounded border p-2 dark:bg-zinc-900">
+          <option value="none">Без записки и поручения</option>
+          {options.memos.map(memo => <option key={`memo-${memo.id}`} value={`memo:${memo.id}`}>Записка № {memo.id} · {memo.subject}</option>)}
+          {options.tasks.map(task => <option key={`task-${task.id}`} value={`task:${task.id}`}>Поручение № {task.id} · {task.instruction}</option>)}
+        </select>
+      </label>
+      <fieldset className="rounded border p-3 dark:border-zinc-700">
+        <legend className="px-1 font-semibold">Комплект RU/KK · можно добавить позже</legend>
+        {([ ["order_file", "Приказ RU"], ["kk_order_file", "Приказ KK"],
+            ["regulation_file", "Приложение RU"], ["kk_regulation_file", "Приложение KK"] ] as const)
+          .map(([key, label]) => <label key={key} className="mt-2 block">{label}
+            <input type="file" accept=".docx" className="mt-1 block w-full" onChange={event =>
+              setFiles(old => ({ ...old, [key]: event.target.files?.[0] }))} />
+          </label>)}
+      </fieldset>
+      <p className="text-zinc-600 dark:text-zinc-300">Согласование запускается отдельно в карточке после сохранения комплекта.</p>
+      <div className="flex gap-2">
+        <button type="submit" disabled={busy || !title.trim() || !unitId}
+          className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50">{busy ? "Сохранение…" : "Сохранить черновик"}</button>
+        <button type="button" onClick={onCancel} className="rounded border px-4 py-2">Отмена</button>
+      </div>
+    </>}
+  </form>;
+}

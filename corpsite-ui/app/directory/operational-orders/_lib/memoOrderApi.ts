@@ -29,7 +29,7 @@ export type MemoOrderWorkflow = {
   workspace_id: number; current_user_id: number; document_id: number | null; document_status: string | null;
   preparer_user_id: number; preparer_name: string; can_prepare: boolean; can_assign_preparer: boolean;
   can_review: boolean;
-  material: { id: number; version_no: number; order_file_name: string; regulation_file_name: string;
+  material: { id: number; version_no: number; order_file_name: string | null; regulation_file_name: string | null;
     kk_order_file_name: string | null; kk_order_sha256: string | null;
     kk_regulation_file_name: string | null; kk_regulation_sha256: string | null };
   approval: { id: number; status: string; is_current: boolean; started_at: string } | null;
@@ -49,6 +49,13 @@ export type MyPreparedMemoOrderProject = {
   workspace_id: number;
   title: string;
   stage: string;
+};
+export type DirectProjectOptions = {
+  initiator_user_id: number; initiator_name: string;
+  units: Array<{ unit_id: number; name: string }>;
+  default_unit_id: number | null;
+  memos: Array<{ id: number; subject: string; status: string }>;
+  tasks: Array<{ id: number; instruction: string; memo_id: number }>;
 };
 
 async function api<T>(path: string, method = "GET", body?: object | FormData): Promise<T> {
@@ -71,7 +78,13 @@ export const getMemoOrderWorkflow = (workspaceId: number) =>
 export const getPendingMemoOrderApprovals = () =>
   api<{ items: PendingMemoOrderApproval[] }>("/my/pending-approvals");
 export const getMyPreparedMemoOrderProjects = () =>
-  api<{ items: MyPreparedMemoOrderProject[] }>("/my/preparing-projects");
+  api<{ items: MyPreparedMemoOrderProject[]; can_create: boolean }>("/my/preparing-projects");
+export const getDirectProjectOptions = () => api<DirectProjectOptions>("/my/create-options");
+export const searchDirectProjectPreparers = (unitId: number, query: string) =>
+  api<{ items: Array<{ user_id: number; name: string; position_name: string }> }>(
+    `/my/preparer-options?unit_id=${unitId}&q=${encodeURIComponent(query)}`);
+export const createDirectProject = (form: FormData) =>
+  api<{ workspace_id: number; stage: string; material_version_no: number }>("/my/projects", "POST", form);
 export const searchMemoOrderEmployees = (workspaceId: number, query: string) =>
   api<{ items: Array<{ user_id: number; name: string; position_name: string | null; org_unit_id: number }> }>(
     `/${workspaceId}/employees?q=${encodeURIComponent(query)}`);

@@ -431,10 +431,10 @@ export default function WorkspaceDetailPageClient({ workspaceId }: Props) {
       {memoWorkflow && <div className="grid gap-3 sm:grid-cols-2" aria-label="Приложения редакционного пакета RU и KK">
         <div className="rounded-lg border p-3 text-sm dark:border-zinc-700">
           <div className="font-semibold">RU · Русское приложение</div>
-          <div className="break-all">{memoWorkflow.material.regulation_file_name}</div>
-          <button type="button" className="text-blue-700 underline" onClick={() => void downloadMemoOrderFile(
-            `/${workspaceId}/materials/regulation/file`, memoWorkflow.material.regulation_file_name,
-          ).catch(handleSectionError)}>Скачать RU DOCX</button>
+          <div className="break-all">{memoWorkflow.material.regulation_file_name || "Файл не загружен"}</div>
+          {memoWorkflow.material.regulation_file_name && <button type="button" className="text-blue-700 underline" onClick={() => void downloadMemoOrderFile(
+            `/${workspaceId}/materials/regulation/file`, memoWorkflow.material.regulation_file_name!,
+          ).catch(handleSectionError)}>Скачать RU DOCX</button>}
         </div>
         <div className="rounded-lg border p-3 text-sm dark:border-zinc-700">
           <div className="font-semibold">KK · Приложение на казахском</div>

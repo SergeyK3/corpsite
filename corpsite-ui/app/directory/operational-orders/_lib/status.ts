@@ -1,4 +1,5 @@
 const WORKSPACE_STAGE_LABELS: Record<string, string> = {
+  DRAFT: "Черновик",
   SUBMITTED: "Передан",
   ACCEPTED: "Принят",
   INTAKE_REVIEW: "Проверка приёма",

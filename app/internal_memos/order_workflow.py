@@ -18,7 +18,9 @@ from app.db.engine import engine
 from app.internal_memos.order_clauses import binding_state, extract_clauses
 from app.internal_memos.results import DOCX_CONTENT_TYPE, MAX_BYTES, _docx_text
 from app.internal_memos.router import _active_assignments, _no_store, _uid
-from app.operational_orders.permissions import can_read_workspace
+from app.operational_orders.permissions import can_read_workspace, can_create_intake
+from app.operational_orders.scope import resolve_user_scope_unit_ids, assert_submitting_unit_in_scope
+from app.operational_orders.errors import OperationalOrderForbiddenError
 from app.operational_orders.services.publication_service import get_approved_effective_date
 from app.operational_orders.services import draft_intake_service as intake_svc
 from app.operational_orders.services import editorial_workflow_service as editorial_svc
@@ -40,7 +42,7 @@ def _project(conn, workspace_id: int) -> dict[str, Any]:
                COALESCE(pe.full_name,pu.full_name) AS preparer_name
         FROM public.operational_order_memo_projects p
         JOIN public.operational_order_draft_workspaces w ON w.workspace_id=p.workspace_id
-        JOIN public.internal_memos m ON m.id=p.memo_id
+        LEFT JOIN public.internal_memos m ON m.id=p.memo_id
         JOIN public.users pu ON pu.user_id=p.preparer_user_id
         LEFT JOIN public.employees pe ON pe.employee_id=pu.employee_id
         LEFT JOIN public.operational_order_documents d ON d.workspace_id=p.workspace_id
@@ -53,8 +55,11 @@ def _project(conn, workspace_id: int) -> dict[str, Any]:
 
 def _can_read(conn, project: dict[str, Any], user: dict) -> bool:
     actor = _uid(user)
-    if can_read_workspace(user, project):
-        return True
+    try:
+        if can_read_workspace(user, project):
+            return True
+    except OperationalOrderForbiddenError:
+        pass
     if actor in (project["preparer_user_id"], project["director_user_id"]):
         return True
     return bool(conn.execute(text("""
@@ -367,7 +372,8 @@ def my_preparing_projects(response: Response, user: dict = Depends(get_current_u
     with engine.connect() as conn:
         workspace_ids = conn.execute(text("""
             SELECT workspace_id FROM public.operational_order_memo_projects
-            WHERE preparer_user_id=:actor ORDER BY workspace_id DESC LIMIT 200
+            WHERE preparer_user_id=:actor OR created_by_user_id=:actor
+            ORDER BY workspace_id DESC LIMIT 200
         """), {"actor": actor}).scalars().all()
         items = []
         for workspace_id in workspace_ids:
@@ -379,7 +385,185 @@ def my_preparing_projects(response: Response, user: dict = Depends(get_current_u
                 "title": _project_title(conn, project),
                 "stage": project["workspace_stage"],
             })
-        return {"items": items}
+        return {"items": items, "can_create": can_create_intake(user) and bool(_active_assignments(conn, actor))}
+
+
+def _require_create(user: dict) -> int:
+    if not can_create_intake(user):
+        raise HTTPException(403, "Нет права создавать проект приказа")
+    actor = _uid(user)
+    return actor
+
+
+def _create_scope(user: dict) -> set[int] | None:
+    try:
+        return resolve_user_scope_unit_ids(user)
+    except OperationalOrderForbiddenError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+def _assert_create_unit(user: dict, unit_id: int) -> None:
+    try:
+        assert_submitting_unit_in_scope(user, unit_id)
+    except OperationalOrderForbiddenError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+@router.get("/my/create-options")
+def direct_project_options(response: Response, user: dict = Depends(get_current_user)):
+    _no_store(response)
+    actor = _require_create(user)
+    with engine.connect() as conn:
+        assignments = _active_assignments(conn, actor)
+        if not assignments:
+            raise HTTPException(403, "Требуется действующее назначение сотрудника")
+        scope = _create_scope(user)
+        units = [dict(row) for row in conn.execute(text("""
+            SELECT unit_id,name FROM public.org_units WHERE is_active ORDER BY name,unit_id
+        """)).mappings() if scope is None or row["unit_id"] in scope]
+        own_units = {row["org_unit_id"] for row in assignments if any(u["unit_id"] == row["org_unit_id"] for u in units)}
+        memos = [dict(row) for row in conn.execute(text("""
+            SELECT id,subject,status FROM public.internal_memos
+            WHERE author_user_id=:actor OR (recipient_user_id=:actor AND status='SUBMITTED')
+            ORDER BY id DESC LIMIT 100
+        """), {"actor": actor}).mappings()]
+        tasks = [dict(row) for row in conn.execute(text("""
+            SELECT t.id,t.instruction,r.memo_id FROM public.internal_memo_resolution_tasks t
+            JOIN public.internal_memo_resolutions r ON r.id=t.resolution_id
+            WHERE t.responsible_user_id=:actor OR t.collaborator_user_id=:actor
+            ORDER BY t.id DESC LIMIT 100
+        """), {"actor": actor}).mappings()]
+        return {"initiator_user_id": actor, "initiator_name": assignments[0]["full_name"],
+                "units": units, "default_unit_id": next(iter(own_units)) if len(own_units) == 1 else None,
+                "memos": memos, "tasks": tasks}
+
+
+@router.get("/my/preparer-options")
+def direct_preparer_options(response: Response, unit_id: int = Query(...),
+                            q: str = Query(default="", max_length=120),
+                            user: dict = Depends(get_current_user)):
+    _no_store(response)
+    _require_create(user)
+    _assert_create_unit(user, unit_id)
+    if len(q.strip()) < 2:
+        return {"items": []}
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT DISTINCT ON (u.user_id) u.user_id,e.full_name AS name,p.name AS position_name
+            FROM public.users u JOIN public.employees e ON e.employee_id=u.employee_id AND e.is_active
+            JOIN public.person_assignments a ON a.person_id=e.person_id
+              AND a.active_flag AND a.lifecycle_status='active'
+              AND a.start_date<=CURRENT_DATE AND (a.end_date IS NULL OR a.end_date>=CURRENT_DATE)
+            JOIN public.positions p ON p.position_id=a.position_id
+            WHERE u.is_active AND a.org_unit_id=:unit AND e.full_name ILIKE :query
+            ORDER BY u.user_id,a.is_primary DESC,a.assignment_id DESC LIMIT 30
+        """), {"unit": unit_id, "query": f"%{q.strip()}%"}).mappings()
+        return {"items": [dict(row) for row in rows]}
+
+
+@router.post("/my/projects", status_code=201)
+async def create_direct_project(response: Response,
+                                title: str = Form(...), unit_id: int = Form(...),
+                                preparer_user_id: int | None = Form(default=None),
+                                basis_kind: str = Form(default="none"), basis_id: int | None = Form(default=None),
+                                order_file: UploadFile | None = File(default=None),
+                                regulation_file: UploadFile | None = File(default=None),
+                                kk_order_file: UploadFile | None = File(default=None),
+                                kk_regulation_file: UploadFile | None = File(default=None),
+                                user: dict = Depends(get_current_user)):
+    _no_store(response)
+    actor = _require_create(user)
+    title = title.strip()
+    if not title or len(title) > 300:
+        raise HTTPException(422, "Укажите название проекта до 300 символов")
+    _assert_create_unit(user, unit_id)
+    files: dict[str, tuple[str, bytes, str]] = {}
+    for kind, file in (("order", order_file), ("regulation", regulation_file),
+                       ("kk_order", kk_order_file), ("kk_regulation", kk_regulation_file)):
+        if file is not None:
+            name = _file_name(file)
+            raw = await file.read(MAX_BYTES + 1)
+            if not raw or len(raw) > MAX_BYTES:
+                raise HTTPException(413, f"{name}: DOCX должен быть не больше 10 МБ")
+            _docx_text(raw)
+            files[kind] = (name, raw, hashlib.sha256(raw).hexdigest())
+    order_text = _kazakh_docx_text(files["order"][1]) if "order" in files else None
+    kk_text = _kazakh_docx_text(files["kk_order"][1]) if "kk_order" in files else None
+    preparer = preparer_user_id or actor
+    with engine.begin() as conn:
+        assignments = _active_assignments(conn, actor)
+        if not assignments:
+            raise HTTPException(403, "Требуется действующее назначение сотрудника")
+        if not conn.execute(text("SELECT 1 FROM public.org_units WHERE unit_id=:id AND is_active"),
+                            {"id": unit_id}).first():
+            raise HTTPException(422, "Выберите действующее подразделение")
+        if not any(row["org_unit_id"] == unit_id for row in _active_assignments(conn, preparer)):
+            raise HTTPException(403, "Ответственный должен работать в выбранном подразделении")
+        memo_id = task_id = None
+        if basis_kind == "memo" and basis_id is not None:
+            memo = conn.execute(text("""
+                SELECT id FROM public.internal_memos WHERE id=:id AND
+                  (author_user_id=:actor OR (recipient_user_id=:actor AND status='SUBMITTED'))
+            """), {"id": basis_id, "actor": actor}).mappings().first()
+            if not memo:
+                raise HTTPException(403, "Записка недоступна")
+            memo_id = memo["id"]
+        elif basis_kind == "task" and basis_id is not None:
+            task = conn.execute(text("""
+                SELECT t.id,r.memo_id FROM public.internal_memo_resolution_tasks t
+                JOIN public.internal_memo_resolutions r ON r.id=t.resolution_id
+                WHERE t.id=:id AND (t.responsible_user_id=:actor OR t.collaborator_user_id=:actor)
+            """), {"id": basis_id, "actor": actor}).mappings().first()
+            if not task:
+                raise HTTPException(403, "Поручение недоступно")
+            task_id, memo_id = task["id"], task["memo_id"]
+        elif basis_kind != "none" or basis_id is not None:
+            raise HTTPException(422, "Выберите доступное основание или оставьте поле пустым")
+        workspace_id = conn.execute(text("""
+            INSERT INTO public.operational_order_draft_workspaces
+              (organization_id,drafting_path,stage,initiator_type,initiator_reference,
+               initiator_display_name,content_author_type,content_author_reference,
+               content_author_display_name,submitting_org_unit_id,record_creator_user_id,
+               intended_document_kind,proposed_title,source_language,required_locales)
+            VALUES (:unit,'SUBMITTED_TEXT','DRAFT','PERSON',:actor_ref,:name,'PERSON',:actor_ref,:name,
+                    :unit,:actor,'OPERATIONAL_ORDER',:title,'ru','["ru","kk"]'::jsonb)
+            RETURNING workspace_id
+        """), {"unit": unit_id, "actor": actor, "actor_ref": str(actor), "name": assignments[0]["full_name"],
+               "title": title}).scalar_one()
+        conn.execute(text("""
+            INSERT INTO public.operational_order_memo_projects
+              (workspace_id,memo_id,task_id,preparer_user_id,created_by_user_id)
+            VALUES (:workspace,:memo,:task,:preparer,:actor)
+        """), {"workspace": workspace_id, "memo": memo_id, "task": task_id,
+               "preparer": preparer, "actor": actor})
+        params = {"workspace": workspace_id, "actor": actor}
+        for key, prefix in (("order", "order"), ("regulation", "reg"),
+                            ("kk_order", "kk"), ("kk_regulation", "kk_reg")):
+            item = files.get(key)
+            params[f"{prefix}_name"] = item[0] if item else None
+            params[f"{prefix}_sha"] = item[2] if item else None
+            params[f"{prefix}_bytes"] = item[1] if item else None
+        conn.execute(text("""
+            INSERT INTO public.operational_order_memo_material_versions
+              (workspace_id,version_no,order_file_name,order_sha256,order_content,
+               regulation_file_name,regulation_sha256,regulation_content,
+               kk_order_file_name,kk_order_sha256,kk_order_content,
+               kk_regulation_file_name,kk_regulation_sha256,kk_regulation_content,created_by_user_id)
+            VALUES (:workspace,1,:order_name,:order_sha,:order_bytes,:reg_name,:reg_sha,:reg_bytes,
+                    :kk_name,:kk_sha,:kk_bytes,:kk_reg_name,:kk_reg_sha,:kk_reg_bytes,:actor)
+        """), params)
+        blocks = [("ru", "TITLE", order_text[0] if order_text else title)]
+        if order_text:
+            blocks.append(("ru", "BODY", order_text[1]))
+        if kk_text:
+            blocks.extend((("kk", "TITLE", kk_text[0]), ("kk", "BODY", kk_text[1])))
+        for locale, kind, value in blocks:
+            conn.execute(text("""
+                INSERT INTO public.operational_order_draft_blocks
+                  (workspace_id,locale,block_type,submitted_text,sequence,source_type)
+                VALUES (:workspace,:locale,:kind,:value,1,'SUBMITTED')
+            """), {"workspace": workspace_id, "locale": locale, "kind": kind, "value": value})
+        return {"workspace_id": int(workspace_id), "stage": "DRAFT", "material_version_no": 1}
 
 
 @router.get("/{workspace_id}/employees")
@@ -469,6 +653,11 @@ def assign_preparer(workspace_id: int, body: PreparerIn, response: Response,
             raise HTTPException(403, "Only the current preparer or director may assign preparation")
         if not _active_assignments(conn, body.user_id):
             raise HTTPException(422, "Select an active employee")
+        if project["order_result_id"] is None and not any(
+            assignment["org_unit_id"] == project["submitting_org_unit_id"]
+            for assignment in _active_assignments(conn, body.user_id)
+        ):
+            raise HTTPException(403, "Ответственный должен работать в подразделении проекта")
         conn.execute(text("""
             UPDATE public.operational_order_memo_projects SET preparer_user_id=:preparer
             WHERE workspace_id=:id
@@ -492,6 +681,13 @@ def _start_approval_round(conn, workspace_id: int, actor: int, reviewers: list[i
     ) if not name]
     if missing:
         raise HTTPException(409, "Неполный комплект RU/KK: " + ", ".join(missing))
+    if project["workspace_stage"] == "DRAFT":
+        conn.execute(text("""
+            UPDATE public.operational_order_draft_workspaces
+            SET stage='SUBMITTED',submitted_at=now(),version=version+1,updated_at=now()
+            WHERE workspace_id=:id AND stage='DRAFT'
+        """), {"id": workspace_id})
+        project["workspace_version"] += 1
     content_sha = _content_hash(conn, workspace_id, material)
     previous = _latest_round(conn, workspace_id)
     if previous and previous["status"] == "PENDING":
@@ -609,18 +805,18 @@ def _kazakh_docx_text(raw: bytes) -> tuple[str, str]:
     return title, body
 
 
-def _sync_kazakh_blocks(conn, project: dict[str, Any], actor: int, title: str, body: str,
-                         file_name: str) -> None:
+def _sync_order_blocks(conn, project: dict[str, Any], actor: int, title: str, body: str,
+                       file_name: str, locale: str) -> None:
     """Update the versioned working text from the approved DOCX in the same transaction."""
     changed = False
     for kind, value in (("TITLE", title), ("BODY", body)):
         rows = [dict(row) for row in conn.execute(text("""
             SELECT * FROM public.operational_order_draft_blocks
-            WHERE workspace_id=:workspace AND locale='kk' AND block_type=:kind
+            WHERE workspace_id=:workspace AND locale=:locale AND block_type=:kind
             ORDER BY block_id LIMIT 2
-        """), {"workspace": project["workspace_id"], "kind": kind}).mappings()]
+        """), {"workspace": project["workspace_id"], "locale": locale, "kind": kind}).mappings()]
         if len(rows) > 1:
-            raise HTTPException(409, f"Найдено несколько казахских блоков типа {kind}; уточните редакцию")
+            raise HTTPException(409, f"Найдено несколько блоков {locale} типа {kind}; уточните редакцию")
         old = rows[0] if rows else None
         if old and str(old["workspace_effective_text"] or old["submitted_text"]).strip() == value:
             continue
@@ -637,22 +833,22 @@ def _sync_kazakh_blocks(conn, project: dict[str, Any], actor: int, title: str, b
             block_id = int(conn.execute(text("""
                 INSERT INTO public.operational_order_draft_blocks
                   (workspace_id,locale,block_type,submitted_text,sequence,source_type,review_state)
-                VALUES (:workspace,'kk',:kind,:value,1,'IMPORTED',:state)
+                VALUES (:workspace,:locale,:kind,:value,1,'IMPORTED',:state)
                 RETURNING block_id
-            """), {"workspace": project["workspace_id"], "kind": kind, "value": value,
+            """), {"workspace": project["workspace_id"], "locale": locale, "kind": kind, "value": value,
                    "state": STALENESS_CURRENT}).scalar_one())
             action, audit = PROVENANCE_ACTION_BLOCK_ADD, AUDIT_ACTION_BLOCK_ADDED
         intake_svc._append_provenance(
             conn, workspace_id=project["workspace_id"], draft_block_id=block_id,
-            locale="kk", source_type="IMPORTED", source_actor_type="PERSON",
+            locale=locale, source_type="IMPORTED", source_actor_type="PERSON",
             source_actor_reference=str(actor), source_org_unit_id=int(project["submitting_org_unit_id"]),
-            source_language="kk", action=action, submitted_or_effective_text=value,
+            source_language=locale, action=action, submitted_or_effective_text=value,
             metadata={"source_file_name": file_name},
         )
         intake_svc._append_audit(conn, workspace_id=project["workspace_id"], action=audit,
                                  actor_user_id=actor, metadata={"block_id": block_id, "source_file_name": file_name})
         editorial_svc.on_block_text_changed(conn, workspace_id=project["workspace_id"],
-                                            block_id=block_id, locale="kk", actor_user_id=actor)
+                                            block_id=block_id, locale=locale, actor_user_id=actor)
         changed = True
     if changed:
         conn.execute(text("""
@@ -691,14 +887,19 @@ async def revise_materials(workspace_id: int, response: Response,
             _docx_text(raw)
             files[kind] = (name, raw, hashlib.sha256(raw).hexdigest())
     kk_text = _kazakh_docx_text(files["kk_order"][1]) if "kk_order" in files else None
+    ru_text = _kazakh_docx_text(files["order"][1]) if "order" in files else None
     actor = _uid(user)
     with engine.begin() as conn:
         project = _readable_project(conn, workspace_id, user)
         _require_preparer(project, actor)
         _require_editable(project, materials=True)
         current = _current_material(conn, workspace_id)
-        order = files.get("order", (current["order_file_name"], bytes(current["order_content"]), current["order_sha256"]))
-        regulation = files.get("regulation", (current["regulation_file_name"], bytes(current["regulation_content"]), current["regulation_sha256"]))
+        old_order = ((current["order_file_name"], bytes(current["order_content"]), current["order_sha256"])
+                     if current["order_content"] is not None else None)
+        old_regulation = ((current["regulation_file_name"], bytes(current["regulation_content"]), current["regulation_sha256"])
+                          if current["regulation_content"] is not None else None)
+        order = files.get("order", old_order)
+        regulation = files.get("regulation", old_regulation)
         old_kk = ((current["kk_order_file_name"], bytes(current["kk_order_content"]), current["kk_order_sha256"])
                   if current["kk_order_content"] is not None else None)
         kk_order = files.get("kk_order", old_kk)
@@ -706,12 +907,15 @@ async def revise_materials(workspace_id: int, response: Response,
                               current["kk_regulation_sha256"])
                              if current["kk_regulation_content"] is not None else None)
         kk_regulation = files.get("kk_regulation", old_kk_regulation)
-        if (order[2] == current["order_sha256"] and regulation[2] == current["regulation_sha256"]
+        if ((order[2] if order else None) == current["order_sha256"]
+                and (regulation[2] if regulation else None) == current["regulation_sha256"]
                 and (kk_order[2] if kk_order else None) == current["kk_order_sha256"]
                 and (kk_regulation[2] if kk_regulation else None) == current["kk_regulation_sha256"]):
             return {"material_version_id": current["id"], "version_no": current["version_no"]}
+        if ru_text and project["order_result_id"] is None:
+            _sync_order_blocks(conn, project, actor, ru_text[0], ru_text[1], files["order"][0], "ru")
         if kk_text:
-            _sync_kazakh_blocks(conn, project, actor, kk_text[0], kk_text[1], files["kk_order"][0])
+            _sync_order_blocks(conn, project, actor, kk_text[0], kk_text[1], files["kk_order"][0], "kk")
         row = conn.execute(text("""
             INSERT INTO public.operational_order_memo_material_versions
               (workspace_id,version_no,order_file_name,order_sha256,order_content,
@@ -722,8 +926,10 @@ async def revise_materials(workspace_id: int, response: Response,
                     :reg_name,:reg_sha,:reg_bytes,:kk_name,:kk_sha,:kk_bytes,
                     :kk_reg_name,:kk_reg_sha,:kk_reg_bytes,:actor) RETURNING id,version_no
         """), {"workspace": workspace_id, "version": current["version_no"] + 1,
-               "order_name": order[0], "order_sha": order[2], "order_bytes": order[1],
-               "reg_name": regulation[0], "reg_sha": regulation[2], "reg_bytes": regulation[1],
+               "order_name": order[0] if order else None, "order_sha": order[2] if order else None,
+               "order_bytes": order[1] if order else None,
+               "reg_name": regulation[0] if regulation else None, "reg_sha": regulation[2] if regulation else None,
+               "reg_bytes": regulation[1] if regulation else None,
                "kk_name": kk_order[0] if kk_order else None,
                "kk_sha": kk_order[2] if kk_order else None,
                "kk_bytes": kk_order[1] if kk_order else None,

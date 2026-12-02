@@ -10,12 +10,15 @@ import {
 } from "@/app/directory/operational-orders/_lib/memoOrderApi";
 import { workspaceStageLabel } from "@/app/directory/operational-orders/_lib/status";
 import DocumentsSubnav from "../_components/DocumentsSubnav";
+import DirectOrderProjectForm from "./DirectOrderProjectForm";
 
 export default function MyOrderProjectsPageClient() {
   const [items, setItems] = useState<MyPreparedMemoOrderProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [canCreate, setCanCreate] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
 
   const reload = useCallback(() => setRetry(value => value + 1), []);
   useEffect(() => {
@@ -23,7 +26,7 @@ export default function MyOrderProjectsPageClient() {
     setLoading(true);
     setError("");
     loadWithTimeout(getMyPreparedMemoOrderProjects(), "Не удалось загрузить мои проекты приказов")
-      .then(result => { if (live) setItems(result.items); })
+      .then(result => { if (live) { setItems(result.items); setCanCreate(result.can_create); } })
       .catch(cause => { if (live) setError(cause instanceof Error ? cause.message : "Не удалось загрузить мои проекты приказов."); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
@@ -39,7 +42,10 @@ export default function MyOrderProjectsPageClient() {
     <div className="space-y-4">
       <DocumentsSubnav active="my-order-projects" />
       <h2 className="text-xl font-semibold">Мои проекты приказов</h2>
-      <p className="text-sm text-zinc-600 dark:text-zinc-400">Проекты, за подготовку которых вы отвечаете.</p>
+      <p className="text-sm text-zinc-600 dark:text-zinc-400">Проекты, которые вы создали или за подготовку которых отвечаете.</p>
+      {canCreate && <button type="button" className="rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white"
+        onClick={() => setShowCreate(true)}>Создать проект приказа</button>}
+      {showCreate && <DirectOrderProjectForm onCancel={() => setShowCreate(false)} />}
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-red-700">
         <span>{error}</span><button type="button" className="underline" onClick={reload}>Повторить</button>
       </div>}
