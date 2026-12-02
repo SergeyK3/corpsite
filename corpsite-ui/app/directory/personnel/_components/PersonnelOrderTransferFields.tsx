@@ -122,11 +122,11 @@ export default function PersonnelOrderTransferFields({ value, onChange, orgUnits
   const mounted=React.useRef(true);
   const loadedPosition=React.useRef<number|undefined>(undefined);
   const positionEdits=React.useRef({ru:0,kk:0});
-  const lastPositionRequest=React.useRef<{id:number;intent:"mount"|"ru"|"kk"|"restore"}|undefined>(undefined);
+  const lastPositionRequest=React.useRef<{id:number;intent:"mount"|"ru"|"kk"|"restore";previousText?:string}|undefined>(undefined);
   const positionLoadingCallback=React.useRef(onPositionLoadingChange);positionLoadingCallback.current=onPositionLoadingChange;
   React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;requestSequence.current++;positionLoadingCallback.current?.(false);};},[]);
-  async function readPosition(id:number,intent:"mount"|"ru"|"kk"|"restore"){
-    lastPositionRequest.current={id,intent};
+  async function readPosition(id:number,intent:"mount"|"ru"|"kk"|"restore",previousText?:string){
+    lastPositionRequest.current={id,intent,previousText};
     const edits={...positionEdits.current};
     const sequence=++requestSequence.current;setPositionBusy(true);setPositionError("");positionLoadingCallback.current?.(true);
     try{
@@ -137,6 +137,10 @@ export default function PersonnelOrderTransferFields({ value, onChange, orgUnits
       setPositions(rows=>[...rows.filter(r=>r.id!==String(id)),{id:String(id),ru:row.name.trim(),kk:row.name_kk?.trim()||""}]);
       onChange(current=>{
         const next=applyTransferPosition(current,row,intent);
+        if(intent==='kk'&&!row.name_kk?.trim()&&previousText?.trim()){
+          next.position_kk=previousText;
+          next.position_overrides={...next.position_overrides,kk:true};
+        }
         for(const locale of ["ru","kk"] as const)if(positionEdits.current[locale]!==edits[locale]){
           const key=locale==='ru'?'position_ru':'position_kk';next[key]=current[key];next.position_overrides={...next.position_overrides,[locale]:true};
         }
@@ -234,7 +238,7 @@ export default function PersonnelOrderTransferFields({ value, onChange, orgUnits
     return option;
   }
   function choose(kind: "position" | "org_unit" | "basis", option: Option, locale: "ru" | "kk", previousText: string) {
-    if(kind==='position'&&!concurrent){void readPosition(Number(option.id),locale);return;}
+    if(kind==='position'&&!concurrent){void readPosition(Number(option.id),locale,previousText);return;}
     option = documentOption(kind, option);
     // Selecting a record replaces the selected field. A manual counterpart
     // (including an explicitly cleared value) remains the HR editor's choice.
@@ -299,7 +303,7 @@ export default function PersonnelOrderTransferFields({ value, onChange, orgUnits
     }))}
     {!concurrent&&<div className="space-y-2 text-sm" data-testid="transfer-position-refresh">
       {positionBusy&&<p role="status">Загружаются актуальные данные должности…</p>}
-      {positionError&&<p role="alert">{positionError} <button type="button" disabled={disabled||positionBusy||!lastPositionRequest.current} onClick={()=>{const last=lastPositionRequest.current;if(last)void readPosition(last.id,last.intent);}}>Повторить загрузку должности</button></p>}
+      {positionError&&<p role="alert">{positionError} <button type="button" disabled={disabled||positionBusy||!lastPositionRequest.current} onClick={()=>{const last=lastPositionRequest.current;if(last)void readPosition(last.id,last.intent,last.previousText);}}>Повторить загрузку должности</button></p>}
       {value.position_dictionary&&!value.position_dictionary.name_kk&&<p role="status">В актуальной записи справочника отсутствует name_kk. Перевод можно ввести вручную.</p>}
       {value.position_dictionary?.name_kk&&value.position_dictionary.translation_status!=='confirmed'&&<p role="status">Словарный перевод KK пока не подтверждён.</p>}
       {value.position_overrides?.kk&&<p>KK изменено вручную, включая намеренную очистку. Оно не заменяется автоматически.</p>}
