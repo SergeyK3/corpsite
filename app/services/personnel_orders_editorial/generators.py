@@ -687,7 +687,7 @@ def generate_basis_text(locale: str, basis_fact: Mapping[str, Any]) -> Dict[str,
             # Keep this effective block label-free and never include the
             # employee's name for this document type.
             text = "Жеке өтініші." if lang == "kk" else "Личное заявление."
-        elif item_type == "LEAVE.UNPAID.GRANT":
+        elif item_type in {"LEAVE.UNPAID.GRANT", ORDER_TYPE_TRANSFER} and (item_type == "LEAVE.UNPAID.GRANT" or document_date or document_number):
             formatted_date = _format_date(document_date, lang) if document_date else ""
             number_part = f" № {document_number}" if document_number else ""
             if lang == "kk":

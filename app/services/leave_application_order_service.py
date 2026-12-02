@@ -1,4 +1,4 @@
-"""Create one ordinary personnel-order draft from the approved leave version."""
+"""Create one ordinary personnel-order draft from an approved application."""
 from __future__ import annotations
 
 import json
@@ -21,6 +21,7 @@ from app.services.personnel_orders_command_service import (
 ORDER_TYPE_BY_APPLICATION = {
     "LEAVE.ANNUAL.GRANT": "LEAVE.ANNUAL.GRANT",
     "LEAVE.UNPAID.REQUEST": "LEAVE.UNPAID.GRANT",
+    "TRANSFER.REQUEST": "TRANSFER",
 }
 
 
@@ -82,15 +83,46 @@ def _approved_snapshot(conn, row: dict[str, Any]) -> tuple[dict[str, Any], str, 
         start = date.fromisoformat(str(snapshot["leave_start_date"]))
         end = date.fromisoformat(str(snapshot["leave_end_date"]))
     except (KeyError, TypeError, ValueError) as exc:
-        raise EmployeeApplicationError("APPLICATION_DATES_MISSING", "В отправленной версии нет дат отпуска.", status=409) from exc
+        raise EmployeeApplicationError("APPLICATION_DATES_MISSING", "В отправленной версии нет даты заявления.", status=409) from exc
     if end < start:
-        raise EmployeeApplicationError("APPLICATION_DATES_INVALID", "Даты отпуска в отправленной версии некорректны.", status=409)
+        raise EmployeeApplicationError("APPLICATION_DATES_INVALID", "Даты в отправленной версии некорректны.", status=409)
     context = snapshot.get("context_snapshot") or {}
     if (context.get("employee_id") != row["employee_id"]
             or not snapshot.get("org_unit_id")
             or (snapshot.get("substitute") is not None and row["substitute_consent_status"] != "APPROVED")):
         raise EmployeeApplicationError("APPLICATION_SNAPSHOT_INVALID", "Данные сотрудника, подразделения или согласия замещающего не совпадают с отправленной версией.", status=409)
     return snapshot, order_type, start, end
+
+
+def _transfer_payload(snapshot: dict[str, Any], *, start: date, end: date,
+                      application_id: int, basis_date: date) -> dict[str, Any]:
+    """Validate the immutable submitted destination before creating the order."""
+    from app.services.personnel_order_transfer_contract import transfer_values
+    details = snapshot.get("transfer_details")
+    if start != end or not isinstance(details, dict):
+        raise EmployeeApplicationError("TRANSFER_SNAPSHOT_INVALID", "В завизированной версии нет единственной даты перевода и реквизитов назначения.", status=409)
+    try:
+        org_unit_id, position_id = int(details["org_unit_id"]), int(details["position_id"])
+        if org_unit_id <= 0 or position_id <= 0:
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise EmployeeApplicationError("TRANSFER_SNAPSHOT_INVALID", "В завизированной версии нет выбранных подразделения и должности.", status=409) from exc
+    from app.services.personnel_order_unpaid_leave_contract import format_leave_date
+    transfer = {
+        "org_unit_ru": details.get("org_unit_ru"), "org_unit_kk": details.get("org_unit_kk"),
+        "position_ru": details.get("position_ru"), "position_kk": details.get("position_kk"),
+        "rate": details.get("rate"),
+        "basis_ru": f"личное заявление №{application_id} от {format_leave_date(basis_date, 'ru')}",
+        "basis_kk": f"{format_leave_date(basis_date, 'kk')} күнгі №{application_id} жеке өтініш",
+    }
+    try:
+        transfer_values(transfer)
+    except ValueError as exc:
+        raise EmployeeApplicationError("TRANSFER_SNAPSHOT_INVALID", str(exc), status=409) from exc
+    return {"transfer": transfer, "to_org_unit_id": org_unit_id, "to_position_id": position_id,
+            "to_org_unit_name": {"ru": transfer["org_unit_ru"], "kk": transfer["org_unit_kk"]},
+            "to_position_name": {"ru": transfer["position_ru"], "kk": transfer["position_kk"]},
+            "to_rate": str(transfer["rate"])}
 
 
 def create_order_from_approved_application(user: dict[str, Any], application_id: int) -> dict[str, Any]:
@@ -110,7 +142,6 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
         unit = employee.get("org_unit") or {}
         if not employee.get("fio") or not unit.get("name") or not position.get("name"):
             raise EmployeeApplicationError("APPLICATION_REQUISITES_MISSING", "В завизированной версии не хватает ФИО, должности или подразделения.", status=409)
-        days = (end - start).days + 1
         basis_date = row["submitted_at"].date().isoformat()
         source_url = f"/profile/orders?visa_application_id={application_id}"
         basis = {"kind": "PERSONAL_APPLICATION", "date": basis_date,
@@ -130,10 +161,15 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
             "source_application": {"application_id": application_id, "url": source_url,
                                    "submitted_revision": snapshot.get("revision")},
         }
-        if order_type == "LEAVE.UNPAID.GRANT":
+        if order_type == "TRANSFER":
+            payload.update(_transfer_payload(snapshot, start=start, end=end,
+                application_id=application_id, basis_date=row["submitted_at"].date()))
+        elif order_type == "LEAVE.UNPAID.GRANT":
+            days = (end - start).days + 1
             payload["leave"] = {"period_type": "SINGLE_DAY" if start == end else "CONTINUOUS_RANGE",
                                 "start": start.isoformat(), "end": end.isoformat(), "days": days}
         else:
+            days = (end - start).days + 1
             payload.update({"leave_start": start.isoformat(), "leave_end": end.isoformat(),
                             "leave_days": days})
         order_id = create_personnel_order_draft_tx(
@@ -157,9 +193,13 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
         """), {"item_id": item_id, "employee_id": int(row["employee_id"]),
                "document_date": row["submitted_at"].date(),
                "document_number": str(application_id)})
-        conn.execute(text("""UPDATE public.personnel_order_items
-                             SET period_start=:start,period_end=:end WHERE item_id=:item_id"""),
-                     {"start": start, "end": end, "item_id": item_id})
+        if order_type != "TRANSFER":
+            conn.execute(text("""UPDATE public.personnel_order_items
+                                 SET period_start=:start,period_end=:end WHERE item_id=:item_id"""),
+                         {"start": start, "end": end, "item_id": item_id})
+        if order_type == "TRANSFER":
+            from app.services.personnel_orders_editorial.generation_service import generate_editorial
+            generate_editorial(order_id, user_id=actor, conn=conn)
         conn.execute(text("""UPDATE public.personnel_employee_application_drafts
                              SET personnel_order_id=:order_id,updated_at=now()
                              WHERE application_id=:id"""),
