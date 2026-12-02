@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "type_code": "LEAVE.ANNUAL.GRANT",
+  "name_ru": "Заявление на отпуск (трудовой)",
+  "name_kk": "Еңбек демалысына өтініш",
+  "source_version_number": 1,
+  "header_ru": "{{recipient_position}}\n{{organization_name}}\n{{recipient_full_name}}\n\nОт {{employee_full_name}}\nДолжность: {{employee_position}}\nПодразделение: {{employee_department}}",
+  "header_kk": "{{recipient_position}}\n{{organization_name}}\n{{recipient_full_name}}\n\nКімнен: {{employee_full_name}}\nЛауазымы: {{employee_position}}\nБөлімшесі: {{employee_department}}",
+  "title_ru": "Заявление",
+  "title_kk": "Өтініш",
+  "body_ru": "Прошу предоставить мне ежегодный оплачиваемый трудовой отпуск с {{leave_start_date}} по {{leave_end_date}} включительно.",
+  "body_kk": "Маған {{leave_start_date}} бастап {{leave_end_date}} дейінгі кезеңге (соңғы күнін қоса алғанда) жыл сайынғы ақы төленетін еңбек демалысын беруіңізді сұраймын.",
+  "signature_ru": "Подпись: ____________________",
+  "signature_kk": "Қолы: ____________________",
+  "content_sha256": "a0d90c7fa374af2569cfcb8519e5219c5ec35af87b06a687fb322ad4470ba78a"
+}

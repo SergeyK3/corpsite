@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "item_type_code": "QUALIFICATION_CATEGORY",
+  "source_template_id": 1,
+  "source_version_number": 2,
+  "name_ru": "Об изменении квалификационной категории",
+  "name_kk": "Біліктілік санаты туралы мәліметіне өзгеріс енгізу туралы",
+  "based_on_built_in": false,
+  "title_ru": "Об изменении квалификационной категории",
+  "title_kk": "Біліктілік санаты туралы мәліметіне өзгеріс енгізу туралы",
+  "preamble_ru": "На основании справки специалиста здравоохранения, выданной Комитетом по медико-фармацевтическому контролю Министерства здравоохранения Республики Казахстан,",
+  "preamble_kk": "Қазақстан Республикасының Денсаулық сақтау министрлігі Медициналық және фармацевтикалық бақылау комитетімен берілген Денсаулық сақтау саласының маманы сертификатының негізінде",
+  "body_template_ru": "С {{effective_date.ru}} категория {{position.document_genitive_ru}}{{medical_specialty.clause_ru}} {{org_unit.document_genitive_ru}} {{employee.full_name_genitive_ru}} будет считаться „{{qualification_category.level_ru}}“ до {{qualification_category.valid_until_ru}}.",
+  "body_template_kk": "{{effective_date.kk}} бастап {{org_unit.document_genitive_kk}} {{position.document_possessive_kk}}{{medical_specialty.clause_kk}} {{employee.full_name_genitive_kk}} санаты „{{qualification_category.level_kk}}“ {{qualification_category.valid_until_kk}} дейін болып есептелсін.",
+  "basis_template_ru": "Основание: Сертификат № KZ0000000000000 от ",
+  "basis_template_kk": "Негіз:  № KZ0000000000000 сертификат.",
+  "print_title_ru": "Об изменении квалификационной категории",
+  "print_title_kk": "Біліктілік санаты туралы мәліметіне өзгеріс енгізу туралы",
+  "content_sha256": "a78aa8b4c6b1770caf2a5b5941c92bff97fa61e8fb94db9c5e87e480718de659"
+}
