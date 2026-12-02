@@ -26,6 +26,16 @@ def test_leave_and_other_orders_use_independent_book_series():
     assert other["suggestions"] == [{"series": "-ж", "number": "80-ж"}]
 
 
+def test_legacy_book_number_spacing_and_missing_hyphen_are_recognized():
+    numbers = ["100 д", "150ж", "ПРОЕКТ-ЗАЯВЛЕНИЕ-9"]
+    leave = build_number_suggestion(year=2026, series="-д", numbers=numbers,
+        confirmation={"max_reserved_number": 100, "confirmed_empty": False, "number_width": 1})
+    transfer = build_number_suggestion(year=2026, series="-ж", numbers=numbers,
+        confirmation={"max_reserved_number": 150, "confirmed_empty": False, "number_width": 1})
+    assert (leave["last_used_number"], leave["suggested_number"]) == ("100 д", "101-д")
+    assert (transfer["last_used_number"], transfer["suggested_number"]) == ("150ж", "151-ж")
+
+
 def test_no_hint_without_complete_book_even_when_rows_exist():
     result = build_number_suggestion(year=2026, series="-д",
         numbers=["79-д", "ПРОЕКТ-ЗАЯВЛЕНИЕ-3"], confirmation=None)

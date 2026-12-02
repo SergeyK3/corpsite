@@ -16,7 +16,7 @@ from app.services.personnel_orders_query_service import PersonnelOrderNotFoundEr
 
 
 _JOURNAL_NUMBER = re.compile(
-    r"^\s*(?:№\s*)?(?P<sequence>\d+)(?:/(?P<part>\d+))?(?P<series>-[дж])\s*$",
+    r"^\s*(?:№\s*)?(?P<sequence>\d+)(?:/(?P<part>\d+))?\s*(?:[-‐‑‒–—―]\s*)?(?P<series>[дж])\s*$",
     re.UNICODE | re.IGNORECASE,
 )
 _BOOK_TABLE = "public.personnel_order_book_series_confirmations"
@@ -31,7 +31,7 @@ def _parse(number: str) -> tuple[int, int, str, int] | None:
     if not match:
         return None
     sequence = match.group("sequence")
-    return int(sequence), int(match.group("part") or 0), match.group("series").lower(), len(sequence)
+    return int(sequence), int(match.group("part") or 0), "-" + match.group("series").lower(), len(sequence)
 
 
 def _year_numbers(conn, year: int) -> list[str]:
