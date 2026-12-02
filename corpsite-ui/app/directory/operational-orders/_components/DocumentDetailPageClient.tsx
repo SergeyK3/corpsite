@@ -323,6 +323,43 @@ export default function DocumentDetailPageClient({ documentId }: Props) {
                 });
               }}>Опубликовать после проверки PDF</button>}
           </>}
+          {doc.status === "PUBLISHED" && publication.pdf_ready && (
+            <button type="button" disabled={pending} className="rounded border px-3 py-2 text-sm"
+              onClick={() => {
+                void runAction(async () => {
+                  const blob = await getServiceOrderFile(documentId);
+                  const url = URL.createObjectURL(blob);
+                  const anchor = document.createElement("a");
+                  anchor.href = url;
+                  anchor.target = "_blank";
+                  anchor.rel = "noopener noreferrer";
+                  anchor.click();
+                  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                });
+              }}>Открыть официальный PDF</button>
+          )}
+          {doc.status === "PUBLISHED" && publication.attachments.length > 0 && (
+            <div className="space-y-2 text-sm">
+              <h4 className="font-semibold">Приложения к опубликованному приказу</h4>
+              {publication.attachments.map((attachment) => (
+                <div key={attachment.id} className="flex flex-wrap items-center gap-2">
+                  <span>{attachment.name}</span>
+                  <button type="button" disabled={pending} className="text-blue-600 hover:underline"
+                    onClick={() => {
+                      void runAction(async () => {
+                        const blob = await getServiceOrderFile(documentId, attachment.id);
+                        const url = URL.createObjectURL(blob);
+                        const anchor = document.createElement("a");
+                        anchor.href = url;
+                        anchor.download = attachment.name;
+                        anchor.click();
+                        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                      });
+                    }}>Скачать DOCX</button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
