@@ -857,6 +857,7 @@ export type PersonnelOrderRegistrationNumberSuggestion = {
   year: number;
   series: "-д" | "-ж";
   available: boolean;
+  last_used_number: string | null;
   suggested_number: string | null;
   message: string | null;
   suggestions: Array<{ series: string; number: string }>;

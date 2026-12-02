@@ -12,6 +12,7 @@ vi.mock("../_lib/personnelOrdersApi.client", async (importOriginal) => ({
     year: Number(orderDate.slice(0, 4)),
     series: orderId === 100 ? "-д" : "-ж",
     available: true,
+    last_used_number: `${orderDate.startsWith("2025") ? "10" : "79"}${orderId === 100 ? "-д" : "-ж"}`,
     suggested_number: `${orderDate.startsWith("2025") ? "11" : "80"}${orderId === 100 ? "-д" : "-ж"}`,
     message: null,
     suggestions: [{series: orderId === 100 ? "-д" : "-ж", number: `${orderDate.startsWith("2025") ? "11" : "80"}${orderId === 100 ? "-д" : "-ж"}`}],
@@ -50,6 +51,7 @@ describe("PersonnelOrderLifecycleActions archive buttons", () => {
     />);
     fireEvent.click(screen.getByRole("button", {name: "Зарегистрировать приказ"}));
     await waitFor(() => expect(screen.getByTestId("registration-number-suggestion")).toHaveTextContent("80-ж"));
+    expect(screen.getByTestId("registration-number-last-used")).toHaveTextContent("Последний номер — 79-ж");
     expect(screen.getByRole("textbox", {name: "Номер из книги кадровых приказов"})).toHaveValue("55-К");
   });
   it("updates the year hint and keeps a manually edited number after a conflict", async () => {
@@ -63,18 +65,26 @@ describe("PersonnelOrderLifecycleActions archive buttons", () => {
     const date = screen.getByLabelText("Дата приказа из книги кадровых приказов");
     fireEvent.change(date, {target: {value: "2025-12-02"}});
     await waitFor(() => expect(number).toHaveValue("11-д"));
+    expect(screen.getByTestId("registration-number-last-used")).toHaveTextContent("10-д");
     fireEvent.change(date, {target: {value: "2026-12-02"}});
     await waitFor(() => expect(number).toHaveValue("80-д"));
-    fireEvent.change(number, {target: {value: "79-д"}});
+    expect(screen.getByTestId("registration-number-last-used")).toHaveTextContent("79-д");
+    fireEvent.change(number, {target: {value: "80/2-д"}});
+    fireEvent.change(date, {target: {value: "2025-12-03"}});
+    await waitFor(() => expect(screen.getByTestId("registration-number-last-used")).toHaveTextContent("10-д"));
+    expect(number).toHaveValue("80/2-д");
+    fireEvent.change(date, {target: {value: "2026-12-02"}});
+    await waitFor(() => expect(screen.getByTestId("registration-number-last-used")).toHaveTextContent("79-д"));
+    expect(number).toHaveValue("80/2-д");
     fireEvent.click(screen.getByRole("button", {name: "Подтвердить"}));
     await waitFor(() => expect(screen.getByText("Номер уже занят в книге кадровых приказов.")).toBeInTheDocument());
-    await waitFor(() => expect(getPersonnelOrderRegistrationNumberSuggestion).toHaveBeenCalledTimes(3));
-    expect(number).toHaveValue("79-д");
+    await waitFor(() => expect(getPersonnelOrderRegistrationNumberSuggestion).toHaveBeenCalledTimes(5));
+    expect(number).toHaveValue("80/2-д");
     expect(screen.getByTestId("registration-number-suggestion")).toHaveTextContent("80-д");
   });
   it("keeps manual entry and shows no hint when book completeness is unconfirmed", async () => {
     vi.mocked(getPersonnelOrderRegistrationNumberSuggestion).mockResolvedValueOnce({
-      year: 2026, series: "-д", available: false, suggested_number: null, suggestions: [],
+      year: 2026, series: "-д", available: false, last_used_number: "79-д", suggested_number: null, suggestions: [],
       message: "Полнота книги кадровых приказов за выбранный год не подтверждена. Введите номер вручную.",
     });
     render(<PersonnelOrderLifecycleActions
@@ -86,6 +96,7 @@ describe("PersonnelOrderLifecycleActions archive buttons", () => {
     const number = screen.getByRole("textbox", {name: "Номер из книги кадровых приказов"});
     fireEvent.change(screen.getByLabelText("Дата приказа из книги кадровых приказов"), {target: {value: "2026-12-02"}});
     await waitFor(() => expect(screen.getByText(/Полнота книги кадровых приказов/)).toBeInTheDocument());
+    expect(screen.getByTestId("registration-number-last-used")).toHaveTextContent("Последний номер — 79-д");
     expect(screen.queryByTestId("registration-number-suggestion")).not.toBeInTheDocument();
     expect(number).toHaveValue("");
     expect(screen.getByRole("button", {name: "Подтвердить"})).toBeDisabled();

@@ -87,6 +87,7 @@ export default function PersonnelOrderLifecycleActions({
     if (!confirmRegister || !registrationDate) {
       setRegistrationSuggestion(null);
       setRegistrationSuggestionError(null);
+      setRegistrationSuggestionLoading(false);
       return;
     }
     let cancelled = false;
@@ -94,7 +95,7 @@ export default function PersonnelOrderLifecycleActions({
     void getPersonnelOrderRegistrationNumberSuggestion(order.order_id, registrationDate)
       .then((suggestion) => {
         if (cancelled) return;
-        setRegistrationSuggestion(suggestion.available ? suggestion : null);
+        setRegistrationSuggestion(suggestion);
         setRegistrationSuggestionError(suggestion.available ? null : suggestion.message);
         if (suggestion.available && suggestion.suggested_number && !registrationNumberManualRef.current) {
           setRegistrationNumber(suggestion.suggested_number);
@@ -153,7 +154,7 @@ export default function PersonnelOrderLifecycleActions({
       if (key === "register" && registrationDate) {
         void getPersonnelOrderRegistrationNumberSuggestion(order.order_id, registrationDate)
           .then((suggestion) => {
-            setRegistrationSuggestion(suggestion.available ? suggestion : null);
+            setRegistrationSuggestion(suggestion);
             setRegistrationSuggestionError(suggestion.available ? null : suggestion.message);
           })
           .catch(() => setRegistrationSuggestionError("Не удалось обновить подсказку номера."));
@@ -287,6 +288,11 @@ export default function PersonnelOrderLifecycleActions({
                 disabled={busy != null}
                 className="mt-1 w-full rounded border border-emerald-300 bg-white px-3 py-2 text-zinc-900"
               />
+              {registrationSuggestion?.last_used_number ? (
+                <span className="mt-1 block text-xs" data-testid="registration-number-last-used">
+                  Последний номер — {registrationSuggestion.last_used_number}
+                </span>
+              ) : null}
             </label>
             <label className="block text-sm text-emerald-950 dark:text-emerald-100">
               Дата приказа
@@ -297,6 +303,7 @@ export default function PersonnelOrderLifecycleActions({
                 onChange={(event) => {
                   setRegistrationDate(event.target.value);
                   setRegistrationSuggestion(null);
+                  setRegistrationSuggestionError(null);
                   if (!registrationNumberManualRef.current) setRegistrationNumber("");
                 }}
                 disabled={busy != null}
@@ -305,7 +312,7 @@ export default function PersonnelOrderLifecycleActions({
             </label>
           </div>
           {registrationSuggestionLoading ? <p role="status" className="mt-2 text-xs">Подбираем номер…</p> : null}
-          {registrationSuggestion ? (
+          {registrationSuggestion?.available ? (
             <div className="mt-2 text-xs text-emerald-950 dark:text-emerald-100" data-testid="registration-number-suggestion">
               Следующий номер за {registrationSuggestion.year} год: {registrationSuggestion.suggestions.map((item) => (
                 <button key={item.series} type="button" className="ml-2 underline" disabled={busy != null}

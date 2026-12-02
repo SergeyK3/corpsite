@@ -15,7 +15,10 @@ from app.db.personnel_order_header_uniqueness import NUMBER_KEY_SQL
 from app.services.personnel_orders_query_service import PersonnelOrderNotFoundError
 
 
-_JOURNAL_NUMBER = re.compile(r"^\s*(?:№\s*)?(?P<sequence>\d+)(?P<series>-[\w/]+)?\s*$", re.UNICODE)
+_JOURNAL_NUMBER = re.compile(
+    r"^\s*(?:№\s*)?(?P<sequence>\d+)(?:/(?P<part>\d+))?(?P<series>-[дж])\s*$",
+    re.UNICODE | re.IGNORECASE,
+)
 _BOOK_TABLE = "public.personnel_order_book_series_confirmations"
 
 
@@ -23,12 +26,12 @@ def series_for_order_type(order_type_code: str) -> str:
     return "-д" if str(order_type_code or "").upper().startswith("LEAVE.") else "-ж"
 
 
-def _parse(number: str) -> tuple[int, str, int] | None:
+def _parse(number: str) -> tuple[int, int, str, int] | None:
     match = _JOURNAL_NUMBER.fullmatch(str(number or ""))
     if not match:
         return None
     sequence = match.group("sequence")
-    return int(sequence), (match.group("series") or "").lower(), len(sequence)
+    return int(sequence), int(match.group("part") or 0), match.group("series").lower(), len(sequence)
 
 
 def _year_numbers(conn, year: int) -> list[str]:
@@ -57,8 +60,6 @@ def suggest_registration_number(*, order_date: date, order_id: int) -> dict:
             raise PersonnelOrderNotFoundError(f"Personnel order {order_id} not found.")
         series = series_for_order_type(order_type)
         confirmation = _book_confirmation(conn, year=year, series=series)
-        if confirmation is None:
-            return build_number_suggestion(year=year, series=series, numbers=[], confirmation=None)
         numbers = _year_numbers(conn, year)
     return build_number_suggestion(year=year, series=series, numbers=numbers, confirmation=confirmation)
 
@@ -68,7 +69,14 @@ def build_number_suggestion(*, year: int, series: str, numbers: list[str],
     """Calculate one series only; no confirmation means no suggested number."""
     if series not in {"-д", "-ж"}:
         raise ValueError("Unsupported personnel order book series")
-    base = {"year": year, "series": series, "suggested_number": None, "suggestions": [],
+    matching_numbers = []
+    for number in numbers:
+        parsed = _parse(number)
+        if parsed is not None and parsed[2] == series:
+            matching_numbers.append((parsed, str(number).strip()))
+    last_used = max(matching_numbers, key=lambda item: (item[0][0], item[0][1])) if matching_numbers else None
+    base = {"year": year, "series": series, "last_used_number": last_used[1] if last_used else None,
+            "suggested_number": None, "suggestions": [],
             "available": False, "message": "Полнота книги кадровых приказов за выбранный год не подтверждена. Введите номер вручную."}
     if confirmation is None:
         return base
@@ -78,17 +86,14 @@ def build_number_suggestion(*, year: int, series: str, numbers: list[str],
         return base
     used: set[int] = set()
     width = int(confirmation.get("number_width") or 1)
-    for number in numbers:
-        parsed = _parse(number)
-        if parsed is None:
-            continue  # project/import identifiers never define a book series
-        sequence, number_series, number_width = parsed
-        if number_series == series:
-            used.add(sequence)
-            width = max(width, number_width)
+    for parsed, _ in matching_numbers:
+        sequence, _, _, number_width = parsed
+        used.add(sequence)
+        width = max(width, number_width)
     next_sequence = max(max(used, default=0), int(book_max or 0)) + 1
     next_number = f"{next_sequence:0{width}d}{series}"
-    return {"year": year, "series": series, "suggested_number": next_number,
+    return {"year": year, "series": series, "last_used_number": base["last_used_number"],
+            "suggested_number": next_number,
             "suggestions": [{"series": series, "number": next_number}],
             "available": True, "message": None}
 
