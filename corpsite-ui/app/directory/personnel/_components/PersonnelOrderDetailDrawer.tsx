@@ -27,6 +27,7 @@ import {
   isWritablePersonnelOrder,
   isPersonnelOrderApplied,
   mapPersonnelOrdersApiError,
+  PersonnelOrderLinkedApplicationDeleteError,
   PersonnelOrderDuplicateError,
   personnelOrderDuplicateMessage,
   personnelOrderTypeLabel,
@@ -118,25 +119,35 @@ function journalOrImportSourceTitle(storage: unknown): { title: string; locale: 
   };
 }
 
+function deletionApplicationLink(cause: unknown, sourceApplicationId?: number | null): { href: string; id: number } | null {
+  const serverUrl = cause instanceof PersonnelOrderLinkedApplicationDeleteError ? cause.applicationUrl : null;
+  const match = serverUrl?.match(/^\/profile\/orders\?visa_application_id=(\d+)$/);
+  if (match) return { href: serverUrl!, id: Number(match[1]) };
+  return sourceApplicationId ? { href: `/profile/orders?visa_application_id=${sourceApplicationId}`, id: sourceApplicationId } : null;
+}
+
 function DraftDeletionPanel({ orderId, sourceApplicationId, onDeleted }: { orderId: number; sourceApplicationId?: number | null; onDeleted: () => void }) {
   const [preview, setPreview] = React.useState<{ can_delete: boolean; planned_deletions: Array<{ table: string; count: number }>; retained: string[]; blocking_dependencies: Array<{ table: string; count: number }>; confirmation_phrase: string } | null>(null);
   const [reason, setReason] = React.useState("");
   const [phrase, setPhrase] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
-  async function loadPreview() { setError(null); try { setPreview(await getPersonnelOrderDraftDeletionPreview(orderId)); } catch (cause) { setError(mapPersonnelOrdersApiError(cause, "Не удалось подготовить проверку удаления.")); } }
-  async function remove() { if (!preview) return; setError(null); try { await deletePersonnelOrderDraft(orderId, { reason, confirmation_phrase: phrase }); onDeleted(); } catch (cause) { setError(mapPersonnelOrdersApiError(cause, "Черновик не удалён.")); } }
-  return <section data-testid="personnel-order-draft-delete" className="rounded-lg border border-red-200 p-3 dark:border-red-900/60"><h3 className="font-semibold">Удалить черновик</h3><p className="mt-1 text-sm text-zinc-500">Удаление доступно только после проверки зависимостей.</p>{!preview ? <button type="button" className="mt-3 rounded border border-red-300 px-3 py-1.5 text-sm" onClick={() => void loadPreview()}>Проверить удаление</button> : <div className="mt-3 space-y-3"><p className="text-sm">Будет удалён приказ; связанные записи сохранятся.</p>{preview.blocking_dependencies.length ? <p role="alert" className="text-sm text-red-700">Удаление заблокировано связанными записями.</p> : null}{preview.can_delete ? <><label className="block text-sm">Причина<textarea value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1 block w-full rounded border p-2" /></label><label className="block text-sm">Введите: {preview.confirmation_phrase}<input value={phrase} onChange={(event) => setPhrase(event.target.value)} className="mt-1 block w-full rounded border p-2" /></label><button type="button" disabled={!reason.trim() || phrase !== preview.confirmation_phrase} className="rounded bg-red-700 px-3 py-1.5 text-sm text-white disabled:opacity-50" onClick={() => void remove()}>Удалить черновик</button></> : null}</div>}{error ? <p role="alert" className="mt-2 text-sm text-red-700">{error} {sourceApplicationId ? <a className="underline" href={`/profile/orders?visa_application_id=${sourceApplicationId}`}>Открыть заявление №{sourceApplicationId}</a> : null}</p> : null}</section>;
+  const [errorLink, setErrorLink] = React.useState<{ href: string; id: number } | null>(null);
+  async function loadPreview() { setError(null); setErrorLink(null); try { setPreview(await getPersonnelOrderDraftDeletionPreview(orderId)); } catch (cause) { setError(mapPersonnelOrdersApiError(cause, "Не удалось подготовить проверку удаления.")); setErrorLink(deletionApplicationLink(cause, sourceApplicationId)); } }
+  async function remove() { if (!preview) return; setError(null); setErrorLink(null); try { await deletePersonnelOrderDraft(orderId, { reason, confirmation_phrase: phrase }); onDeleted(); } catch (cause) { setError(mapPersonnelOrdersApiError(cause, "Черновик не удалён.")); setErrorLink(deletionApplicationLink(cause, sourceApplicationId)); } }
+  return <section data-testid="personnel-order-draft-delete" className="rounded-lg border border-red-200 p-3 dark:border-red-900/60"><h3 className="font-semibold">Удалить черновик</h3><p className="mt-1 text-sm text-zinc-500">Удаление доступно только после проверки зависимостей.</p>{!preview ? <button type="button" className="mt-3 rounded border border-red-300 px-3 py-1.5 text-sm" onClick={() => void loadPreview()}>Проверить удаление</button> : <div className="mt-3 space-y-3"><p className="text-sm">Будет удалён приказ; связанные записи сохранятся.</p>{preview.blocking_dependencies.length ? <p role="alert" className="text-sm text-red-700">Удаление заблокировано связанными записями.</p> : null}{preview.can_delete ? <><label className="block text-sm">Причина<textarea value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1 block w-full rounded border p-2" /></label><label className="block text-sm">Введите: {preview.confirmation_phrase}<input value={phrase} onChange={(event) => setPhrase(event.target.value)} className="mt-1 block w-full rounded border p-2" /></label><button type="button" disabled={!reason.trim() || phrase !== preview.confirmation_phrase} className="rounded bg-red-700 px-3 py-1.5 text-sm text-white disabled:opacity-50" onClick={() => void remove()}>Удалить черновик</button></> : null}</div>}{error ? <p role="alert" className="mt-2 text-sm text-red-700">{error} {errorLink ? <a className="underline" href={errorLink.href}>Открыть заявление №{errorLink.id}</a> : null}</p> : null}</section>;
 }
 
 function HrHeadDeletionPanel({ orderId, orderNumber, sourceApplicationId, onDeleted }: { orderId: number; orderNumber: string | null | undefined; sourceApplicationId?: number | null; onDeleted: () => void }) {
   const [error, setError] = React.useState<string | null>(null);
+  const [errorLink, setErrorLink] = React.useState<{ href: string; id: number } | null>(null);
   async function remove() {
     if (!window.confirm(`Удалить приказ ${orderNumber || `#${orderId}`}?`)) return;
     setError(null);
+    setErrorLink(null);
     try { await deletePersonnelOrderAsHrHead(orderId); onDeleted(); }
-    catch (cause) { setError(mapPersonnelOrdersApiError(cause, "Не удалось удалить приказ из рабочего контура.")); }
+    catch (cause) { setError(mapPersonnelOrdersApiError(cause, "Не удалось удалить приказ из рабочего контура.")); setErrorLink(deletionApplicationLink(cause, sourceApplicationId)); }
   }
-  return <div data-testid="personnel-order-hr-head-delete" className="shrink-0"><button type="button" className="rounded bg-red-700 px-3 py-1.5 text-sm text-white" onClick={() => void remove()}>Удалить</button>{error ? <p role="alert" className="mt-2 text-sm text-red-700">{error} {sourceApplicationId ? <a className="underline" href={`/profile/orders?visa_application_id=${sourceApplicationId}`}>Открыть заявление №{sourceApplicationId}</a> : null}</p> : null}</div>;
+  return <div data-testid="personnel-order-hr-head-delete" className="shrink-0"><button type="button" className="rounded bg-red-700 px-3 py-1.5 text-sm text-white" onClick={() => void remove()}>Удалить</button>{error ? <p role="alert" className="mt-2 text-sm text-red-700">{error} {errorLink ? <a className="underline" href={errorLink.href}>Открыть заявление №{errorLink.id}</a> : null}</p> : null}</div>;
 }
 
 function PersonnelOrderAcknowledgements({ detail, onChanged }: { detail: PersonnelOrderDetailResponse; onChanged: (next: PersonnelOrderDetailResponse) => void }) {

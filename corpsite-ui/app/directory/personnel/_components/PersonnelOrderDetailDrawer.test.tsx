@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import PersonnelOrderDetailDrawer from "./PersonnelOrderDetailDrawer";
-import type { PersonnelOrderDetailResponse } from "../_lib/personnelOrdersApi.client";
+import { PersonnelOrderLinkedApplicationDeleteError, type PersonnelOrderDetailResponse } from "../_lib/personnelOrdersApi.client";
 
 vi.mock("@/lib/orgUnitsSelect", () => ({ loadOrgUnitSelectOptions: vi.fn(async () => [{unit_id: 91, name: "Document unit", name_kk: "Құжат бөлімі", document_genitive_kk: "Құжат бөлімінің", group_id: 99}]) }));
 
@@ -178,10 +178,12 @@ describe("PersonnelOrderDetailDrawer document tab", () => {
     currentUser.value = { role_code: "HR_HEAD" };
     vi.mocked(getPersonnelOrder).mockResolvedValue({
       ...detail,
-      order: { ...detail.order, status: "READY_FOR_SIGNATURE",
-        storage_json: { source_application: { application_id: 73 } } },
+      order: { ...detail.order, status: "READY_FOR_SIGNATURE", storage_json: {} },
     });
-    hrHeadDelete.mockRejectedValue(new Error("Приказ связан с заявлением №73. Удаление недоступно. Доступное действие — «Аннулировать» приказ."));
+    hrHeadDelete.mockRejectedValue(new PersonnelOrderLinkedApplicationDeleteError(
+      "Приказ связан с заявлением №73. Удаление недоступно. Доступное действие — «Аннулировать» приказ.",
+      "/profile/orders?visa_application_id=73",
+    ));
     const onClose = vi.fn();
     vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<PersonnelOrderDetailDrawer orderId={42} open initialTab="data" onClose={onClose} />);
