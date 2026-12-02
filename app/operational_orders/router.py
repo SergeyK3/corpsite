@@ -1471,6 +1471,7 @@ class AudienceRevokeIn(BaseModel):
 
 class PublishIn(BaseModel):
     expected_version: int = Field(ge=1)
+    reader_user_ids: list[int] | None = None
 
 
 @router.get("/documents/{document_id}/publication")
@@ -1576,7 +1577,20 @@ def publish_document_endpoint(document_id: int, body: PublishIn,
     try:
         _assert_registrar_document_scope(user, document_id)
         return publication_svc.publish_document(document_id=document_id, actor=_require_user_id(user),
-                                                expected_version=body.expected_version)
+                                                expected_version=body.expected_version,
+                                                reader_user_ids=body.reader_user_ids)
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/documents/{document_id}/eligible-readers")
+def search_publication_readers(document_id: int,
+                               q: str = Query(default="", max_length=120),
+                               user: dict[str, Any] = Depends(get_current_user)):
+    try:
+        _assert_registrar_document_scope(user, document_id)
+        return publication_svc.search_eligible_readers(
+            document_id=document_id, actor=_require_user_id(user), query=q)
     except Exception as exc:
         raise _domain_http(exc) from exc
 

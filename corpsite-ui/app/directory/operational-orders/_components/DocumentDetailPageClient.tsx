@@ -23,9 +23,10 @@ import {
   generateOrderPdf,
   getServiceOrderFile,
   publishOrder,
+  searchEligibleOrderReaders,
   validateReadyForSignature,
 } from "../_lib/api";
-import type { PublicationState } from "../_lib/api";
+import type { EligibleOrderReader, PublicationState } from "../_lib/api";
 import { isVersionConflictError } from "../_lib/errors";
 import { getOperationalOrdersPermissions } from "../_lib/permissions";
 import {
@@ -65,6 +66,9 @@ export default function DocumentDetailPageClient({ documentId }: Props) {
   const [audienceUnit, setAudienceUnit] = React.useState("");
   const [audienceReader, setAudienceReader] = React.useState("");
   const [audienceBasis, setAudienceBasis] = React.useState("");
+  const [readerQuery, setReaderQuery] = React.useState("");
+  const [readerMatches, setReaderMatches] = React.useState<EligibleOrderReader[]>([]);
+  const [selectedReaders, setSelectedReaders] = React.useState<EligibleOrderReader[]>([]);
   const [returnReason, setReturnReason] = React.useState("");
   const [readinessPreview, setReadinessPreview] = React.useState(detail?.readiness_validation ?? null);
 
@@ -109,6 +113,17 @@ export default function DocumentDetailPageClient({ documentId }: Props) {
   React.useEffect(() => {
     void reload();
   }, [reload]);
+
+  React.useEffect(() => {
+    if (readerQuery.trim().length < 2) { setReaderMatches([]); return; }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      searchEligibleOrderReaders(documentId, readerQuery).then(result => {
+        if (active) setReaderMatches(result.items);
+      }).catch(() => { if (active) setReaderMatches([]); });
+    }, 200);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [documentId, readerQuery]);
 
   async function runAction(fn: () => Promise<void>) {
     setPending(true);
@@ -313,11 +328,32 @@ export default function DocumentDetailPageClient({ documentId }: Props) {
                   setPdfReviewed(true);
                 });
               }}>Открыть официальный PDF для проверки</button>}
+            {detail.can_register && <div className="space-y-2 rounded border p-3 text-sm">
+              <h4 className="font-semibold">Читатели этого приказа</h4>
+              <p>Найдите сотрудников по ФИО. Доступ к итоговому PDF и приложениям появится после публикации.</p>
+              <input aria-label="Поиск читателя приказа" placeholder="ФИО читателя"
+                value={readerQuery} onChange={event => setReaderQuery(event.target.value)}
+                className="w-full rounded border p-2" />
+              {readerMatches.length > 0 && <div className="max-h-40 overflow-auto rounded border">
+                {readerMatches.map(person => <button key={person.user_id} type="button"
+                  className="block w-full border-b px-2 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  onClick={() => {
+                    setSelectedReaders(old => old.some(item => item.user_id === person.user_id) ? old : [...old, person]);
+                    setReaderQuery(""); setReaderMatches([]);
+                  }}>{person.name}{person.position_name ? ` · ${person.position_name}` : ""}</button>)}
+              </div>}
+              {selectedReaders.map(person => <div key={person.user_id} className="flex items-center gap-2">
+                <span>{person.name}</span>
+                <button type="button" className="text-blue-700 underline" onClick={() =>
+                  setSelectedReaders(old => old.filter(item => item.user_id !== person.user_id))}>Убрать</button>
+              </div>)}
+            </div>}
             {detail.can_register && publication.issuer_verified_at && publication.pdf_ready &&
-              publication.audience.some((entry) => !entry.revoked_at) &&
-              <button disabled={pending || !pdfReviewed} className="rounded bg-green-700 px-3 py-2 text-white disabled:opacity-50" onClick={() => {
+              <button disabled={pending || !pdfReviewed || (!selectedReaders.length && !publication.audience.some((entry) => !entry.revoked_at))}
+                className="rounded bg-green-700 px-3 py-2 text-white disabled:opacity-50" onClick={() => {
                 void runAction(async () => {
-                  await publishOrder(documentId, doc.version);
+                  await publishOrder(documentId, doc.version,
+                    selectedReaders.length ? selectedReaders.map(person => person.user_id) : undefined);
                   await reload();
                   setToast("Приказ опубликован");
                 });

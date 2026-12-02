@@ -49,6 +49,8 @@ def has_official_service_access(*, user_id: int, document_id: int) -> bool:
             return True
         if is_memo_order_participant(user_id, doc["workspace_id"]):
             return True
+        if has_admin_permission(user_id, REGISTER):
+            return True
         return has_exact_operational_grant(
             conn, user_id=user_id, role_code=OFFICIAL_CONTENT_SERVICE_READ,
             resource_key=workspace_resource_key(doc["workspace_id"], "official-content"),
@@ -273,6 +275,10 @@ def _actor_level(conn, doc: dict[str, Any], actor: int, unit: int | None) -> str
     ):
         return "SUPERVISOR"
     if doc["status"] != "PUBLISHED" and _author_matches(conn, doc, actor):
+        return "AUTHOR"
+    if has_admin_permission(actor, REGISTER):
+        # Registrar grants are confined to the document scope by the router.
+        # The lowest existing audience level keeps revocation authority narrow.
         return "AUTHOR"
     raise OperationalOrderForbiddenError("No confirmed authority for this audience and unit.")
 
@@ -527,7 +533,37 @@ def _ready_pdf(conn, doc: dict[str, Any]) -> dict[str, Any] | None:
     return dict(pdf)
 
 
-def publish_document(*, document_id: int, actor: int, expected_version: int) -> dict[str, Any]:
+def _eligible_named_reader(conn, doc: dict[str, Any], user_id: int) -> bool:
+    if not has_admin_permission(user_id, OFFICIAL_READ):
+        return False
+    return any(_unit_in_org(conn, unit, doc["organization_id"])
+               for unit in _employee_units(conn, user_id))
+
+
+def search_eligible_readers(*, document_id: int, actor: int, query: str) -> dict[str, Any]:
+    _require_registrar(actor)
+    if len(query.strip()) < 2:
+        return {"items": []}
+    with engine.connect() as conn:
+        doc = _document(conn, document_id)
+        rows = conn.execute(text("""
+            SELECT DISTINCT ON (u.user_id) u.user_id,e.full_name AS name,
+                   p.name AS position_name,a.org_unit_id
+            FROM public.users u
+            JOIN public.employees e ON e.employee_id=u.employee_id AND e.is_active
+            JOIN public.person_assignments a ON a.person_id=e.person_id
+              AND a.active_flag AND a.lifecycle_status='active'
+              AND a.start_date<=CURRENT_DATE AND (a.end_date IS NULL OR a.end_date>=CURRENT_DATE)
+            JOIN public.positions p ON p.position_id=a.position_id
+            WHERE u.is_active AND e.full_name ILIKE :query
+            ORDER BY u.user_id,a.is_primary DESC,a.assignment_id DESC LIMIT 100
+        """), {"query": f"%{query.strip()}%"}).mappings().all()
+        return {"items": [dict(row) for row in rows
+                          if _eligible_named_reader(conn, doc, int(row["user_id"]))][:30]}
+
+
+def publish_document(*, document_id: int, actor: int, expected_version: int,
+                     reader_user_ids: list[int] | None = None) -> dict[str, Any]:
     _require_registrar(actor)
     with engine.begin() as conn:
         doc = _document(conn, document_id, lock=True)
@@ -540,6 +576,36 @@ def publish_document(*, document_id: int, actor: int, expected_version: int) -> 
         pdf = _ready_pdf(conn, doc)
         if pdf is None:
             raise OperationalOrderValidationError("Verified official PDF is required.")
+        if reader_user_ids is not None:
+            selected = list(dict.fromkeys(reader_user_ids))
+            if not selected or len(selected) > 100 or any(uid < 1 for uid in selected):
+                raise OperationalOrderValidationError("Select one to 100 readers.")
+            if any(not _eligible_named_reader(conn, doc, uid) for uid in selected):
+                raise OperationalOrderValidationError("A selected reader is inactive, outside the organization or lacks order-read permission.")
+            active = conn.execute(text("""
+                SELECT audience_type,reader_user_id
+                FROM public.operational_order_audience_entries
+                WHERE document_id=:id AND revoked_at IS NULL
+                  AND (expires_at IS NULL OR expires_at>now())
+            """), {"id": document_id}).mappings().all()
+            if any(entry["audience_type"] != "NAMED" or entry["reader_user_id"] not in selected
+                   for entry in active):
+                raise OperationalOrderValidationError("Existing audience contains other readers; review it before publication.")
+            existing = {int(entry["reader_user_id"]) for entry in active}
+            for uid in selected:
+                if uid in existing:
+                    continue
+                entry_id = conn.execute(text("""
+                    INSERT INTO public.operational_order_audience_entries
+                      (document_id,audience_type,org_unit_id,reader_user_id,granted_by_user_id,
+                       grant_level,basis)
+                    VALUES (:document,'NAMED',NULL,:reader,:actor,'AUTHOR',:basis)
+                    RETURNING id
+                """), {"document": document_id, "reader": uid, "actor": actor,
+                       "basis": "Выбран при публикации приказа"}).scalar_one()
+                _audit(conn, document_id, actor, "AUDIENCE_GRANTED",
+                       {"entry_id": int(entry_id), "type": "NAMED", "reader_user_id": uid,
+                        "basis": "Выбран при публикации приказа", "level": "AUTHOR"})
         audience_ids = list(conn.execute(text("""
             SELECT id FROM public.operational_order_audience_entries
             WHERE document_id=:id AND revoked_at IS NULL
@@ -611,9 +677,9 @@ def _can_read(conn, doc: dict[str, Any], user_id: int) -> bool:
             return True
         if kind == "UNIT_EMPLOYEES" and unit in units:
             return True
-        if kind in {"UNIT_HEADS", "NAMED"} and (kind != "NAMED" or entry["reader_user_id"] == user_id):
-            if kind == "UNIT_HEADS" and unit not in units:
-                continue
+        if kind == "NAMED" and entry["reader_user_id"] == user_id:
+            return True
+        if kind == "UNIT_HEADS" and unit in units:
             scope_unit = unit if unit is not None else doc["organization_id"]
             if has_exact_operational_grant(conn, user_id=user_id, role_code=NAMED_READ,
                                            resource_key=f"operational-orders/document/{doc['id']}/read",

@@ -41,6 +41,10 @@ def can_read_document(user: dict[str, Any], document: dict[str, Any]) -> bool:
     if is_privileged(user):
         return True
     user_id = int(user["user_id"])
+    if document.get("status") in {"REGISTERED", "PUBLISHED"} and has_admin_permission(
+        user_id, "OPERATIONAL_ORDERS_REGISTER"
+    ):
+        return True
     if has_admin_permission(user_id, PERMISSION_PROMOTE):
         return True
     from app.operational_orders.permissions import PERMISSION_INTAKE_READ, PERMISSION_INTAKE_OPERATE

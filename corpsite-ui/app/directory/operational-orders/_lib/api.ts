@@ -528,9 +528,21 @@ export function generateOrderPdf(documentId: number): Promise<void> {
   });
 }
 
-export function publishOrder(documentId: number, expectedVersion: number): Promise<void> {
+export type EligibleOrderReader = {
+  user_id: number;
+  name: string;
+  position_name: string | null;
+  org_unit_id: number;
+};
+
+export function searchEligibleOrderReaders(documentId: number, query: string): Promise<{ items: EligibleOrderReader[] }> {
+  return requestJson(`${OO_API_PREFIX}/documents/${documentId}/eligible-readers?q=${encodeURIComponent(query)}`);
+}
+
+export function publishOrder(documentId: number, expectedVersion: number,
+                             readerUserIds?: number[]): Promise<{ already_published: boolean }> {
   return requestJson(`${OO_API_PREFIX}/documents/${documentId}/publish`, {
-    body: { expected_version: expectedVersion },
+    body: { expected_version: expectedVersion, reader_user_ids: readerUserIds },
   });
 }
 
