@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import text
@@ -22,6 +23,7 @@ ORDER_TYPE_BY_APPLICATION = {
     "LEAVE.ANNUAL.GRANT": "LEAVE.ANNUAL.GRANT",
     "LEAVE.UNPAID.REQUEST": "LEAVE.UNPAID.GRANT",
     "TRANSFER.REQUEST": "TRANSFER",
+    "CONCURRENT_DUTY.REQUEST": "CONCURRENT_DUTY_START",
 }
 
 
@@ -125,6 +127,60 @@ def _transfer_payload(snapshot: dict[str, Any], *, start: date, end: date,
             "to_rate": str(transfer["rate"])}
 
 
+def _concurrent_payload(conn, snapshot: dict[str, Any], *, employee_id: int,
+                        start: date, end: date, application_id: int,
+                        basis_date: date) -> dict[str, Any]:
+    """Copy the submitted placement and rates, checking its selected assignment."""
+    from app.services.personnel_order_russian_reference_forms import russian_reference_case
+    from app.services.personnel_order_unpaid_leave_contract import format_leave_date
+
+    details = snapshot.get("concurrent_details")
+    if start != end or not isinstance(details, dict):
+        raise EmployeeApplicationError("CONCURRENT_SNAPSHOT_INVALID", "В завизированной версии нет даты и данных совмещения.", status=409)
+    try:
+        assignment_id = int(details["base_assignment_id"])
+        unit_id = int(details["org_unit_id"])
+        position_id = int(details["position_id"])
+        base_rate = Decimal(str(details["base_rate"]))
+        extra_rate = Decimal(str(details["additional_rate"]))
+        total_rate = Decimal(str(details["total_rate"]))
+        if (min(assignment_id, unit_id, position_id) <= 0 or
+                not all(x.is_finite() for x in (base_rate, extra_rate, total_rate)) or
+                base_rate <= 0 or extra_rate <= 0 or total_rate != base_rate + extra_rate):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        raise EmployeeApplicationError("CONCURRENT_SNAPSHOT_INVALID", "В завизированной версии некорректны назначение или ставки.", status=409) from exc
+    assignment = conn.execute(text("""
+        SELECT pa.rate FROM public.person_assignments pa
+        JOIN public.employees e ON e.person_id=pa.person_id
+        WHERE e.employee_id=:employee_id AND pa.assignment_id=:assignment_id
+          AND pa.active_flag IS TRUE AND pa.lifecycle_status='active'
+    """), {"employee_id": employee_id, "assignment_id": assignment_id}).mappings().first()
+    if assignment is None or Decimal(str(assignment["rate"])) != base_rate:
+        raise EmployeeApplicationError("BASE_ASSIGNMENT_CHANGED", "Выбранное назначение или его ставка изменились после отправки заявления.", status=409)
+    for field in ("org_unit_ru", "org_unit_kk", "position_ru", "position_kk"):
+        if not str(details.get(field) or "").strip():
+            raise EmployeeApplicationError("CONCURRENT_SNAPSHOT_INVALID", "В завизированной версии нет названий подразделения или должности RU/KK.", status=409)
+    forms_ru = snapshot["context_snapshot"]["employee"].get("document_forms_ru") or {}
+    forms_kk = snapshot["context_snapshot"]["employee"].get("document_forms_kk") or {}
+    concurrent = {
+        "base_assignment_id": assignment_id,
+        "base_rate": str(base_rate),
+        "org_unit_id": unit_id, "position_id": position_id,
+        "org_unit_ru": details["org_unit_ru"], "org_unit_kk": details["org_unit_kk"],
+        "position_ru": details["position_ru"], "position_kk": details["position_kk"],
+        "org_unit_genitive_ru": russian_reference_case(details["org_unit_ru"], "genitive"),
+        "position_genitive_ru": russian_reference_case(details["position_ru"], "genitive"),
+        "employee_dative_ru": forms_ru.get("employee_full_name_dative_ru") or "",
+        "employee_dative_kk": forms_kk.get("employee_full_name_dative_kk") or "",
+        "rate": str(extra_rate), "total_rate": str(total_rate),
+        "basis_ru": f"личное заявление №{application_id} от {format_leave_date(basis_date, 'ru')}",
+        "basis_kk": f"{format_leave_date(basis_date, 'kk')} күнгі №{application_id} жеке өтініш",
+    }
+    return {"concurrent": concurrent, "base_assignment_id": assignment_id,
+            "concurrent_rate": str(extra_rate), "total_rate": str(total_rate)}
+
+
 def create_order_from_approved_application(user: dict[str, Any], application_id: int) -> dict[str, Any]:
     if not can_prepare_leave_order(user):
         raise EmployeeApplicationError("PERSONNEL_ORDER_PREPARE_FORBIDDEN", "Нет права подготовки кадровых приказов.", status=403)
@@ -161,7 +217,10 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
             "source_application": {"application_id": application_id, "url": source_url,
                                    "submitted_revision": snapshot.get("revision")},
         }
-        if order_type == "TRANSFER":
+        if order_type == "CONCURRENT_DUTY_START":
+            payload.update(_concurrent_payload(conn, snapshot, employee_id=int(row["employee_id"]),
+                start=start, end=end, application_id=application_id, basis_date=row["submitted_at"].date()))
+        elif order_type == "TRANSFER":
             payload.update(_transfer_payload(snapshot, start=start, end=end,
                 application_id=application_id, basis_date=row["submitted_at"].date()))
         elif order_type == "LEAVE.UNPAID.GRANT":
@@ -179,6 +238,20 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
                                                   "url": source_url,
                                                   "submitted_revision": snapshot.get("revision")}},
         )
+        if order_type == "CONCURRENT_DUTY_START":
+            selected = conn.execute(text("""
+                SELECT v.template_version_id FROM public.personnel_order_templates t
+                JOIN public.personnel_order_template_versions v ON v.template_id=t.template_id
+                WHERE t.item_type_code='CONCURRENT_DUTY_START'
+                  AND t.name_ru='О совмещении (простой, как по доп ставке)'
+                  AND t.is_default IS TRUE AND v.status='PUBLISHED'
+                FOR SHARE OF v
+            """)).scalars().all()
+            if len(selected) != 1:
+                raise EmployeeApplicationError("CONCURRENT_TEMPLATE_UNAVAILABLE", "Опубликованный шаблон приказа о совмещении недоступен.", status=409)
+            conn.execute(text("""UPDATE public.personnel_orders
+                                 SET selected_template_version_id=:version_id WHERE order_id=:order_id"""),
+                         {"version_id": selected[0], "order_id": order_id})
         conn.execute(text("""UPDATE public.personnel_orders SET basis_summary=:basis
                              WHERE order_id=:order_id"""),
                      {"basis": f"Заявление №{application_id} от {basis_date}", "order_id": order_id})

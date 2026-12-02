@@ -203,8 +203,6 @@ def submit(user: dict[str, Any], application_id: int, expected_revision: int) ->
     user_id = int(user["user_id"])
     with engine.begin() as conn:
         row = _detail(conn, application_id, user_id, employee_id, lock=True)
-        if row["type_code"] == "CONCURRENT_DUTY.REQUEST":
-            raise EmployeeApplicationError("CONCURRENT_ROUTE_NOT_READY", "Маршрут согласования заявления о совмещении будет добавлен следующим этапом.", status=409)
         if row["status"] not in {"DRAFT", "RETURNED"}:
             raise EmployeeApplicationError("ALREADY_SUBMITTED", "Заявление уже отправлено на визирование.", status=409)
         if row["revision"] != expected_revision:
@@ -213,7 +211,7 @@ def submit(user: dict[str, Any], application_id: int, expected_revision: int) ->
         if not route["ok"]:
             raise EmployeeApplicationError(route["code"], route["reason"], status=422)
         snapshot = {key: row[key] for key in ("application_id", "type_code", "language", "leave_start_date", "leave_end_date",
-                                              "transfer_details",
+                                              "transfer_details", "concurrent_details",
                                               "template_version_id", "revision", "context_snapshot", "header_ru", "header_kk",
                                               "title_ru", "title_kk", "body_ru", "body_kk", "signature_ru", "signature_kk")}
         candidate = (_substitute_candidate(conn, row.get("substitute_employee_id"), employee_id)

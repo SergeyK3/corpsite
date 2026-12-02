@@ -74,3 +74,53 @@ def test_unpaid_application_selects_unpaid_order_type():
     row["submitted_snapshot"] = {**row["submitted_snapshot"], "type_code": "LEAVE.UNPAID.REQUEST", "substitute": None}
     _, order_type, _, _ = orders._approved_snapshot(_VisaConnection(True), row)
     assert order_type == "LEAVE.UNPAID.GRANT"
+
+
+def test_concurrent_application_selects_order_only_after_matching_visa():
+    row = _row()
+    row["type_code"] = "CONCURRENT_DUTY.REQUEST"
+    row["submitted_snapshot"] = {**row["submitted_snapshot"],
+        "type_code": "CONCURRENT_DUTY.REQUEST", "substitute": None,
+        "concurrent_details": {"base_assignment_id": 29, "additional_rate": "0.5", "total_rate": "1.5"}}
+    _, order_type, _, _ = orders._approved_snapshot(_VisaConnection(True), row)
+    assert order_type == "CONCURRENT_DUTY_START"
+    with pytest.raises(EmployeeApplicationError) as caught:
+        orders._approved_snapshot(_VisaConnection(False), row)
+    assert caught.value.code == "VISA_VERSION_MISMATCH"
+
+
+class _AssignmentResult:
+    def mappings(self):
+        return self
+
+    def first(self):
+        return {"rate": "1"}
+
+
+class _AssignmentConnection:
+    def execute(self, statement, params):
+        assert "person_assignments" in str(statement)
+        assert params == {"employee_id": 58, "assignment_id": 29}
+        return _AssignmentResult()
+
+
+def test_concurrent_payload_copies_submitted_placement_and_rates():
+    snapshot = {"context_snapshot": {"employee": {"document_forms_ru": {}, "document_forms_kk": {}}},
+        "concurrent_details": {"base_assignment_id": 29, "base_rate": "1",
+            "additional_rate": "0.5", "total_rate": "1.5", "org_unit_id": 9,
+            "position_id": 89, "org_unit_ru": "IT отдел", "org_unit_kk": "IT бөлімі",
+            "position_ru": "Аналитик ЭРОБ", "position_kk": "талдаушы"}}
+    payload = orders._concurrent_payload(_AssignmentConnection(), snapshot, employee_id=58,
+        start=date(2027, 7, 1), end=date(2027, 7, 1), application_id=10,
+        basis_date=date(2026, 12, 2))
+    assert payload["base_assignment_id"] == 29
+    assert payload["concurrent"]["position_ru"] == "Аналитик ЭРОБ"
+    assert payload["concurrent"]["rate"] == "0.5"
+    assert payload["concurrent"]["total_rate"] == "1.5"
+    assert "№10" in payload["concurrent"]["basis_ru"]
+    bad = {**snapshot, "concurrent_details": {**snapshot["concurrent_details"], "total_rate": "1.25"}}
+    with pytest.raises(EmployeeApplicationError) as caught:
+        orders._concurrent_payload(_AssignmentConnection(), bad, employee_id=58,
+            start=date(2027, 7, 1), end=date(2027, 7, 1), application_id=10,
+            basis_date=date(2026, 12, 2))
+    assert caught.value.code == "CONCURRENT_SNAPSHOT_INVALID"

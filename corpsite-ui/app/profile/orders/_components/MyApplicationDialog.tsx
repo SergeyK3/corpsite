@@ -157,7 +157,7 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
   const canSave = editable && !loading && !busy && Boolean(detail || context?.status === "READY") && Boolean(template && snapshot &&
     (isTransfer ? start && targetUnitId && targetPositionId && Number(transferRate) > 0 :
       isConcurrent ? start && baseAssignmentId && targetUnitId && targetPositionId && Number(additionalRate) > 0 : days));
-  const canSubmit = !isConcurrent && (detail?.status === "DRAFT" || detail?.status === "RETURNED") && route?.ok && !busy && Boolean(document && !document.missing.length) &&
+  const canSubmit = (detail?.status === "DRAFT" || detail?.status === "RETURNED") && route?.ok && !busy && Boolean(document && !document.missing.length) &&
     savedFieldsUnchanged;
   const needsSubstituteConsent = Boolean(detail?.substitute_employee_id && detail.substitute_consent_status !== "APPROVED");
 
