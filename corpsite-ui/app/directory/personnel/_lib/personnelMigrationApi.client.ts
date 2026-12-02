@@ -149,6 +149,19 @@ export async function runActiveEmployeePersonCardPreflight(employeeId: number): 
   return apiPostJson<ActiveEmployeePersonCardPreflight>("/directory/personnel/lk/active-employee-card/preflight", { employee_id: employeeId });
 }
 
+export type EmployeeIinConfirmationResponse = {
+  employee_id: number;
+  confirmed: boolean;
+  already_confirmed: boolean;
+};
+
+export async function confirmExistingEmployeeIin(employeeId: number, iin: string): Promise<EmployeeIinConfirmationResponse> {
+  return apiPostJson<EmployeeIinConfirmationResponse>(
+    `/directory/personnel/lk/active-employee-card/${encodeURIComponent(String(employeeId))}/confirm-iin`,
+    { iin, confirmed_from_document: true },
+  );
+}
+
 export async function applyActiveEmployeePersonCard(payload: { employee_id: number; expected_precondition: string; request_id: string }): Promise<ActiveEmployeePersonCardApplyResponse> {
   return apiPostJson<ActiveEmployeePersonCardApplyResponse>("/directory/personnel/lk/active-employee-card/apply", { ...payload, hr_confirmed: true });
 }
@@ -188,6 +201,10 @@ function parseErrorBody(status: number, body: string, fallback: string): Error {
       const parsed = JSON.parse(trimmed) as { detail?: unknown };
       if (typeof parsed.detail === "string" && parsed.detail.trim()) {
         return new Error(parsed.detail.trim());
+      }
+      if (parsed.detail && typeof parsed.detail === "object" &&
+          "message" in parsed.detail && typeof parsed.detail.message === "string") {
+        return new Error(parsed.detail.message);
       }
     } catch {
       // keep raw body fallback

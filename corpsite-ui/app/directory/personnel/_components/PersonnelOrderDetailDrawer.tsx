@@ -83,6 +83,7 @@ type Props = {
   onClose: () => void;
   onChanged?: (detail: PersonnelOrderDetailResponse) => void;
   hirePersonId?: number | null;
+  autoOpenHireItem?: boolean;
   /** `items` is retained as the legacy deep-link value for document corrections. */
   initialTab?: DrawerTab;
   allowDeletedTombstone?: boolean;
@@ -365,6 +366,7 @@ export default function PersonnelOrderDetailDrawer({
   onClose,
   onChanged,
   hirePersonId = null,
+  autoOpenHireItem = false,
   initialTab,
   allowDeletedTombstone = false,
 }: Props) {
@@ -567,6 +569,9 @@ export default function PersonnelOrderDetailDrawer({
   const editable = order ? isWritablePersonnelOrder(order.status, order.is_archived) : false;
   const isHrHead = ["ADMIN", "HR_HEAD"].includes(String(me?.role_code || "").trim().toUpperCase());
   const journalSource = journalOrImportSourceTitle(order?.storage_json);
+  const sourceApplication = order?.storage_json?.source_application;
+  const sourceApplicationId = sourceApplication && typeof sourceApplication === "object"
+    ? Number((sourceApplication as Record<string, unknown>).application_id) : NaN;
   const sourceTitle = journalSource.title;
   const currentTitle = editorial?.order_blocks.find((block) => block.block_type === "title" && block.locale === orderLanguage)?.effective_text?.trim() || order?.source_title?.trim() || "—";
   const documentAvailable = personnelOrderDocumentAvailable(detail, orderLanguage, editorial);
@@ -694,6 +699,9 @@ export default function PersonnelOrderDetailDrawer({
 
           {order ? (
             <div hidden={activeTab !== "data"}>
+              {Number.isInteger(sourceApplicationId) && sourceApplicationId > 0 ? <p className="mb-4 rounded border border-blue-200 bg-blue-50 p-3 text-sm" data-testid="personnel-order-source-application">
+                Основание: {order.basis_summary || `Заявление №${sourceApplicationId}`} · <a className="text-blue-700 underline" href={`/profile/orders?visa_application_id=${sourceApplicationId}`}>Открыть заявление №{sourceApplicationId}</a>
+              </p> : null}
               {order.order_type_code === "HIRE" ? <ElectronicHireVisaPanel orderId={order.order_id} /> : null}
               {documentReview ? <section data-testid="personnel-order-document-review">
                 <h3 className="mb-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Проверка документа</h3>
@@ -706,6 +714,7 @@ export default function PersonnelOrderDetailDrawer({
               <section>
                 <h3 className="mb-3 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Действия</h3>
                 <PersonnelOrderLifecycleActions
+                  unmatchedPosition={Boolean(detail?.items.some(item => item.item_type_code === "HIRE" && item.payload?.position_resolution === "unmatched_manual"))}
                   order={order}
                   itemCount={detail?.items.length || 0}
                   linkedEventCount={linkedEventCount}
@@ -807,6 +816,7 @@ export default function PersonnelOrderDetailDrawer({
                   disabled={!editable}
                   onChanged={handleChanged}
                   hirePersonId={hirePersonId}
+                  autoOpenHireItem={autoOpenHireItem}
                   registerPendingSave={(save) => { pendingItemSaveRef.current = save; }}
                   registerSourceEdit={(edit) => { sourceItemEditorRef.current = edit; }}
                 />

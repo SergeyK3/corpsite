@@ -1,0 +1,45 @@
+import { calculateKazakhPersonForm } from "@/app/directory/personnel/_lib/kazakhDocumentForms";
+import { russianEmployeeDativeForOrder, russianEmployeeGenitiveForOrder, russianReferenceCase } from "@/app/directory/personnel/_lib/personnelOrderRussianWording";
+import type { ApplicationLocale, ApplicationSnapshot, PublishedApplicationTemplate } from "./myApplicationsApi.client";
+
+const titleCase = (value: string) => value ? value[0].toLocaleUpperCase("ru-RU") + value.slice(1) : "";
+const dateText = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value.slice(8)}.${value.slice(5, 7)}.${value.slice(0, 4)}` : "";
+export function inclusiveCalendarDays(start: string, end: string): number | null {
+  const first = Date.parse(`${start}T00:00:00Z`);
+  const last = Date.parse(`${end}T00:00:00Z`);
+  return Number.isFinite(first) && Number.isFinite(last) && last >= first ? Math.round((last - first) / 86400000) + 1 : null;
+}
+
+export function renderApplicationDocument(template: PublishedApplicationTemplate, snapshot: ApplicationSnapshot,
+  locale: ApplicationLocale, start: string, end: string) {
+  const directorKk = calculateKazakhPersonForm(snapshot.director, "dative");
+  const possessiveKk = snapshot.director.position.document_possessive_kk.trim();
+  const directorPositionKk = possessiveKk.endsWith("ы") ? `${possessiveKk}на`
+    : possessiveKk.endsWith("і") ? `${possessiveKk}не` : "";
+  const values: Record<string, string> = locale === "ru" ? {
+    recipient_position: titleCase(russianReferenceCase(snapshot.director.position.name, "dative")),
+    organization_name: snapshot.organization_ru,
+    recipient_full_name: russianEmployeeDativeForOrder(snapshot.director),
+    employee_full_name: russianEmployeeGenitiveForOrder(snapshot.employee),
+    employee_position: snapshot.employee.position.name,
+    employee_department: snapshot.employee.org_unit.name,
+    leave_start_date: dateText(start), leave_end_date: dateText(end),
+  } : {
+    recipient_position: titleCase(directorPositionKk),
+    organization_name: snapshot.organization_kk,
+    recipient_full_name: directorKk.needsReview ? "" : directorKk.value,
+    employee_full_name: snapshot.employee.fio,
+    employee_position: snapshot.employee.position.name_kk,
+    employee_department: snapshot.employee.org_unit.name_kk,
+    leave_start_date: dateText(start), leave_end_date: dateText(end),
+  };
+  const missing = Object.entries(values).filter(([, value]) => !value).map(([key]) => key);
+  const replace = (source: string) => source.replace(/\{\{\s*([a-z_]+)\s*\}\}/g, (_match, key: string) => values[key] || `{{${key}}}`);
+  return {
+    header: replace(template[`header_${locale}`]),
+    title: replace(template[`title_${locale}`]),
+    body: replace(template[`body_${locale}`]),
+    signature: replace(template[`signature_${locale}`]),
+    missing,
+  };
+}

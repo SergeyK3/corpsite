@@ -43,7 +43,7 @@ describe("MyOrdersPageClient", () => {
     expect(await screen.findByRole("heading", { name: "Менің бұйрықтарым" })).toBeInTheDocument();
     expect(screen.getByText("Сіз қызметкер ретінде көрсетілген кадрлық бұйрықтар")).toBeInTheDocument();
     expect(screen.getByText("Жыл")).toBeInTheDocument();
-    expect(screen.getByText("Мәртебе")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Мәртебе" })).toBeInTheDocument();
     expect(screen.getAllByText("Барлығы")).toHaveLength(2);
     expect(screen.getByText("Кадр қызметімен расталмаған")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Ашу" }));
@@ -65,6 +65,10 @@ describe("MyOrdersPageClient", () => {
     list.mockResolvedValue({ status: "READY", orders: [] });
     render(<MyOrdersPageClient />);
     expect(await screen.findByTestId("my-orders-empty")).toBeInTheDocument();
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Өтініш жасау" }));
+    expect(screen.getByRole("dialog", { name: "Жаңа өтініш" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Жабу" }));
     expect(screen.getByTestId("my-orders-language-switcher")).toHaveClass("rounded-md", "border-blue-600");
     expect(screen.getByRole("button", { name: "Қазақша" })).toHaveClass("bg-blue-600", "text-white");
     expect(screen.getByRole("button", { name: "Русский" })).toHaveAttribute("aria-pressed", "false");
@@ -86,6 +90,11 @@ describe("MyOrdersPageClient", () => {
     cleanup();
     render(<MyOrdersPageClient />);
     expect(await screen.findByText(ruOrder.title)).toBeInTheDocument();
+    for (const heading of ["Дата", "Номер", "Наименование", "Статус", "Действия"]) {
+      expect(screen.getByRole("columnheader", { name: heading })).toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Создать заявление" }));
+    expect(screen.getByRole("dialog", { name: "Новое заявление" })).toBeInTheDocument();
     expect(list).toHaveBeenLastCalledWith(undefined, "all", "ru");
   });
 
@@ -105,14 +114,15 @@ describe("MyOrdersPageClient", () => {
     expect(screen.getByRole("button", { name: "Қазақша" })).toHaveClass("bg-white", "text-blue-700");
   });
 
-  it("shows only the employee's items in list/detail without full-document links", async () => {
+  it("shows the employee's items only in the existing detail dialog without full-document links", async () => {
     search = "lang=ru";
     const body = "Разрешить сотруднику Иванова Алия Сериковна, должность: руководитель отдела кадров (отдел кадров) приступить к работе в связи с выходом из отпуска по уходу за ребёнком с 5 августа 2026 года.";
     const items = [{ item_number: 1, item_text: body }, { item_number: 3, item_text: "Второй личный пункт" }];
     list.mockResolvedValue({ status: "READY", orders: [{ ...ruOrder, items }] });
     detail.mockResolvedValue({ ...ruOrder, items, warning: null });
     render(<MyOrdersPageClient />);
-    expect(await screen.findByText(body)).toBeInTheDocument();
+    expect(await screen.findByText(ruOrder.title)).toBeInTheDocument();
+    expect(screen.queryByText(body)).not.toBeInTheDocument();
     expect(screen.queryByText("Стаж работы ещё не определён.")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Открыть" }));
     expect((await screen.findByTestId("my-order-document")).textContent).toContain(body);
@@ -121,6 +131,42 @@ describe("MyOrdersPageClient", () => {
     for (const forbidden of ["Исполнитель", "С приказом ознакомлен", "Бұйрықпен таныстым", "Распечатать"]) {
       expect(screen.queryByText(forbidden, { exact: false })).not.toBeInTheDocument();
     }
+  });
+
+  it("renders one row per order, keeps both filters, and opens the selected order", async () => {
+    search = "lang=ru";
+    const second = { ...ruOrder, order_id: 2, order_number: "77", order_date: "2025-03-04", title: "Второй приказ", confirmation_status: "CONFIRMED" as const };
+    list.mockImplementation((year: string | undefined, status: string) => Promise.resolve({ status: "READY", orders: [ruOrder, second].filter((order) => (!year || order.order_date.startsWith(year)) && (status === "all" || (status === "confirmed") === (order.confirmation_status === "CONFIRMED"))) }));
+    detail.mockResolvedValue({ ...second, warning: null });
+    render(<MyOrdersPageClient />);
+
+    expect(await screen.findByTestId("my-order-row-2")).toBeInTheDocument();
+    expect(screen.getAllByRole("row")).toHaveLength(3);
+    fireEvent.click(screen.getByTestId("my-order-row-2").querySelector("button")!);
+    expect(await screen.findByRole("dialog", { name: "Просмотр приказа" })).toHaveTextContent("Второй приказ");
+    expect(detail).toHaveBeenCalledWith(2, "ru");
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+
+    fireEvent.change(screen.getAllByRole("combobox")[0], { target: { value: "2025" } });
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith("2025", "all", "ru"));
+    expect(await screen.findByTestId("my-order-row-2")).toBeInTheDocument();
+    expect(screen.queryByTestId("my-order-row-1")).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "2026" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getAllByRole("combobox")[1], { target: { value: "unconfirmed" } });
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith("2025", "unconfirmed", "ru"));
+    expect(await screen.findByTestId("my-orders-empty")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Создать заявление" })).toBeInTheDocument();
+  });
+
+  it("keeps the TEST deep link to an employee-visible order", async () => {
+    search = "lang=ru&order_id=2";
+    const second = { ...ruOrder, order_id: 2, title: "Приказ по ссылке" };
+    list.mockResolvedValue({ status: "READY", orders: [ruOrder, second] });
+    detail.mockResolvedValue({ ...second, warning: null });
+    render(<MyOrdersPageClient />);
+    expect(await screen.findByRole("dialog", { name: "Просмотр приказа" })).toHaveTextContent("Приказ по ссылке");
+    expect(detail).toHaveBeenCalledWith(2, "ru");
   });
 
   it("does not silently substitute Russian content when Kazakh blocks are absent", async () => {

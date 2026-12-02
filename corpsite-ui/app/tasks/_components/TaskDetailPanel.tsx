@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { taskActionLabel, taskSourceLabel, taskStatusLabel, uiFieldLabel } from "@/lib/i18n";
+import { personnelProcessLabel, taskActionLabel, taskSourceLabel, taskStatusLabel, uiFieldLabel } from "@/lib/i18n";
 import { splitTaskDescription } from "@/lib/taskDescription";
 import {
   isHttpUrl,
@@ -31,6 +31,7 @@ export type TaskDetailPanelProps = {
   onReasonChange: (value: string) => void;
   onEdit: () => void;
   onDelete: (permanent: boolean) => void;
+  onCleanup?: () => void;
   onRunAction: (action: TaskAction) => void;
 };
 
@@ -256,6 +257,7 @@ export default function TaskDetailPanel({
   onReasonChange,
   onEdit,
   onDelete,
+  onCleanup,
   onRunAction,
 }: TaskDetailPanelProps) {
   const [copyHint, setCopyHint] = React.useState("");
@@ -267,6 +269,8 @@ export default function TaskDetailPanel({
   );
   const selectedStatus = React.useMemo(() => statusTextOf(selectedItem), [selectedItem]);
   const selectedReportUiState = React.useMemo(() => computeReportUiState(selectedItem), [selectedItem]);
+  const hireApplicationId = Number(selectedItem?.electronic_hire_application_id || 0);
+  const personnelProcess = personnelProcessLabel(selectedItem?.source_kind);
   const selectedExecutorRole = React.useMemo(() => executorRoleLabelOf(selectedItem), [selectedItem]);
   const selectedExecutorPerson = React.useMemo(() => executorPersonLabelOf(selectedItem), [selectedItem]);
   const resolvedReportLink = React.useMemo(
@@ -308,14 +312,14 @@ export default function TaskDetailPanel({
                 {selectedStatus}
               </div>
 
-              <div
+              {hireApplicationId <= 0 ? <div
                 className={[
                   "rounded-md border px-2 py-1 text-xs",
                   reportStatusBadgeClass(selectedReportUiState),
                 ].join(" ")}
               >
                 {reportStatusBadgeText(selectedReportUiState)}
-              </div>
+              </div> : null}
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -335,9 +339,9 @@ export default function TaskDetailPanel({
               </div>
 
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-4">
-                <div className="text-xs text-zinc-600 dark:text-zinc-400">Источник</div>
+                <div className="text-xs text-zinc-600 dark:text-zinc-400">{personnelProcess ? "Кадровый процесс" : "Источник"}</div>
                 <div className="mt-1 text-sm text-zinc-900 dark:text-zinc-50">
-                  {taskSourceLabel(selectedItem?.source_kind)}
+                  {personnelProcess ?? taskSourceLabel(selectedItem?.source_kind)}
                 </div>
               </div>
 
@@ -358,6 +362,21 @@ export default function TaskDetailPanel({
                 <div className="mt-2 whitespace-pre-wrap text-sm text-zinc-900 dark:text-zinc-50">
                   {visibleDescription}
                 </div>
+              </div>
+            ) : null}
+
+            {hireApplicationId > 0 ? (
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm dark:border-blue-900 dark:bg-blue-950/30">
+                <a href={`/directory/personnel/hire-approvals?application_id=${hireApplicationId}#hire-approval-${hireApplicationId}`}
+                   className="font-medium text-blue-700 underline dark:text-blue-300">
+                  Перейти к визе заявления №{hireApplicationId}
+                </a>
+                {selectedItem?.electronic_hire_decision ? (
+                  <p className="mt-2">
+                    Решение: {selectedItem.electronic_hire_decision === "approved" ? "Согласовано" : "Отказ"}
+                    {selectedItem.electronic_hire_explanation ? ` · Пояснение: ${selectedItem.electronic_hire_explanation}` : ""}
+                  </p>
+                ) : null}
               </div>
             ) : null}
 
@@ -578,16 +597,11 @@ export default function TaskDetailPanel({
               </button>
             ) : null}
 
-            {isSystemAdmin ? (
-              <button
-                type="button"
-                onClick={() => onDelete(true)}
-                disabled={saving || drawerLoading}
-                className="rounded-lg border border-red-200 dark:border-red-900/55 bg-red-50 dark:bg-red-950/35 px-4 py-2 text-sm text-red-800 dark:text-red-200 transition hover:bg-red-50 dark:bg-red-950/35 disabled:opacity-60"
-              >
-                Удалить навсегда
-              </button>
-            ) : null}
+            {onCleanup ? <button type="button" onClick={onCleanup}
+              disabled={saving || drawerLoading}
+              className="rounded-lg border border-red-300 px-4 py-2 text-sm text-red-700 disabled:opacity-60">
+              Удалить тестовые данные
+            </button> : null}
 
             {selectedAllowed.includes("report") ? (
               <button

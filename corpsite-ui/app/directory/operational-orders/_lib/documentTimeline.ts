@@ -2,7 +2,6 @@ import type { DocumentDetail } from "./types";
 import { documentStatusLabel } from "./status";
 
 export type DocumentTimelineStepState = "completed" | "current" | "future" | "deferred";
-
 export type DocumentTimelineStep = {
   id: string;
   label: string;
@@ -10,66 +9,40 @@ export type DocumentTimelineStep = {
   note?: string;
 };
 
-export function buildDocumentLifecycleTimeline(detail: DocumentDetail): DocumentTimelineStep[] {
+function todayInQyzylorda(): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Asia/Qyzylorda",
+  }).formatToParts(new Date());
+  const part = (key: string) => parts.find(item => item.type === key)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+function date(value: string | null | undefined): string {
+  return value ? value.slice(0, 10).split("-").reverse().join(".") : "Не указана";
+}
+
+export function buildDocumentLifecycleTimeline(detail: DocumentDetail, today = todayInQyzylorda()): DocumentTimelineStep[] {
   const doc = detail.document;
-  const status = doc.status;
-  const hasAuthority = Boolean(detail.signing_authority);
-  const readinessOk = detail.readiness_validation?.is_valid === true;
-  const hasReadinessAudit =
-    detail.latest_lifecycle_transition?.action === "SIGNATURE_READINESS_VALIDATED" || readinessOk;
-  const isReady = status === "READY_FOR_SIGNATURE";
-  const wasReturned =
-    detail.latest_lifecycle_transition?.action === "DOCUMENT_RETURNED_TO_CREATED" && status === "CREATED";
-
-  const steps: DocumentTimelineStep[] = [
-    {
-      id: "created",
-      label: "Документ создан",
-      state: "completed",
-    },
-    {
-      id: "signing_authority",
-      label: "Назначен подписант",
-      state: hasAuthority ? "completed" : status === "CREATED" && !hasAuthority ? "current" : "future",
-    },
-    {
-      id: "readiness",
-      label: "Проверена готовность",
-      state: hasReadinessAudit
-        ? "completed"
-        : hasAuthority && status === "CREATED"
-          ? "current"
-          : "future",
-    },
-    {
-      id: "ready_for_signature",
-      label: "Готов к подписи",
-      state: isReady ? "completed" : hasReadinessAudit && status === "CREATED" ? "current" : "future",
-      note: wasReturned ? "Ранее возвращён из очереди подписи" : undefined,
-    },
-    {
-      id: "signed",
-      label: "Подписан",
-      state: "deferred",
-      note: "Ещё не реализовано",
-    },
-    {
-      id: "registered",
-      label: "Зарегистрирован",
-      state: "deferred",
-      note: "Ещё не реализовано",
-    },
+  const signed = ["SIGNED", "REGISTERED", "PUBLISHED"].includes(doc.status);
+  const registered = ["REGISTERED", "PUBLISHED"].includes(doc.status);
+  const published = doc.status === "PUBLISHED";
+  const effective = doc.effective_date;
+  return [
+    { id: "created", label: "Рабочий проект", state: signed ? "completed" : "current" },
+    { id: "signed", label: "Подписан", state: signed ? "completed" : "future",
+      note: signed ? date(doc.signed_at) : undefined },
+    { id: "registered", label: "Зарегистрирован", state: registered ? "completed" : "future",
+      note: registered ? `${doc.registration_number || "Без номера"} · ${date(doc.registration_date)}` : undefined },
+    { id: "published", label: "Опубликован", state: published ? "completed" : "future",
+      note: published ? date(doc.published_at) : undefined },
+    { id: "effective", label: "Вступление в силу",
+      state: !effective ? "deferred" : effective > today ? "future" : "completed",
+      note: !effective ? "Не указана" : effective > today
+        ? `Вступит в силу с ${date(effective)}` : `Вступил в силу ${date(effective)}` },
   ];
-
-  if (status === "CREATED" && !isReady && !hasAuthority && !hasReadinessAudit) {
-    steps[0].state = "current";
-  }
-
-  return steps;
 }
 
 export function documentTimelineStatusHint(status: string): string {
-  if (status === "READY_FOR_SIGNATURE") return documentStatusLabel(status);
-  if (status === "CREATED") return "Документ ещё не передан на подпись";
+  if (status === "CREATED" || status === "READY_FOR_SIGNATURE") return "Рабочий проект";
   return documentStatusLabel(status);
 }

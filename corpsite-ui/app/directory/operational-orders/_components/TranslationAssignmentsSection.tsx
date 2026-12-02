@@ -68,7 +68,7 @@ function AssignmentCard({
         </div>
         <div>
           <dt className="text-xs text-zinc-500">Назначил</dt>
-          <dd>user #{assignment.assigned_by_user_id}</dd>
+          <dd>Пользователь № {assignment.assigned_by_user_id}</dd>
         </div>
         <div>
           <dt className="text-xs text-zinc-500">Запрошен</dt>
@@ -87,11 +87,11 @@ function AssignmentCard({
           <dd>{formatDateTime(assignment.due_at)}</dd>
         </div>
         <div>
-          <dt className="text-xs text-zinc-500">Source block v</dt>
+          <dt className="text-xs text-zinc-500">Версия исходного блока</dt>
           <dd>{assignment.source_block_version}</dd>
         </div>
         <div>
-          <dt className="text-xs text-zinc-500">Target block v</dt>
+          <dt className="text-xs text-zinc-500">Версия переведённого блока</dt>
           <dd>{assignment.target_block_version ?? "—"}</dd>
         </div>
       </dl>
@@ -149,7 +149,9 @@ export default function TranslationAssignmentsSection({
   const [assigneeName, setAssigneeName] = React.useState("");
   const [notes, setNotes] = React.useState("");
 
-  const canAssign = !frozen && Boolean(perms.translation_assign);
+  const editorialStages = ["READY_FOR_EDITORIAL", "TRANSLATION_REQUIRED", "TRANSLATION_IN_PROGRESS",
+    "CONTENT_CONFIRMATION_REQUIRED", "BILINGUAL_RECONCILIATION", "EDITORIAL_PACKAGE_READY"];
+  const canAssign = !frozen && editorialStages.includes(detail.workspace.stage) && Boolean(perms.translation_assign);
   const canWork = !frozen && Boolean(perms.translation_work);
   const userId = me?.user_id != null ? String(me.user_id) : null;
 
@@ -208,11 +210,11 @@ export default function TranslationAssignmentsSection({
               </select>
             </label>
             <label className="text-sm">
-              PERSON reference
-              <input className="mt-1 w-full rounded border px-2 py-1 dark:border-zinc-700 dark:bg-zinc-950" value={assigneeRef} onChange={(e) => setAssigneeRef(e.target.value)} placeholder="user id" />
+              ID сотрудника-переводчика
+              <input className="mt-1 w-full rounded border px-2 py-1 dark:border-zinc-700 dark:bg-zinc-950" value={assigneeRef} onChange={(e) => setAssigneeRef(e.target.value)} placeholder="ID пользователя" />
             </label>
             <label className="text-sm md:col-span-2">
-              Display name
+              ФИО переводчика
               <input className="mt-1 w-full rounded border px-2 py-1 dark:border-zinc-700 dark:bg-zinc-950" value={assigneeName} onChange={(e) => setAssigneeName(e.target.value)} />
             </label>
             <label className="text-sm md:col-span-2">
@@ -239,7 +241,7 @@ export default function TranslationAssignmentsSection({
               )
             }
           >
-            Создать assignment
+            Назначить переводчика
           </button>
         </div>
       ) : null}

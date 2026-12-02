@@ -1,0 +1,72 @@
+"use client";
+
+import { apiFetchJson } from "@/lib/api";
+
+export type ApplicationLocale = "ru" | "kk";
+export type ApplicationPerson = {
+  fio: string; first_name: string; middle_name: string; last_name: string;
+  document_forms_ru: Record<string, string>; document_forms_kk: Record<string, string>;
+  position: { name: string; name_kk: string; document_possessive_kk: string };
+  org_unit: { unit_id: number | null; name: string; name_kk: string };
+};
+export type ApplicationSnapshot = {
+  employee_id: number;
+  employee: ApplicationPerson;
+  director: ApplicationPerson;
+  director_assignment_id: number;
+  organization_ru: string;
+  organization_kk: string;
+  organization_unit_id: number;
+};
+export type ApplicationContext = {
+  status: "READY" | "NO_EMPLOYEE_LINK" | "IDENTITY_AMBIGUOUS" | "CONTEXT_INCOMPLETE";
+  reason: string | null;
+  snapshot: ApplicationSnapshot | null;
+};
+export type PublishedApplicationTemplate = {
+  type_code: string; name_ru: string; name_kk: string;
+  version_id: number; version_number: number;
+  header_ru: string; header_kk: string; title_ru: string; title_kk: string;
+  body_ru: string; body_kk: string; signature_ru: string; signature_kk: string;
+};
+export type MyApplicationSummary = {
+  application_id: number; type_code: string; name_ru: string; name_kk: string;
+  language: ApplicationLocale; leave_start_date: string; leave_end_date: string;
+  template_version_id: number; version_number: number; revision: number; created_at: string; updated_at: string;
+  status: "DRAFT" | "ON_VISA" | "VISA_APPROVED" | "RETURNED" | "SUBSTITUTE_PENDING";
+  submitted_at: string | null; visa_decided_at: string | null;
+  return_reason?: string | null; substitute_consent_status?: "PENDING" | "APPROVED" | "DECLINED" | null;
+  substitute_employee_id?: number | null;
+};
+export type ApplicationEvent = { event_id: number; event_code: string; actor_user_id: number; actor_name: string | null; comment: string | null; submitted_snapshot: SubmittedApplication | null; created_at: string };
+export type MyApplicationDetail = MyApplicationSummary & PublishedApplicationTemplate & {
+  context_snapshot: ApplicationSnapshot;
+  submitted_snapshot: SubmittedApplication | null;
+  explanation: string | null; substitute_comment: string | null; history: ApplicationEvent[];
+  can_prepare_personnel_order?: boolean; personnel_order_id?: number | null;
+};
+export type ApplicationRoute = { ok: boolean; code: string; reason: string | null; reviewer: { user_id: number; employee_id: number; fio: string; position: string } | null };
+export type SubmittedApplication = Pick<PublishedApplicationTemplate, "type_code" | "header_ru" | "header_kk" | "title_ru" | "title_kk" | "body_ru" | "body_kk" | "signature_ru" | "signature_kk"> & { application_id: number; language: ApplicationLocale; leave_start_date: string; leave_end_date: string; template_version_id: number; revision: number; context_snapshot: ApplicationSnapshot; org_unit_id: number; org_group_id: number; reviewer: NonNullable<ApplicationRoute["reviewer"]>; route_code: string; explanation: string | null; substitute: { employee_id: number; user_id: number; full_name: string } | null };
+export type VisaInboxItem = { application_id: number; status: "ON_VISA" | "VISA_APPROVED"; submitted_snapshot: SubmittedApplication; submitted_at: string; visa_decided_at: string | null; visa_decided_by_user_id: number | null; can_visa: boolean; history?: ApplicationEvent[]; can_prepare_personnel_order?: boolean; personnel_order_id?: number | null };
+export type SubstituteCandidate = { employee_id: number; full_name: string; position_name: string };
+export type SubstitutionInboxItem = { application_id: number; status: "SUBSTITUTE_PENDING"; submitted_snapshot: SubmittedApplication; submitted_at: string };
+
+const BASE = "/api/ppr/me/applications";
+export const getMyApplicationContext = () => apiFetchJson<ApplicationContext>(`${BASE}/context`);
+export const getPublishedApplicationTemplates = () => apiFetchJson<PublishedApplicationTemplate[]>(`${BASE}/templates`);
+export const listMyApplications = () => apiFetchJson<MyApplicationSummary[]>(BASE);
+export const getMyApplication = (id: number) => apiFetchJson<MyApplicationDetail>(`${BASE}/${id}`);
+export const createMyApplication = (body: { type_code: string; template_version_id: number; language: ApplicationLocale; leave_start_date: string; leave_end_date: string }) =>
+  apiFetchJson<MyApplicationDetail>(BASE, { method: "POST", body });
+export const updateMyApplication = (id: number, body: { expected_revision: number; language: ApplicationLocale; leave_start_date: string; leave_end_date: string; refresh_context?: boolean; explanation?: string | null; substitute_employee_id?: number | null }) =>
+  apiFetchJson<MyApplicationDetail>(`${BASE}/${id}`, { method: "PUT", body });
+export const getMyApplicationRoute = (id: number) => apiFetchJson<ApplicationRoute>(`${BASE}/${id}/route`);
+export const submitMyApplication = (id: number, revision: number) => apiFetchJson<MyApplicationDetail>(`${BASE}/${id}/submit`, { method: "POST", body: { expected_revision: revision } });
+export const listVisaInbox = () => apiFetchJson<VisaInboxItem[]>(`${BASE}/visa/inbox`);
+export const getVisaInboxItem = (id: number) => apiFetchJson<VisaInboxItem>(`${BASE}/visa/inbox/${id}`);
+export const approveVisa = (id: number) => apiFetchJson<VisaInboxItem>(`${BASE}/visa/inbox/${id}/approve`, { method: "POST" });
+export const returnVisa = (id: number, reason: string) => apiFetchJson<{ application_id: number; status: "RETURNED" }>(`${BASE}/visa/inbox/${id}/return`, {method:"POST",body:{reason}});
+export const createPersonnelOrderFromApplication = (id: number) => apiFetchJson<{ order_id: number; created: boolean; order_type_code: string }>(`${BASE}/visa/inbox/${id}/personnel-order`, {method:"POST"});
+export const listSubstituteCandidates = () => apiFetchJson<SubstituteCandidate[]>(`${BASE}/substitutes`);
+export const listSubstitutionInbox = () => apiFetchJson<SubstitutionInboxItem[]>(`${BASE}/substitution/inbox`);
+export const decideSubstitution = (id: number, agree: boolean, comment: string | null) => apiFetchJson<{application_id:number; status:string; decision:string}>(`${BASE}/substitution/inbox/${id}/decision`, {method:"POST",body:{agree,comment}});

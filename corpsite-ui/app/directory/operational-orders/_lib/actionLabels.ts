@@ -35,6 +35,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   SIGNATURE_READINESS_VALIDATED: "Проверена готовность к подписи",
   SIGNATURE_READINESS_FAILED: "Проверка готовности не пройдена",
   DOCUMENT_READY_FOR_SIGNATURE: "Документ передан на подпись",
+  DOCUMENT_REGISTERED: "Приказ зарегистрирован",
   READY_FOR_SIGNATURE_REPLAY: "Повтор передачи на подпись (replay)",
   DOCUMENT_RETURNED_TO_CREATED: "Документ возвращён из очереди подписи",
 };

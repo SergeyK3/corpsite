@@ -15,6 +15,7 @@ import {emptyServiceLengthDraft, refreshServiceLengthContext, serviceLengthError
 import PersonnelOrderCategoryFields from "./PersonnelOrderCategoryFields";
 import {resolvePersonnelDocumentContext,mergeDocumentContextValues,refreshCategoryDocumentContext,type PersonnelDocumentContext} from "../_lib/personnelOrderDocumentContext";
 import {emptyCategoryOrderDraft as emptyCategoryDraft,categoryDraftErrors,categoryOrderDraftFromRecord} from "../_lib/qualificationCategoryDraft";
+import {concurrentDraftBlockers} from "../_lib/personnelOrderConcurrentValidation";
 
 import PersonnelOrderAllowancePercent from "./PersonnelOrderAllowancePercent";
 import { allowancePercentError } from "../_lib/personnelOrderAllowancePercent";
@@ -25,8 +26,9 @@ import PersonnelOrderInheritedItemForm from "./PersonnelOrderInheritedItemForm";
 import * as React from "react";
 import {manualSubjectWording} from "../_lib/personnelOrderManualSubject";
 import {concurrentEmployeeDatives, refreshAutomaticForm} from "../_lib/personnelOrderConcurrentForms";
+import {concurrentDepartmentFromDraft,concurrentDepartmentErrors,resolveConcurrentDepartment} from '../_lib/personnelOrderConcurrentDepartment';
+import type {EmployeeDTO} from '@/app/directory/employees/_lib/types';
 
-import type {EmployeeDTO} from "@/app/directory/employees/_lib/types";
 import { getEmployee, getEmployees, getPositions } from "@/app/directory/employees/_lib/api.client";
 import OrgScopeFilter from "@/components/OrgScopeFilter";
 import OrgUnitScopeFilter from "@/components/OrgUnitScopeFilter";
@@ -59,6 +61,7 @@ import {
   type CurrentPlacementView,
 } from "../_lib/personnelOrderCurrentPlacement";
 import { resolvePersonnelOrderDocumentForms, resolvePersonnelOrderOrgUnitForms, savedKazakhEmployeeNameForm } from "../_lib/personnelOrderDocumentForms";
+import { PERSONNEL_ORDER_TERMINATION_REASONS } from "../_lib/personnelOrderTerminationReason";
 import { calculateKazakhOrgUnitGenitive, calculateKazakhPersonForm, firstNonEmpty } from "../_lib/kazakhDocumentForms";
 import PersonnelOrderDepartmentPicker from "./PersonnelOrderDepartmentPicker";
 import PersonnelOrderHirePositionFields from "./PersonnelOrderHirePositionFields";
@@ -120,6 +123,7 @@ type Props = {
   onChanged: (detail: PersonnelOrderDetailResponse) => void;
   /** Applicant person_id for HIRE without pre-existing employee. */
   hirePersonId?: number | null;
+  autoOpenHireItem?: boolean;
   basisDocuments?: Array<{ basis_id?: unknown; document_type?: unknown; description?: unknown }>;
   registerPendingSave?: (save: (() => Promise<boolean>) | null) => void;
   registerSourceEdit?: (edit: ((itemId: number) => void) | null) => void;
@@ -345,6 +349,7 @@ export default function PersonnelOrderItemEditor({
   disabled = false,
   onChanged,
   hirePersonId = null,
+  autoOpenHireItem = false,
   basisDocuments = [],
   registerPendingSave,
   registerSourceEdit,
@@ -354,6 +359,7 @@ export default function PersonnelOrderItemEditor({
   const orderTypeHint = orderTypeLabelForItemHint(orderTypeCode);
 
   const [editingItemId, setEditingItemId] = React.useState<number | null>(null);
+  const autoOpenedHireItem = React.useRef<string | null>(null);
   const [addedCount, setAddedCount] = React.useState(0);
   const formDisclosure = React.useRef<HTMLDetailsElement>(null);
   React.useEffect(() => {
@@ -394,6 +400,7 @@ export default function PersonnelOrderItemEditor({
   const [positionRefreshing,setPositionRefreshing]=React.useState(false);
   const [employeeSearchError, setEmployeeSearchError] = React.useState<string | null>(null);
   const [validationShown, setValidationShown] = React.useState(false);
+  const concurrentBlockers = itemTypeCode === "CONCURRENT_DUTY_START" ? concurrentDraftBlockers(payloadDraft,effectiveDate) : [];
   const [error, setError] = React.useState<string | null>(null);
   React.useEffect(() => {
     if (error && formDisclosure.current) formDisclosure.current.open = true;
@@ -584,7 +591,7 @@ export default function PersonnelOrderItemEditor({
             err instanceof Error ? err.message : "Не удалось загрузить список сотрудников.",
           );
         }).finally(()=>{if(!cancelled){setEmployeeSearching(false);setEmployeeSearchFinished(true);}});
-    }, 0);
+    }, 250);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -659,14 +666,15 @@ export default function PersonnelOrderItemEditor({
     ++employeeSelectionRevision.current;
     setEmployeeId("");setSelectedEmployeeId(null);setPendingNewEmployee(false);setChangingEmployee(false);
     const actor=manualSubjectWording(name);
-    const dativeRu=russianEmployeeDativeForOrder(actor),dativeKk=calculateKazakhPersonForm(actor,"dative").value;
+    const dativeRu=russianEmployeeDativeForOrder(actor),dativeProposal=calculateKazakhPersonForm(actor,"dative"),genitiveProposal=calculateKazakhPersonForm(actor,"genitive");
+    const dativeKk=dativeProposal.needsReview?"":dativeProposal.value;
     setPayloadDraft(previous=>({...previous,unresolved_subject:{full_name:name},person_id:"",assignment_id:undefined,
       document_department:blankDepartment(),document_position:undefined,
       allowance_recipient:previous.allowance_recipient?blankAllowanceRecipient():undefined,
       allowance:previous.allowance?{...previous.allowance,employee_dative_ru:dativeRu,employee_dative_kk:dativeKk}:undefined,
       employee_full_name_dative_ru:dativeRu,employee_full_name_dative_kk:dativeKk,
-      employee_full_name_genitive_ru:russianEmployeeGenitiveForOrder(actor),employee_full_name_genitive_kk:calculateKazakhPersonForm(actor,"genitive").value,
-      employee_full_name_accusative_ru:savedRussianEmployeeNameForm(actor, "accusative")}));
+      employee_full_name_genitive_ru:russianEmployeeGenitiveForOrder(actor),employee_full_name_genitive_kk:genitiveProposal.needsReview?"":genitiveProposal.value,
+      employee_full_name_accusative_ru:russianTransferAccusative(actor)}));
   }
 
   async function applyEmployeeSelection(option: EmployeeSearchOption) {
@@ -730,14 +738,16 @@ export default function PersonnelOrderItemEditor({
       const storedGenitive = explicitEmployeeKkNameForm(details, "employee_full_name_genitive_kk");
       const automaticDative = calculateKazakhPersonForm(details, "dative");
       const automaticGenitive = calculateKazakhPersonForm(details, "genitive");
+      const proposedDative = automaticDative.needsReview ? "" : automaticDative.value;
+      const proposedGenitive = automaticGenitive.needsReview ? "" : automaticGenitive.value;
       const calculated = new Set<string>();
       if (!storedOrgUnitGenitive && automaticOrgUnitGenitive.value) calculated.add("org_unit_document_genitive_kk");
-      if (!storedDative && automaticDative.value) calculated.add("employee_full_name_dative_kk");
-      if (!storedGenitive && automaticGenitive.value) calculated.add("employee_full_name_genitive_kk");
+      if (!storedDative && proposedDative) calculated.add("employee_full_name_dative_kk");
+      if (!storedGenitive && proposedGenitive) calculated.add("employee_full_name_genitive_kk");
       setCalculatedKkFields(calculated);
       setPayloadDraft((prev) => ({
         ...prev,
-        ...(prev.allowance ? {allowance:{...prev.allowance,employee_dative_ru:russianEmployeeDativeForOrder(details),employee_dative_kk:savedKazakhEmployeeNameForm(details,'dative')||automaticDative.value}} : {}),
+        ...(prev.allowance ? {allowance:{...prev.allowance,employee_dative_ru:russianEmployeeDativeForOrder(details),employee_dative_kk:savedKazakhEmployeeNameForm(details,'dative')||proposedDative}} : {}),
         document_department:prev.document_department?.unit?prev.document_department:departmentFromUnit(assignmentUnit),
         assignment_id:details.active_assignment_id??undefined,
         position_translation_status:details.position?.translation_status,
@@ -752,8 +762,8 @@ export default function PersonnelOrderItemEditor({
         org_unit_title_kk: assignmentUnit?.name_kk || "",
         position_document_nominative_ru: editedPositionForms.current.has("position_document_nominative_ru") ? prev.position_document_nominative_ru : positionForms.position_document_nominative_ru,
         position_document_possessive_kk: editedPositionForms.current.has("position_document_possessive_kk") ? prev.position_document_possessive_kk : positionForms.position_document_possessive_kk,
-        employee_full_name_dative_kk: itemTypeCode === "CONCURRENT_DUTY_START" ? prev.employee_full_name_dative_kk : firstNonEmpty(storedDative, automaticDative.value),
-        employee_full_name_genitive_kk: firstNonEmpty(storedGenitive, automaticGenitive.value),
+        employee_full_name_dative_kk: itemTypeCode === "CONCURRENT_DUTY_START" || manualEmployeeForms.current.has("employee_full_name_dative_kk") ? prev.employee_full_name_dative_kk : firstNonEmpty(storedDative, proposedDative),
+        employee_full_name_genitive_kk: manualEmployeeForms.current.has("employee_full_name_genitive_kk") ? prev.employee_full_name_genitive_kk : firstNonEmpty(storedGenitive, proposedGenitive),
         ...(itemTypeCode === "LEAVE.CHILDCARE.GRANT" ? { employee_full_name_dative_ru: savedRussianEmployeeNameForm(details, "dative"), employee_full_name_genitive_ru: ruGenitiveEdited.current ? prev.employee_full_name_genitive_ru : russianEmployeeGenitiveForOrder(details), position_document_nominative_ru: editedPositionForms.current.has("position_document_nominative_ru") ? prev.position_document_nominative_ru : positionForms.position_document_nominative_ru } : {}),
       }));
       if (itemTypeCode === "CONCURRENT_DUTY_START") fillConcurrentEmployeeForms(details);
@@ -775,14 +785,16 @@ export default function PersonnelOrderItemEditor({
       // detail request failure must not leave calculable name forms empty.
       const automaticDative = calculateKazakhPersonForm({ fio: option.full_name }, "dative");
       const automaticGenitive = calculateKazakhPersonForm({ fio: option.full_name }, "genitive");
+      const proposedDative = automaticDative.needsReview ? "" : automaticDative.value;
+      const proposedGenitive = automaticGenitive.needsReview ? "" : automaticGenitive.value;
       const calculated = new Set<string>();
-      if (automaticDative.value) calculated.add("employee_full_name_dative_kk");
-      if (automaticGenitive.value) calculated.add("employee_full_name_genitive_kk");
+      if (proposedDative) calculated.add("employee_full_name_dative_kk");
+      if (proposedGenitive) calculated.add("employee_full_name_genitive_kk");
       setCalculatedKkFields(calculated);
       setPayloadDraft((prev) => ({
         ...prev,
-        employee_full_name_dative_kk: automaticDative.value,
-        employee_full_name_genitive_kk: automaticGenitive.value,
+        employee_full_name_dative_kk: manualEmployeeForms.current.has("employee_full_name_dative_kk") ? prev.employee_full_name_dative_kk : proposedDative,
+        employee_full_name_genitive_kk: manualEmployeeForms.current.has("employee_full_name_genitive_kk") ? prev.employee_full_name_genitive_kk : proposedGenitive,
       }));
       setCurrentPlacement(null);
     }
@@ -839,6 +851,12 @@ export default function PersonnelOrderItemEditor({
       const stored=hireBasisFromPayload(item.payload||{},sourceTitleLocale,basisDocuments);
       const proposed=hireBasisForEditing(item.payload||{},sourceTitleLocale,basisDocuments);
       if(proposed.kk!==stored.kk)draft.hire_basis=proposed;
+      if (Number(item.payload?.person_id) > 0 && !stored.ru.trim() && !stored.kk.trim()) {
+        draft.hire_basis = {ru: "Личное заявление", kk: "жеке өтініш"};
+      }
+      if (!draft.employee_full_name_accusative_ru && typeof item.payload?.source_employee_name === "string") {
+        draft.employee_full_name_accusative_ru = russianTransferAccusative({fio: item.payload.source_employee_name});
+      }
     }
     if (!draft.document_position && typeof item.payload?.source_position_name === "string" && item.payload.source_position_name.trim()) {
       draft.document_position={position_id:Number(item.payload.position_id)||null,name:item.payload.source_position_name,name_kk:draft.position_title_kk||"",document_nominative_ru:draft.position_document_nominative_ru,document_possessive_kk:draft.position_document_possessive_kk};
@@ -866,7 +884,7 @@ export default function PersonnelOrderItemEditor({
     setEditingItemSavedEmployeeId(savedEmployeeId);
     setItemTypeCode(normalizedUiType);
     setEmployeeId(item.employee_id ? String(item.employee_id) : "");
-    setEmployeeQuery(item.employee_name || draft.unresolved_subject?.full_name || "");
+    setEmployeeQuery(item.employee_name || String(item.payload?.source_employee_name || "") || draft.unresolved_subject?.full_name || "");
     setSelectedEmployeeId(savedEmployeeId);
     setChangingEmployee(false);
     setPendingNewEmployee(
@@ -908,6 +926,16 @@ export default function PersonnelOrderItemEditor({
       setHireOrgGroupId(null);
     }
   }
+
+  React.useEffect(() => {
+    if (!autoOpenHireItem || hirePersonId == null || orderTypeCode?.toUpperCase() !== "HIRE") return;
+    const linked = items.find(item => item.item_type_code === "HIRE" && Number(item.payload?.person_id) === hirePersonId);
+    if (!linked) return;
+    const key = `${orderId}:${linked.item_id}`;
+    if (autoOpenedHireItem.current === key) return;
+    autoOpenedHireItem.current = key;
+    void startEdit(linked);
+  }, [autoOpenHireItem, hirePersonId, items, orderId, orderTypeCode]);
 
   function handleItemTypeChange(nextType: PersonnelOrderItemFormType) {
     ++employeeSelectionRevision.current;
@@ -953,7 +981,7 @@ export default function PersonnelOrderItemEditor({
   }
 
   function updatePayloadField<K extends keyof ItemPayloadDraft>(key: K, value: string) {
-    if (key === "employee_full_name_dative_ru" || key === "employee_full_name_dative_kk" || key === "employee_full_name_accusative_ru") manualEmployeeForms.current.add(key);
+    if (key === "employee_full_name_dative_ru" || key === "employee_full_name_dative_kk" || key === "employee_full_name_genitive_kk" || key === "employee_full_name_accusative_ru") manualEmployeeForms.current.add(key);
     if (key === "position_document_possessive_kk" || key === "position_document_nominative_ru" || key === "org_unit_document_genitive_kk") editedPositionForms.current.add(key);
     if (key === "employee_full_name_genitive_ru") ruGenitiveEdited.current = true;
     setCalculatedKkFields((previous) => { const next = new Set(previous); next.delete(String(key)); return next; });
@@ -985,10 +1013,10 @@ export default function PersonnelOrderItemEditor({
   function selectDocumentPosition(position: DocumentPosition) {
     if(itemTypeCode==='HIRE'){
       setPayloadDraft(previous=>{
-        const manual=hirePositionManualForms(previous,documentPositions.positions.find(row=>row.id===(previous.document_position?.position_id??Number(previous.position_id))));
-        const automatic=resolvePersonnelOrderDocumentForms(position);
-        const forms={...automatic,position_document_nominative_ru:manual.ru?previous.position_document_nominative_ru:automatic.position_document_nominative_ru,
-          position_document_possessive_kk:manual.kk?previous.position_document_possessive_kk:automatic.position_document_possessive_kk};
+        const samePosition=(previous.document_position?.position_id??Number(previous.position_id))===position.id;
+        const manual=samePosition?hirePositionManualForms(previous,position):{ru:false,kk:false};
+        const forms={position_document_nominative_ru:manual.ru?previous.position_document_nominative_ru||"":position.document_nominative_ru||"",
+          position_document_possessive_kk:manual.kk?previous.position_document_possessive_kk||"":position.document_possessive_kk||""};
         return {...previous,position_id:String(position.id),hire_position_manual_forms:manual,position_title_ru:position.name,position_title_kk:position.name_kk||"",...forms,
           document_position:{position_id:position.id,name:position.name,name_kk:position.name_kk,document_genitive_ru:position.document_genitive_ru,
             document_nominative_ru:forms.position_document_nominative_ru,document_possessive_kk:forms.position_document_possessive_kk}};
@@ -1045,6 +1073,7 @@ export default function PersonnelOrderItemEditor({
     if (formDisclosure.current) formDisclosure.current.open = true;
     setError(null);
     setValidationShown(true);
+    if (concurrentBlockers.length) return false;
     if(itemTypeCode==='PERSONAL_DATA_CHANGE'){
       const errors=personalDataErrors(payloadDraft.personal_data_document||emptyPersonalDataDraft());
       if(errors.length){setError(errors.join(' '));return false;}
@@ -1064,6 +1093,10 @@ export default function PersonnelOrderItemEditor({
     if (itemTypeCode === "SUPPLEMENTARY_PAY" && (payloadDraft.allowance || payloadDraft.allowance_percent !== undefined)) {
       const percentError = allowancePercentError(payloadDraft.allowance_percent || "");
       if (percentError) { setError(percentError); return false; }
+    }
+    if(itemTypeCode==='CONCURRENT_DUTY_START' && payloadDraft.concurrent && !payloadDraft.replacement){
+      const errors=concurrentDepartmentErrors(payloadDraft.concurrent,[employeeQuery,payloadDraft.employee_full_name_dative_ru,payloadDraft.employee_full_name_dative_kk]);
+      if(errors.length){setError(errors.join(' '));return false;}
     }
 
     if(payloadDraft.allowance_recipient){
@@ -1400,7 +1433,8 @@ export default function PersonnelOrderItemEditor({
 
     return (
       <div className="space-y-3" data-testid="personnel-order-employee-section">
-        {itemTypeCode === "HIRE" ? <PersonnelOrderHireEmployeeFields isNew={pendingNewEmployee}
+        {itemTypeCode === "HIRE" && payloadDraft.person_id ? <p className="text-sm">Заявитель связан с личной карточкой №{payloadDraft.person_id}. ФИО взято из подтверждённых данных карточки.</p>
+        : itemTypeCode === "HIRE" ? <PersonnelOrderHireEmployeeFields isNew={pendingNewEmployee}
           value={payloadDraft.new_employee ?? blankHireNewEmployee()} newDisabled={!pendingNewEmployeeAllowed} disabled={disabled || saving}
           onModeChange={handlePendingNewEmployeeChange}
           onChange={value => setPayloadDraft(previous => ({...previous, new_employee: value, person_id: "",
@@ -1514,6 +1548,7 @@ export default function PersonnelOrderItemEditor({
               : "Сотрудник не выбран. Укажите person_id заявителя или сохраните пункт из карточки заявителя."}
           </p>
         ) : null}
+        {itemTypeCode === "HIRE" && payloadDraft.person_id && employeeQuery ? <p className="text-sm" data-testid="hire-confirmed-card-name">Подтверждённое ФИО: {employeeQuery} · личная карточка №{payloadDraft.person_id}</p> : null}
       </div>
     );
   }
@@ -1638,10 +1673,15 @@ export default function PersonnelOrderItemEditor({
           </select>
           {rateTemplateError ? <p role="alert">{rateTemplateError}</p> : rateTemplatesLoading ? <p role="status">Загружаются шаблоны совмещения…</p> : !rateTemplates.length ? <p role="status">Нет опубликованных шаблонов совмещения на долю ставки.</p> : null}
         </FormField>
-        <PersonnelOrderTransferFields value={value} onChange={setConcurrent} orgUnits={orgUnitCatalogOptions} mode="concurrent" autoGenitiveForms afterDepartment={!payloadDraft.replacement ? <PersonnelOrderMedicalSpecialtyPicker value={payloadDraft.medical_specialty} disabled={disabled||saving} onChange={medical_specialty=>setPayloadDraft(previous=>({...previous,medical_specialty}))}/> : undefined} />
+        <PersonnelOrderTransferFields value={value} onChange={setConcurrent} orgUnits={orgUnitCatalogOptions} mode="concurrent" totalRateOptional={!payloadDraft.replacement} documentFormsKK autoGenitiveForms
+          departmentSource={resolveConcurrentDepartment(items,
+            concurrentEmployee?.id===String(employeeId)?concurrentEmployee:{id:employeeId},orgUnitCatalogOptions,
+            items.find(item=>item.item_id===editingItemId)?.item_number) ?? concurrentDepartmentFromDraft(payloadDraft.document_department ?? blankDepartment())}
+          validateDepartment={!payloadDraft.replacement} departmentPersonNames={[employeeQuery,payloadDraft.employee_full_name_dative_ru,payloadDraft.employee_full_name_dative_kk]}
+          afterDepartment={!payloadDraft.replacement ? <PersonnelOrderMedicalSpecialtyPicker value={payloadDraft.medical_specialty} disabled={disabled||saving} onChange={medical_specialty=>setPayloadDraft(previous=>({...previous,medical_specialty}))}/> : undefined}/>
         {!payloadDraft.employee_full_name_dative_kk?.trim() ? <p role="alert" className="text-xs text-amber-700">Нет сохранённой формы ФИО (KK) или надёжных данных для штатного склонения. Заполните ФИО в дательном падеже (KK) вручную.</p> : null}
         {([['employee_full_name_dative_ru','ФИО в дательном падеже (RU)'],['employee_full_name_dative_kk','ФИО в дательном падеже (KK)']] as const).map(([key,label]) => <FormField key={key} label={label}><input aria-label={label} value={payloadDraft[key] || ""} onChange={event => updatePayloadField(key,event.target.value)} className={FIELD_INPUT_CLASS}/></FormField>)}
-        {payloadDraft.replacement ? <PersonnelOrderReplacementFields value={{...blankReplacement(),...payloadDraft.replacement}} onChange={change => setPayloadDraft(previous => {const current={...blankReplacement(),...previous.replacement};return {...previous,replacement: typeof change === "function" ? change(current) : change};})} orgUnits={orgUnitCatalogOptions} mode="RATE" start={effectiveDate}/> : null}
+        {payloadDraft.replacement ? <PersonnelOrderReplacementFields value={{...blankReplacement(),...payloadDraft.replacement}} onChange={change => setPayloadDraft(previous => {const current={...blankReplacement(),...previous.replacement};return {...previous,replacement: typeof change === "function" ? change(current) : change};})} orgUnits={orgUnitCatalogOptions} mode="RATE" start={effectiveDate} departmentSource={value.org_unit_ru ? {org_unit_id:value.org_unit_id,org_unit_ru:value.org_unit_ru,org_unit_kk:value.org_unit_kk,org_unit_genitive_ru:value.org_unit_genitive_ru || "",description:""} : null}/> : null}
       </section>;
     }
 
@@ -1694,7 +1734,7 @@ export default function PersonnelOrderItemEditor({
     return (
       <div className="grid gap-3 sm:grid-cols-2">
         {itemTypeCode === "TRANSFER" || itemTypeCode === "HIRE" ? <FormField label="ФИО в винительном падеже (RU)"><input aria-label="ФИО в винительном падеже (RU)" value={payloadDraft.employee_full_name_accusative_ru || ""} onChange={e => updatePayloadField("employee_full_name_accusative_ru", e.target.value)} className={FIELD_INPUT_CLASS}/>{!payloadDraft.employee_full_name_accusative_ru?.trim() ? <p role="alert">{TRANSFER_ACCUSATIVE_WARNING}</p> : null}</FormField> : null}
-        {formConfig?.showTargetRate && formConfig.showTargetPlacement ? (
+        {formConfig?.showTargetRate && formConfig.showTargetPlacement && !payloadDraft.transfer ? (
           <FormField label="Новая ставка">
             <input
               data-testid="personnel-order-target-rate-input"
@@ -1725,7 +1765,8 @@ export default function PersonnelOrderItemEditor({
                 className={FIELD_INPUT_CLASS}
               >
                 <option value="">Выберите причину</option>
-                <option value="EMPLOYEE_INITIATIVE">по инициативе работника / жұмыскердің бастамасы бойынша</option>
+                {PERSONNEL_ORDER_TERMINATION_REASONS.map(reason=><option key={reason.code} value={reason.code}>{reason.ru} / {reason.kk}</option>)}
+                {payloadDraft.termination_reason && !PERSONNEL_ORDER_TERMINATION_REASONS.some(reason=>reason.code===payloadDraft.termination_reason) ? <option value={payloadDraft.termination_reason}>{payloadDraft.termination_reason}</option> : null}
               </select>
               {terminationReasonSuggested ? <p className={FIELD_HINT_CLASS} data-testid="personnel-order-termination-reason-suggestion">Определено по основанию: личное заявление работника</p> : null}
           </FormField>
@@ -1819,7 +1860,7 @@ export default function PersonnelOrderItemEditor({
     if(itemTypeCode === "SERVICE_LENGTH_CHANGE" && payloadDraft.service_length_document?.subject_mode === "MANUAL") return null;
     return <div className="space-y-4">
           {itemTypeCode !== "HIRE" && payloadDraft.document_department?<PersonnelOrderDepartmentPicker label={orgScoped?"Подразделение для текста приказа":"Подразделение"} value={payloadDraft.document_department} options={orgUnitCatalogOptions} onChange={value=>setPayloadDraft(previous=>({...previous,document_department:value}))}/>:null}
-          {documentRecipient && payloadDraft.allowance_recipient ? <PersonnelOrderAllowanceRecipient key={documentRecipient.id} employee={documentRecipient} value={{...payloadDraft.allowance_recipient,org_unit_id:payloadDraft.document_department?.unit?.unit_id??undefined,org_unit_ru:departmentValues(payloadDraft.document_department??blankDepartment()).name_ru,org_unit_kk:departmentValues(payloadDraft.document_department??blankDepartment()).genitive_kk,org_unit_genitive_ru:departmentValues(payloadDraft.document_department??blankDepartment()).genitive_ru}} onChange={value=>setPayloadDraft(previous=>{
+          {documentRecipient && payloadDraft.allowance_recipient ? <PersonnelOrderAllowanceRecipient key={documentRecipient.id} sharedDepartment employee={documentRecipient} value={{...payloadDraft.allowance_recipient,org_unit_id:payloadDraft.document_department?.unit?.unit_id??undefined,org_unit_ru:departmentValues(payloadDraft.document_department??blankDepartment()).name_ru,org_unit_kk:departmentValues(payloadDraft.document_department??blankDepartment()).genitive_kk,org_unit_genitive_ru:departmentValues(payloadDraft.document_department??blankDepartment()).genitive_ru}} onChange={value=>setPayloadDraft(previous=>{
             const assignment=documentRecipient.assignments?.find(row=>row.assignment_id===value.assignment_id);
             const changed=value.assignment_id!==previous.allowance_recipient?.assignment_id;
             return {...previous,document_department:changed&&assignment?.org_unit?departmentFromUnit({...assignment.org_unit,unit_id:assignment.org_unit_id??assignment.org_unit.unit_id}):previous.document_department,allowance_recipient:{...value,org_unit_id:undefined,org_unit_ru:"",org_unit_kk:"",org_unit_genitive_ru:""}};
@@ -1966,12 +2007,17 @@ export default function PersonnelOrderItemEditor({
 
               </>}
             </section>}
+            {itemTypeCode === "HIRE" && (!payloadDraft.position_document_nominative_ru?.trim() || !payloadDraft.position_document_possessive_kk?.trim()) ? <p role="status" className="text-sm text-amber-700">Для должности «{payloadDraft.position_title_ru || payloadDraft.document_position?.name || "не выбрана"}» отсутствует: {[
+              !payloadDraft.position_document_nominative_ru?.trim() ? "документная форма RU" : "",
+              !payloadDraft.position_document_possessive_kk?.trim() ? "документная форма KK" : "",
+            ].filter(Boolean).join(", ")}. Согласуйте эти значения в <a href="/directory/positions" className="underline">справочнике должностей</a> или заполните поля выше для этого черновика.</p> : null}
 
             {itemTypeCode === "HIRE" ? <PersonnelOrderHireTermsFields rate={payloadDraft.employment_rate || ""}
               onRateChange={rate=>updatePayloadField("employment_rate",rate)} basis={hireBasisValue}
               onBasisChange={hire_basis=>setPayloadDraft(previous=>({...previous,hire_basis}))} disabled={saving}/> : null}
           </fieldset>
 
+          {validationShown && concurrentBlockers.length ? <ul role="alert" data-testid="concurrent-missing-fields" className="list-disc rounded-lg border border-red-200 bg-red-50 p-3 pl-8 text-sm text-red-800">{concurrentBlockers.map(message=><li key={message}>{message}</li>)}</ul> : null}
           {error ? (
             <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900/55 dark:bg-red-950/35 dark:text-red-200">
               {error}

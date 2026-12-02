@@ -2,6 +2,8 @@
 
 import * as React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { russianTransferAccusative } from "../_lib/personnelOrderTransferAccusative";
+import PersonalCardSectionTabs from "@/components/PersonalCardSectionTabs";
 
 import { PERSONAL_CARD_TITLE } from "@/lib/personnelCardTerminology";
 import { useCurrentUser } from "@/lib/currentUser";
@@ -16,15 +18,17 @@ import {
 } from "../_lib/personnelApplicantWorkflow";
 import {
   getPersonApplicationsHistory,
+  createHireOrderDraft,
   type PersonnelApplicationDetail,
 } from "../_lib/personnelApplicationsApi.client";
 import {
   PPR_CARD_DEFAULT_SECTION,
   PPR_CARD_SECTIONS,
+  PERSONAL_CARD_SECTIONS,
   parsePprCardSection,
   type PprCardSectionId,
 } from "@/lib/pprCardSections";
-import { getPprByEmployeeId, getPprByPersonId } from "../_lib/pprQueryApi.client";
+import { getApprovedCardRecords, getPprByEmployeeId, getPprByPersonId, type ApprovedCardRecord } from "../_lib/pprQueryApi.client";
 import {
   PPR_HR_RELATIONSHIP_CANDIDATE,
   PPR_LIFECYCLE_NOT_MATERIALIZED,
@@ -43,9 +47,10 @@ import {
 } from "../_lib/pprQueryTypes";
 import { mapPprCardError, lifecycleStatusLabel, hrRelationshipLabel } from "../_lib/pprCardPresentation";
 import type { PprEmploymentBiographyRoute, PprMilitaryServiceRoute } from "../_lib/pprCommandApi.client";
-import { PprCardSection } from "./PprCardSection";
+import { PprCardSection, ReviewCardSectionContext } from "./PprCardSection";
 import { PprCardSectionNav } from "./PprCardSectionNav";
 import PprCardGeneralSection from "./PprCardGeneralSection";
+import PprNameCorrectionForm from "./PprNameCorrectionForm";
 import PprCardContactsSection from "./PprCardContactsSection";
 import PprCardEducationSection from "./PprCardEducationSection";
 import PprCardTrainingSection from "./PprCardTrainingSection";
@@ -63,16 +68,78 @@ import EmployeeOperationalAssignmentSection from "./EmployeeOperationalAssignmen
 import EmployeeCardOrdersSection from "./EmployeeCardOrdersSection";
 import EmployeeOnboardingSection from "./EmployeeOnboardingSection";
 import EmployeeAccountSections from "../../employees/_components/EmployeeAccountSections";
+import CurrentAssignmentsTable from "@/app/components/CurrentAssignmentsTable";
 import { getEmployees } from "../../employees/_lib/api.client";
 import { getPersonMigrationStatus, listMigrationStatusUniverses, type MigrationCell, type MigrationSection, type MigrationUniverse } from "../_lib/migrationStatusApi.client";
 import MigrationStatusBlock from "./MigrationStatusBlock";
+import {
+  getMyContacts,
+  getMyOperationalAssignment,
+  getMyPersonalCard,
+  type SelfCurrentAssignment,
+  type SelfOperationalAssignment,
+  type SelfPersonalCard,
+  type SelfPersonalCardResponse,
+} from "@/app/profile/personal-card/_lib/selfPersonalCardApi.client";
+import { downloadMyPersonalCardPdf } from "@/app/profile/personal-card/_lib/selfPersonCardPdfOpen.client";
 
 type Props = {
   employeeId?: string;
   personId?: string;
   /** When false, PPR section mutations stay hidden while records remain visible. */
   canEditPprSections?: boolean;
+  /** ID-free employee-owned read, served only by /api/ppr/me routes. */
+  selfMode?: boolean;
+  review?: {
+    pendingSections: PprCardSectionId[];
+    activeSection: PprCardSectionId;
+    onSelectSection: (section: PprCardSectionId) => void;
+    generalPanel?: React.ReactNode;
+    familyPanel?: React.ReactNode;
+    sectionPanels?: Partial<Record<PprCardSectionId, React.ReactNode>>;
+    footer?: React.ReactNode;
+    onBack: () => void;
+  };
 };
+
+type SelfContacts = Awaited<ReturnType<typeof getMyContacts>>;
+
+const SELF_SECTION_ORDER = [
+  "general", "contacts", "education", "training", "category", "family",
+  "languages", "employment_biography", "assignment", "additional",
+];
+
+function toSelfDisplayCard(card: SelfPersonalCard): PprCompositeReadResponse {
+  // The full card view expects HR identity/metadata fields. These local
+  // placeholders are never used to build a request or shown in self mode.
+  return {
+    identity: {
+      requested_person_id: null, requested_employee_id: null, resolved_person_id: 0,
+      merge_redirected: false, merge_chain: [], employee_context_id: null,
+      person_status: "", match_key: "", iin: null,
+    },
+    materialization: card.materialization,
+    general: card.general,
+    sections: card.sections,
+    additional: card.additional,
+    events: null,
+    intended_employment: null,
+    metadata: {
+      read_mode: "ppr_self", source: "self_personal_card", generated_at: "",
+      warnings: [], transitional: false, merge_redirected: false,
+      source_person_id: 0, requested_input_kind: null, requested_input_id: null,
+    },
+  };
+}
+
+function SelfField({ label, value }: { label: string; value: string | null | undefined }) {
+  return <div><dt className="text-xs text-zinc-500">{label}</dt><dd className="mt-0.5 text-sm font-medium text-zinc-900 dark:text-zinc-50">{value || "—"}</dd></div>;
+}
+
+function selfContactValue(record: Record<string, unknown> | null, key: string): string | null {
+  const value = record?.[key];
+  return typeof value === "string" && value.trim() ? value : null;
+}
 
 function isEducationRecord(record: PprSectionRecordResponse): record is PprEducationRecordResponse {
   return "education_kind" in record;
@@ -97,6 +164,8 @@ export default function PprPersonalCardPageClient({
   employeeId,
   personId,
   canEditPprSections = true,
+  selfMode = false,
+  review,
 }: Props) {
   const router = useRouter();
   const currentUser = useCurrentUser();
@@ -115,22 +184,34 @@ export default function PprPersonalCardPageClient({
   const [loading, setLoading] = React.useState(true);
   const [errorView, setErrorView] = React.useState<ReturnType<typeof mapPprCardError> | null>(null);
   const [ppr, setPpr] = React.useState<PprCompositeReadResponse | null>(null);
+  const [selfStatus, setSelfStatus] = React.useState<SelfPersonalCardResponse["status"] | null>(null);
+  const [selfAssignment, setSelfAssignment] = React.useState<SelfOperationalAssignment | null>(null);
+  const [selfAssignments, setSelfAssignments] = React.useState<SelfCurrentAssignment[]>([]);
+  const [selfAssignmentError, setSelfAssignmentError] = React.useState(false);
+  const [selfContacts, setSelfContacts] = React.useState<SelfContacts | null>(null);
+  const [pdfError, setPdfError] = React.useState<string | null>(null);
   const [activeApplication, setActiveApplication] = React.useState<PersonnelApplicationDetail | null>(null);
+  const [hireOrderBusy, setHireOrderBusy] = React.useState(false);
+  const [hireOrderError, setHireOrderError] = React.useState<string | null>(null);
+  const [hireNameFormOpen, setHireNameFormOpen] = React.useState(false);
+  const [hireNameAccusativeRu, setHireNameAccusativeRu] = React.useState("");
   const [fallbackEmployeeId, setFallbackEmployeeId] = React.useState<string | null>(null);
   const [migrationCells, setMigrationCells] = React.useState<Partial<Record<MigrationSection, MigrationCell>>>({});
   const [migrationUniverses, setMigrationUniverses] = React.useState<MigrationUniverse[]>([]);
   const [correctionMode, setCorrectionMode] = React.useState(false);
+  const [nameCorrectionOpen, setNameCorrectionOpen] = React.useState(searchParams.get("edit_name") === "1");
+  const [approvedCardRecords, setApprovedCardRecords] = React.useState<ApprovedCardRecord[]>([]);
   const scrolledSectionRef = React.useRef<PprCardSectionId | null>(null);
 
-  const resolvedPersonId = ppr?.identity.resolved_person_id ?? (personId ? Number(personId) : null);
+  const resolvedPersonId = selfMode ? null : ppr?.identity.resolved_person_id ?? (personId ? Number(personId) : null);
   const pprEmployeeId =
-    ppr?.identity.employee_context_id != null
+    !selfMode && ppr?.identity.employee_context_id != null
       ? String(ppr.identity.employee_context_id)
-      : employeeId ?? null;
+      : selfMode ? null : employeeId ?? null;
   const resolvedEmployeeId = pprEmployeeId ?? fallbackEmployeeId;
   const migrationUniverseId = Number(searchParams.get("migration_universe_id"));
-  const canReadMigration = currentUser?.has_ppr_migration_status_read === true;
-  const canReadEmployeeAccess = currentUser?.has_user_access_admin === true || (currentUser?.is_documentation_viewer === true || currentUser?.is_sysadmin_assistant === true);
+  const canReadMigration = !selfMode && ppr?.metadata.read_mode !== "ppr_manager" && currentUser?.has_ppr_migration_status_read === true;
+  const canReadEmployeeAccess = !selfMode && (currentUser?.has_user_access_admin === true || (currentUser?.is_documentation_viewer === true || currentUser?.is_sysadmin_assistant === true));
   const provisionAccount = searchParams.get("provisionAccount") === "1";
 
   const loadCard = React.useCallback(
@@ -138,6 +219,32 @@ export default function PprPersonalCardPageClient({
       setLoading(true);
       setErrorView(null);
       try {
+        if (selfMode) {
+          const response = await getMyPersonalCard({ signal });
+          if (signal?.aborted) return;
+          setSelfStatus(response.status);
+          setSelfAssignment(null);
+          setSelfAssignments([]);
+          setSelfAssignmentError(false);
+          if (response.status !== "READY") {
+            setPpr(null);
+            return;
+          }
+          setPpr(toSelfDisplayCard(response.card));
+          const [assignment, contacts] = await Promise.allSettled([
+            getMyOperationalAssignment({ signal }),
+            getMyContacts({ signal }),
+          ]);
+          if (signal?.aborted) return;
+          if (assignment.status === "fulfilled" && assignment.value.status === "READY") {
+            setSelfAssignment(assignment.value.operational_assignment);
+            setSelfAssignments(assignment.value.assignments ?? []);
+          } else {
+            setSelfAssignmentError(true);
+          }
+          setSelfContacts(contacts.status === "fulfilled" ? contacts.value : null);
+          return;
+        }
         const data =
           personId != null
             ? await getPprByPersonId(personId, { signal })
@@ -151,7 +258,7 @@ export default function PprPersonalCardPageClient({
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [employeeId, personId],
+    [employeeId, personId, selfMode],
   );
 
   React.useEffect(() => {
@@ -183,7 +290,7 @@ export default function PprPersonalCardPageClient({
   }
 
   React.useEffect(() => {
-    if (resolvedPersonId == null) {
+    if (selfMode || resolvedPersonId == null || !ppr || ppr.metadata.read_mode === "ppr_manager") {
       setActiveApplication(null);
       return;
     }
@@ -202,14 +309,14 @@ export default function PprPersonalCardPageClient({
     return () => {
       cancelled = true;
     };
-  }, [resolvedPersonId]);
+  }, [resolvedPersonId, ppr?.metadata.read_mode, selfMode]);
 
   React.useEffect(() => {
-    if (pprEmployeeId != null) {
+    if (selfMode || pprEmployeeId != null) {
       setFallbackEmployeeId(null);
       return;
     }
-    if (resolvedPersonId == null || !ppr?.general.full_name) {
+    if (resolvedPersonId == null || !ppr?.general.full_name || ppr?.metadata.read_mode === "ppr_manager") {
       setFallbackEmployeeId(null);
       return;
     }
@@ -235,7 +342,7 @@ export default function PprPersonalCardPageClient({
     return () => {
       cancelled = true;
     };
-  }, [pprEmployeeId, ppr?.general.full_name, resolvedPersonId]);
+  }, [pprEmployeeId, ppr?.general.full_name, resolvedPersonId, selfMode]);
 
   React.useEffect(() => {
     if (loading || errorView || !ppr) return;
@@ -280,51 +387,103 @@ export default function PprPersonalCardPageClient({
 
   const displayName =
     ppr?.general.full_name ||
-    (personId ? `Заявитель #${personId}` : `Сотрудник #${employeeId}`);
-  const isApplicant = ppr?.materialization.hr_relationship_context === PPR_HR_RELATIONSHIP_CANDIDATE;
+    (selfMode ? "" : personId ? `Заявитель #${personId}` : `Сотрудник #${employeeId}`);
+  const isApplicant = !selfMode && ppr?.materialization.hr_relationship_context === PPR_HR_RELATIONSHIP_CANDIDATE;
+  const managerView = selfMode || ppr?.metadata.read_mode === "ppr_manager";
   const canCreateHireOrder =
-    isApplicant &&
+    !managerView && isApplicant &&
     resolvedPersonId != null &&
     activeApplication != null &&
     canCreateHireOrderFromApplicantCard(activeApplication.status);
   const visibleCardSections = React.useMemo(
-    () =>
-      PPR_CARD_SECTIONS.filter((section) => {
+    () => {
+      if (review) return PERSONAL_CARD_SECTIONS;
+      if (selfMode) return SELF_SECTION_ORDER.flatMap((id) => {
+        const section = PPR_CARD_SECTIONS.find((item) => item.id === id);
+        return section ? [{ ...section, title: id === "additional" ? "Другие сведения" : section.title }] : [];
+      });
+      return PPR_CARD_SECTIONS.filter((section) => {
+        if (managerView && ["military", "additional", "assignment", "access", "orders", "applications", "onboarding", "changes", "intended_employment"].includes(section.id)) return false;
         if (section.id === "onboarding") return !isApplicant && resolvedEmployeeId != null;
         if (section.id === "intended_employment") return isApplicant;
-        if (section.id === "assignment" || section.id === "orders") {
+        if (section.id === "assignment" || section.id === "access" || section.id === "orders") {
           return !isApplicant && resolvedEmployeeId != null;
         }
         return true;
-      }),
-    [isApplicant, resolvedEmployeeId],
+      });
+    },
+    [isApplicant, resolvedEmployeeId, managerView, selfMode, review],
   );
   const notMaterialized =
     ppr != null &&
     (!ppr.materialization.materialized ||
       ppr.materialization.lifecycle_state === PPR_LIFECYCLE_NOT_MATERIALIZED);
-  const canCorrectCard = currentUser?.has_personnel_card_edit === true || (currentUser?.is_documentation_viewer === true || currentUser?.is_sysadmin_assistant === true);
+  const canCorrectCard = !review && !selfMode && !managerView && (currentUser?.has_personnel_card_edit === true || currentUser?.is_documentation_viewer === true || currentUser?.is_sysadmin_assistant === true);
+  const canCorrectName = !review && !selfMode && !managerView && currentUser?.has_personnel_card_edit === true;
+  const reviewMode = Boolean(review);
+  React.useEffect(() => {
+    if (!resolvedPersonId || selfMode || managerView || (!reviewMode && currentUser?.has_personnel_card_edit !== true)) {
+      setApprovedCardRecords([]);
+      return;
+    }
+    const controller = new AbortController();
+    void getApprovedCardRecords(resolvedPersonId, controller.signal)
+      .then(setApprovedCardRecords)
+      .catch(() => { if (!controller.signal.aborted) setApprovedCardRecords([]); });
+    return () => controller.abort();
+  }, [resolvedPersonId, selfMode, managerView, reviewMode, currentUser?.has_personnel_card_edit]);
   const employmentBiographyEditable = !notMaterialized && canEditPprSections && canCorrectCard && correctionMode;
   const militaryEditable = !notMaterialized && canEditPprSections && canCorrectCard && correctionMode;
-  const canManagePhoto = Boolean(canCorrectCard && correctionMode);
+  const canManagePhoto = Boolean(!review && canCorrectCard && correctionMode);
 
   React.useEffect(() => {
     if (editCategory && canCorrectCard) setCorrectionMode(true);
   }, [canCorrectCard, editCategory]);
 
   const employmentBiographyRoute: PprEmploymentBiographyRoute | null =
-    personId != null
+    selfMode ? null : personId != null
       ? { kind: "person", id: Number(personId) }
       : resolvedEmployeeId != null
         ? { kind: "employee", id: resolvedEmployeeId }
         : null;
 
   const militaryRoute: PprMilitaryServiceRoute | null =
-    personId != null
+    selfMode ? null : personId != null
       ? { kind: "person", id: Number(personId) }
       : resolvedEmployeeId != null
         ? { kind: "employee", id: resolvedEmployeeId }
         : null;
+
+  async function downloadSelfPdf() {
+    setPdfError(null);
+    const result = await downloadMyPersonalCardPdf();
+    if (!result.ok) setPdfError(result.error);
+  }
+
+  function closeNameCorrection() {
+    setNameCorrectionOpen(false);
+    if (searchParams.get("edit_name") === "1") {
+      const params = new URLSearchParams(searchParams.toString());
+      params.delete("edit_name");
+      router.replace(`${window.location.pathname}${params.size ? `?${params}` : ""}`);
+    }
+  }
+
+  async function openHireOrderFromCard(nameAccusativeRu?: string) {
+    if (!activeApplication || resolvedPersonId == null || hireOrderBusy) return;
+    setHireOrderError(null);
+    setHireOrderBusy(true);
+    try {
+      const orderId = activeApplication.personnel_order_id
+        ?? (await createHireOrderDraft(activeApplication.application_id)).personnel_order_id;
+      const returnTo = `/directory/personnel/persons/${resolvedPersonId}/card`;
+      router.push(`/directory/personnel/orders?order_id=${orderId}&tab=data&hire_person_id=${resolvedPersonId}&edit_hire_item=1&return_to=${encodeURIComponent(returnTo)}`);
+    } catch (error) {
+      setHireOrderError(error instanceof Error ? error.message : "Не удалось открыть черновик приказа о приёме.");
+    } finally {
+      setHireOrderBusy(false);
+    }
+  }
 
   return (
     <div className="w-full">
@@ -351,8 +510,8 @@ export default function PprPersonalCardPageClient({
                   Заявитель
                 </p>
               ) : null}
-              <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">{PERSONAL_CARD_TITLE}</h1>
-              <p className="mt-0.5 break-words text-sm text-zinc-700 dark:text-zinc-300">{displayName}</p>
+              <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">{review ? displayName : PERSONAL_CARD_TITLE}</h1>
+              <p className="mt-0.5 break-words text-sm text-zinc-700 dark:text-zinc-300">{review ? "Личная карточка · проверка изменений" : displayName}</p>
               {ppr ? (
                 <p className="mt-1 text-xs text-zinc-500">
                   Статус: {hrRelationshipLabel(ppr.materialization.hr_relationship_context)}
@@ -362,15 +521,16 @@ export default function PprPersonalCardPageClient({
               ) : null}
             </div>
           </div>
-          <button
+          {!selfMode ? <button
             type="button"
-            onClick={() => router.push(returnToHref)}
+            onClick={() => review ? review.onBack() : router.push(returnToHref)}
             className="rounded border border-zinc-300 px-4 py-2 text-sm dark:border-zinc-700"
             data-testid="ppr-card-back-button"
           >
-            {backButtonLabel}
-          </button>
-          {canCorrectCard ? (
+            {review ? "К очереди сотрудников" : backButtonLabel}
+          </button> : null}
+          {selfMode && ppr ? <button type="button" onClick={() => void downloadSelfPdf()} className="rounded border border-zinc-300 px-4 py-2 text-sm dark:border-zinc-700" data-testid="self-personal-card-download-pdf">PDF</button> : null}
+          {canCorrectCard && !review ? (
             <button type="button" onClick={() => setCorrectionMode((value) => !value)}
               className="rounded border border-blue-500 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-800 dark:bg-blue-950/40 dark:text-blue-100"
               data-testid="ppr-card-edit-mode-button">
@@ -380,11 +540,12 @@ export default function PprPersonalCardPageClient({
           {canCreateHireOrder ? (
             <button
               type="button"
-              onClick={() =>
-                router.push(
-                  `/directory/personnel/orders?create=1&hire_person_id=${resolvedPersonId}&order_type=HIRE`,
-                )
-              }
+              onClick={() => {
+                if (activeApplication?.personnel_order_id) { void openHireOrderFromCard(); return; }
+                setHireNameAccusativeRu(russianTransferAccusative({fio:displayName}));
+                setHireNameFormOpen(true);
+              }}
+              disabled={hireOrderBusy}
               className="rounded border border-amber-400 bg-amber-100 px-4 py-2 text-sm font-medium text-amber-950 dark:border-amber-700 dark:bg-amber-900/40 dark:text-amber-50"
               data-testid="ppr-applicant-create-hire-order"
             >
@@ -392,6 +553,19 @@ export default function PprPersonalCardPageClient({
             </button>
           ) : null}
         </div>
+        {hireNameFormOpen && !activeApplication?.personnel_order_id ? <form className="mt-3 flex flex-wrap items-end gap-2 rounded border border-amber-300 p-3" onSubmit={event=>{
+          event.preventDefault();
+          if (!hireNameAccusativeRu.trim()) {setHireOrderError("Укажите ФИО в винительном падеже RU.");return;}
+          void openHireOrderFromCard(hireNameAccusativeRu.trim());
+        }}>
+          <label className="min-w-64 flex-1 text-sm">ФИО в винительном падеже (RU)
+            <input data-testid="hire-name-accusative-ru" required maxLength={300} value={hireNameAccusativeRu} onChange={event=>setHireNameAccusativeRu(event.target.value)} className="mt-1 block w-full rounded border bg-transparent p-2"/>
+          </label>
+          <button type="submit" disabled={hireOrderBusy} className="rounded border border-amber-500 px-3 py-2 text-sm" data-testid="confirm-hire-order-draft">Проверено — создать черновик</button>
+          <button type="button" onClick={()=>setHireNameFormOpen(false)} className="rounded border px-3 py-2 text-sm">Отмена</button>
+        </form> : null}
+        {hireOrderError ? <p role="alert" className="mt-2 text-sm text-red-700">{hireOrderError}</p> : null}
+        {selfMode && pdfError ? <p role="alert" className="mt-3 text-sm text-red-700">{pdfError}</p> : null}
         {isApplicant ? (
           <p className="mt-2 text-sm text-amber-900 dark:text-amber-100">
             {canCreateHireOrder
@@ -403,6 +577,8 @@ export default function PprPersonalCardPageClient({
       </div>
 
       <div className="px-4 py-5 sm:px-6">
+        {selfMode && !loading && selfStatus === "PERSON_NOT_LINKED" ? <div data-testid="self-personal-card-person-not-linked" className="rounded-lg border border-zinc-200 p-4 text-sm dark:border-zinc-800">Личная карточка ещё не создана. Обратитесь в отдел кадров, чтобы связать её с вашей учётной записью.</div> : null}
+        {selfMode && !loading && selfStatus && selfStatus !== "READY" && selfStatus !== "PERSON_NOT_LINKED" ? <div data-testid="self-personal-card-unavailable" className="rounded-lg border border-zinc-200 p-4 text-sm dark:border-zinc-800">Карточка пока недоступна. Обратитесь в отдел кадров.</div> : null}
         {errorView ? (
           <div
             className={`mb-4 rounded-lg border px-3 py-2 text-sm ${
@@ -442,7 +618,10 @@ export default function PprPersonalCardPageClient({
               </div>
             ) : null}
 
-            <PprCardSectionNav sections={visibleCardSections} />
+            {review ? <PersonalCardSectionTabs sections={visibleCardSections} active={review.activeSection}
+              onSelect={review.onSelectSection} pending={review.pendingSections} />
+              : <PprCardSectionNav sections={visibleCardSections} />}
+            {review?.sectionPanels?.[review.activeSection]}
 
             {canReadMigration && migrationUniverses.length > 1 ? (
               <label className="block text-sm" data-testid="ppr-migration-universe-selector">
@@ -454,8 +633,9 @@ export default function PprPersonalCardPageClient({
               </label>
             ) : null}
 
-            <div className="space-y-5">
-              {ppr.additional.status_facts.length > 0 ? (
+            <ReviewCardSectionContext.Provider value={review ? review.activeSection : null}>
+            <div className="space-y-5" data-testid={selfMode ? "self-personal-card-ready" : undefined}>
+              {!(selfMode || review) && ppr.additional.status_facts.length > 0 ? (
                 <section className="hidden print:block" data-testid="ppr-print-note-section">
                   <h2 className="mb-2 text-base font-semibold">Примечание</h2>
                   <PprCardAdditionalSection additional={ppr.additional} mode="notes" />
@@ -467,11 +647,27 @@ export default function PprPersonalCardPageClient({
                 description="Основные персональные и кадровые сведения."
               >
                 <MigrationStatusBlock cell={migrationCells.general} />
-                <PprCardGeneralSection ppr={ppr} />
+                <PprCardGeneralSection ppr={selfMode ? { ...ppr, general: { ...ppr.general, iin: selfAssignment?.iin ?? ppr.general.iin } } : ppr} />
+                {canCorrectName && resolvedPersonId != null ? <>
+                  {!nameCorrectionOpen ? <button type="button" onClick={() => setNameCorrectionOpen(true)}
+                    data-testid="ppr-name-correction-open" className="mt-3 rounded border border-blue-500 px-3 py-2 text-sm text-blue-800 dark:text-blue-200">
+                    Исправить ФИО
+                  </button> : <PprNameCorrectionForm personId={resolvedPersonId} general={ppr.general}
+                    onCancel={closeNameCorrection} onSaved={() => { closeNameCorrection(); void loadCard(); }} />}
+                </> : null}
+                {review?.generalPanel}
               </PprCardSection>
 
-              {resolvedPersonId != null ? <PprCardSection id="contacts" title="Контакты" description="Канонические контактные сведения сотрудника.">
-                <PprCardContactsSection personId={resolvedPersonId} editable={correctionMode && canCorrectCard} onSaved={() => void loadCard()} />
+              {selfMode || resolvedPersonId != null ? <PprCardSection id="contacts" title="Контакты" description="Канонические контактные сведения сотрудника.">
+                {selfMode ? selfContacts === null ? <p role="alert" className="text-sm text-red-700">Контактные сведения не удалось загрузить.</p> : <>
+                  {selfContacts.fallback && !selfContacts.canonical ? <p className="mb-3 text-xs text-amber-700">Показаны неподтверждённые контактные сведения.</p> : null}
+                  <dl className="grid gap-4 sm:grid-cols-2" data-testid="self-contacts">
+                    <SelfField label="Мобильный телефон" value={selfContactValue(selfContacts.canonical ?? selfContacts.fallback, "mobile_phone")} />
+                    <SelfField label="Email" value={selfContactValue(selfContacts.canonical ?? selfContacts.fallback, "email")} />
+                    <SelfField label="Адрес регистрации" value={selfContactValue(selfContacts.canonical ?? selfContacts.fallback, "registration_address")} />
+                    <SelfField label="Адрес проживания" value={selfContactValue(selfContacts.canonical ?? selfContacts.fallback, "residence_address")} />
+                  </dl>
+                </> : resolvedPersonId != null ? <PprCardContactsSection personId={resolvedPersonId} editable={correctionMode && canCorrectCard} onSaved={() => void loadCard()} /> : null}
               </PprCardSection> : null}
 
               <PprCardSection
@@ -484,6 +680,7 @@ export default function PprPersonalCardPageClient({
                   active={educationActive}
                   superseded={educationSuperseded}
                   voided={educationVoided}
+                  approvedRecords={approvedCardRecords.filter((item) => item.section === "education")}
                 />
                 {resolvedPersonId != null && correctionMode && canCorrectCard ? <PprCardVersionedSectionEditor personId={resolvedPersonId} section="education" active={educationActive} onSaved={() => void loadCard()} /> : null}
               </PprCardSection>
@@ -498,7 +695,8 @@ export default function PprPersonalCardPageClient({
                   active={trainingActive}
                   superseded={trainingSuperseded}
                   voided={trainingVoided}
-                  employeeId={resolvedEmployeeId}
+                  approvedRecords={approvedCardRecords.filter((item) => item.section === "training")}
+                   employeeId={managerView ? null : resolvedEmployeeId}
                 />
                 {resolvedPersonId != null && correctionMode && canCorrectCard ? <PprCardVersionedSectionEditor personId={resolvedPersonId} section="training" active={trainingActive} onSaved={() => void loadCard()} /> : null}
               </PprCardSection>
@@ -509,7 +707,7 @@ export default function PprPersonalCardPageClient({
                 description="Сведения о квалификационной категории."
               >
                 <MigrationStatusBlock cell={migrationCells.category} />
-                {editCategory && correctionMode && canCorrectCard && resolvedPersonId ? <PprQualificationCategoryEditor personId={resolvedPersonId} items={ppr.additional.qualification_categories ?? []} version={ppr.additional.qualification_categories_version ?? ""} onSaved={() => { void loadCard(); router.replace("?section=category"); }} /> : <><PprCardAdditionalSection additional={ppr.additional} mode="category" />{correctionMode && canCorrectCard ? <button type="button" className="mt-3 rounded border px-3 py-1 text-sm" onClick={() => router.replace("?section=category&edit=1")}>Редактировать</button> : null}</>}
+                {editCategory && correctionMode && canCorrectCard && resolvedPersonId ? <PprQualificationCategoryEditor personId={resolvedPersonId} items={ppr.additional.qualification_categories ?? []} version={ppr.additional.qualification_categories_version ?? ""} onSaved={() => { void loadCard(); router.replace("?section=category"); }} /> : <><PprCardAdditionalSection additional={ppr.additional} mode="category" approvedCategoryRecords={approvedCardRecords.filter((item) => item.section === "category")} />{correctionMode && canCorrectCard ? <button type="button" className="mt-3 rounded border px-3 py-1 text-sm" onClick={() => router.replace("?section=category&edit=1")}>Редактировать</button> : null}</>}
               </PprCardSection>
 
               <PprCardSection
@@ -517,15 +715,17 @@ export default function PprPersonalCardPageClient({
                 title="Родственники"
                 description="Сведения о близких родственниках."
               >
+                {resolvedPersonId != null && correctionMode && canCorrectCard ? <PprCardVersionedSectionEditor personId={resolvedPersonId} section="relatives" active={familyActive} onSaved={() => void loadCard()} /> : null}
                 <PprCardFamilySection
                   active={familyActive}
                   superseded={familySuperseded}
                   voided={familyVoided}
+                  showActive={!(resolvedPersonId != null && correctionMode && canCorrectCard)}
                 />
-                {resolvedPersonId != null && correctionMode && canCorrectCard ? <PprCardVersionedSectionEditor personId={resolvedPersonId} section="relatives" active={familyActive} onSaved={() => void loadCard()} /> : null}
+                {review?.familyPanel}
               </PprCardSection>
 
-              {militaryRoute ? (
+               {!managerView && militaryRoute ? (
                 <PprCardSection
                   id="military"
                   title="Воинский учёт"
@@ -548,11 +748,11 @@ export default function PprPersonalCardPageClient({
                 description="Сведения о владении иностранными языками."
               >
                 <MigrationStatusBlock cell={migrationCells.foreign_languages} />
-                <PprCardAdditionalSection additional={ppr.additional} mode="languages" />
                 {resolvedPersonId != null && correctionMode && canCorrectCard ? <PprForeignLanguagesEditor personId={resolvedPersonId} items={ppr.additional.foreign_languages ?? []} version={ppr.additional.qualification_categories_version ?? ""} onSaved={() => void loadCard()} /> : null}
+                <PprCardAdditionalSection additional={ppr.additional} mode="languages" />
               </PprCardSection>
 
-              <PprCardSection
+               {!managerView ? <PprCardSection
                 id="additional"
                 title="Примечание"
                 description="Структурированные сведения об инвалидности и пенсионном статусе."
@@ -564,9 +764,13 @@ export default function PprPersonalCardPageClient({
                   editableStatusFacts={Boolean(canEditPprSections && (currentUser?.has_personnel_admin || currentUser?.is_documentation_viewer || currentUser?.is_sysadmin_assistant))}
                   onStatusFactsSaved={() => { void loadCard(); }}
                 />
+               </PprCardSection> : null}
+
+              <PprCardSection id="awards" title="Награды" description="Сведения о наградах сотрудника.">
+                <PprCardAdditionalSection additional={ppr.additional} mode="awards" />
               </PprCardSection>
 
-              {employmentBiographyRoute ? (
+              {selfMode || employmentBiographyRoute ? (
                 <PprCardSection
                   id="employment_biography"
                   title="Трудовая биография"
@@ -576,12 +780,29 @@ export default function PprPersonalCardPageClient({
                     active={employmentBiographyActive}
                     superseded={employmentBiographySuperseded}
                     voided={employmentBiographyVoided}
-                    route={employmentBiographyRoute}
+                    route={employmentBiographyRoute ?? undefined}
                     editable={employmentBiographyEditable}
                     onMutated={() => loadCard()}
                   />
                 </PprCardSection>
               ) : null}
+
+              {selfMode ? <PprCardSection
+                id="assignment"
+                title="Работа в текущей организации"
+                description="Текущие сведения о работе."
+              >
+                {selfAssignmentError ? <p role="alert" className="text-sm text-red-700">Не удалось загрузить назначения.</p>
+                  : <CurrentAssignmentsTable role="employee" rows={selfAssignments} testId="self-operational-assignment" />}
+              </PprCardSection> : null}
+
+              {selfMode ? <PprCardSection
+                id="additional"
+                title="Другие сведения"
+                description="Награды, учёные степени и звания."
+              >
+                <PprCardAdditionalSection additional={ppr.additional} showStatusFacts={false} />
+              </PprCardSection> : null}
 
               {isApplicant && resolvedPersonId != null ? (
                 <PprCardSection
@@ -593,21 +814,21 @@ export default function PprPersonalCardPageClient({
                 </PprCardSection>
               ) : null}
 
-              {!isApplicant && resolvedEmployeeId ? (
+               {(!managerView || review) && !isApplicant && (resolvedEmployeeId || review) ? (
                 <PprCardSection
                   id="assignment"
                   title="Работа в текущей организации"
                   description="Назначения и кадровые события внутри текущей организации."
                 >
-                  <EmployeeOperationalAssignmentSection
+                  {resolvedEmployeeId ? <EmployeeOperationalAssignmentSection
                     employeeId={resolvedEmployeeId}
                     batchId={null}
                     rowId={null}
-                  />
+                  /> : <p className="text-sm text-zinc-500">Кадровые данные о текущей работе пока недоступны.</p>}
                 </PprCardSection>
               ) : null}
 
-              {!isApplicant && resolvedEmployeeId ? (
+               {(!managerView || review) && !isApplicant && (resolvedEmployeeId || review) ? (
                 <PprCardSection
                   id="access"
                   title="Доступ"
@@ -615,38 +836,40 @@ export default function PprPersonalCardPageClient({
                     ? "Учётная запись Corpsite и управление ролью."
                     : "Только чтение: состояние учётной записи Corpsite."}
                 >
-                  <EmployeeAccountSections
+                  {resolvedEmployeeId ? <EmployeeAccountSections
                     employeeId={resolvedEmployeeId}
                     initialUserCreateOpen={canReadEmployeeAccess && provisionAccount}
-                    readOnly={!canReadEmployeeAccess}
-                    allowRoleEdit={canReadEmployeeAccess}
+                    readOnly={!!review || !canReadEmployeeAccess}
+                    allowRoleEdit={!review && canReadEmployeeAccess}
                     embedded
                     showEvents={false}
-                  />
+                  /> : <p className="text-sm text-zinc-500">Сведения об учётной записи пока недоступны.</p>}
                 </PprCardSection>
               ) : null}
 
-              {!isApplicant && resolvedEmployeeId ? (
+               {(!managerView || review) && !isApplicant && (resolvedEmployeeId || review) ? (
                 <PprCardSection
                   id="orders"
                   title="Кадровые приказы"
                   description="Юридически значимые кадровые действия."
                 >
-                  <EmployeeCardOrdersSection employeeId={resolvedEmployeeId} />
+                  {resolvedEmployeeId ? <EmployeeCardOrdersSection employeeId={resolvedEmployeeId} />
+                    : <p className="text-sm text-zinc-500">Сведения о приказах пока недоступны.</p>}
                 </PprCardSection>
               ) : null}
 
-              {!isApplicant && resolvedEmployeeId ? (
+               {(!managerView || review) && !isApplicant && (resolvedEmployeeId || review) ? (
                 <PprCardSection
                   id="onboarding"
                   title="Адаптация"
                   description="Чек-лист адаптации нового сотрудника."
                 >
-                  <EmployeeOnboardingSection employeeId={resolvedEmployeeId} />
+                  {resolvedEmployeeId ? <EmployeeOnboardingSection employeeId={resolvedEmployeeId} />
+                    : <p className="text-sm text-zinc-500">Сведения об адаптации пока недоступны.</p>}
                 </PprCardSection>
               ) : null}
 
-              {resolvedPersonId != null ? (
+               {!managerView && resolvedPersonId != null ? (
                 <PprCardSection
                   id="applications"
                   title="Кадровые обращения"
@@ -656,22 +879,22 @@ export default function PprPersonalCardPageClient({
                 </PprCardSection>
               ) : null}
 
-              <PprCardSection
+               {!managerView ? <PprCardSection
                 id="changes"
                 title="История изменений"
                 description="Краткая хронология событий личной карточки."
               >
                 <PprCardEventHistorySection events={ppr.events} />
-              </PprCardSection>
+               </PprCardSection> : null}
 
-              {ppr.identity.employee_context_id != null ? (
+               {!managerView && ppr.identity.employee_context_id != null ? (
                 <p className="text-xs text-zinc-500">
                   Кадровый контекст: сотрудник #{ppr.identity.employee_context_id}
                   {ppr.identity.resolved_person_id
                     ? ` · person #${ppr.identity.resolved_person_id}`
                     : ""}
                 </p>
-              ) : resolvedPersonId != null ? (
+               ) : !managerView && resolvedPersonId != null ? (
                 <p className="text-xs text-zinc-500">Кадровый контекст: person #{resolvedPersonId}</p>
               ) : null}
 
@@ -685,6 +908,8 @@ export default function PprPersonalCardPageClient({
                 </button>
               </p>
             </div>
+            </ReviewCardSectionContext.Provider>
+            {review?.footer}
           </>
         ) : null}
       </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { PersonnelCardFieldTable } from "../../personnel/_components/PersonnelCardTable";
 
 import {
   createUser,
@@ -358,67 +359,22 @@ export default function EmployeeAccountSections({
         <section className={embedded ? "min-w-0" : undefined}>
           <h3 className={subsectionTitleClass}>Учётная запись Corpsite</h3>
           <div className={subsectionCardClass}>
+            {linkedUser && canEditRole && <button type="button" onClick={handleOpenRoleEditDrawer}
+              className="mb-3 rounded border border-zinc-300 px-3 py-1.5 text-sm">Изменить роль Corpsite</button>}
             {linkedUser ? (
-              <div className="space-y-1 text-sm text-zinc-900 dark:text-zinc-50">
-                <div className="font-medium text-green-800 dark:text-green-300">
-                  ✓ Учётная запись Corpsite существует
-                </div>
-                <div>
-                  <span className="text-zinc-600 dark:text-zinc-400">Логин: </span>
-                  {linkedUser.login ?? "—"}
-                </div>
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <span className="text-zinc-600 dark:text-zinc-400">Роль Corpsite: </span>
-                    {linkedRoleLabel}
-                  </div>
-                  {canEditRole ? (
-                    <button
-                      type="button"
-                      onClick={handleOpenRoleEditDrawer}
-                      className="mt-2 shrink-0 self-start rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm text-zinc-800 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 sm:mt-0"
-                    >
-                      Изменить роль Corpsite
-                    </button>
-                  ) : null}
-                </div>
-                <div>
-                  <span className="text-zinc-600 dark:text-zinc-400">Статус: </span>
-                  {userStatusLabel(linkedUser.is_active)}
-                </div>
-                {lastLoginLabel ? (
-                  <div>
-                    <span className="text-zinc-600 dark:text-zinc-400">Последний вход: </span>
-                    {lastLoginLabel}
-                  </div>
-                ) : null}
-              </div>
+              <PersonnelCardFieldTable rows={[["Логин", String(linkedUser.login ?? "—")],
+                ["Роль Corpsite", linkedRoleLabel], ["Статус", userStatusLabel(linkedUser.is_active)],
+                ["Последний вход", lastLoginLabel ?? "—"]]} />
             ) : readOnly ? (
-              <div className="space-y-1 text-sm text-zinc-900 dark:text-zinc-50">
-                <div className="text-sm font-medium text-amber-900 dark:text-amber-200">
-                  □ Учётная запись Corpsite ещё не создана
-                </div>
-                <div className="text-sm text-zinc-700 dark:text-zinc-300">
-                  Создание доступа доступно из HR-процессов (не из read-only просмотра персонала).
-                </div>
-              </div>
+              <PersonnelCardFieldTable rows={[["Учётная запись", "Не создана"],
+                ["Создание доступа", "Доступно из кадровых процессов"]]} />
             ) : (
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div className="space-y-1">
-                  <div className="text-sm font-medium text-amber-900 dark:text-amber-200">
-                    □ Учётная запись Corpsite ещё не создана
-                  </div>
-                  <div className="text-sm font-medium text-zinc-900 dark:text-zinc-50">
-                    Доступ к Corpsite не создан
-                  </div>
-                  <div className="text-sm text-zinc-700 dark:text-zinc-300">
-                    Создайте доступ, если сотрудник должен входить в систему или получать задачи.
-                  </div>
-                </div>
+              <div>
+                <PersonnelCardFieldTable rows={[["Учётная запись", "Доступ к Corpsite не создан"]]} />
                 <button
                   type="button"
                   onClick={handleOpenUserCreateDrawer}
-                  className="shrink-0 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-500"
+                  className="mt-3 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-500"
                 >
                   Создать доступ к Corpsite
                 </button>
@@ -431,24 +387,8 @@ export default function EmployeeAccountSections({
           <section className={embedded ? "min-w-0" : undefined}>
             <h3 className={subsectionTitleClass}>Telegram</h3>
             <div className={subsectionCardClass}>
-              <div className="space-y-1 text-sm text-zinc-900 dark:text-zinc-50">
-                <div>
-                  <span className="text-zinc-600 dark:text-zinc-400">Статус привязки: </span>
-                  {telegramBound ? "Привязан" : "Не привязан"}
-                </div>
-                {telegramBound ? (
-                  <>
-                    <div>
-                      <span className="text-zinc-600 dark:text-zinc-400">Telegram ID: </span>
-                      {telegramId}
-                    </div>
-                    <div>
-                      <span className="text-zinc-600 dark:text-zinc-400">Username: </span>
-                      {telegramLabel}
-                    </div>
-                  </>
-                ) : null}
-              </div>
+              <PersonnelCardFieldTable rows={[["Статус привязки", telegramBound ? "Привязан" : "Не привязан"],
+                ["Telegram ID", telegramBound ? telegramId : "—"], ["Username", telegramBound ? telegramLabel : "—"]]} />
               {embedded ? (
                 <p className="mt-2 text-xs text-zinc-500">
                   Привязка и управление — в{" "}

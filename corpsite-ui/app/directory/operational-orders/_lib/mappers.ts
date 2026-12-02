@@ -5,6 +5,15 @@ export function formatDateTime(value: string | null | undefined): string {
   return d.toLocaleString("ru-RU");
 }
 
+export function formatDateOnly(value: string | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("ru-RU", {
+    day: "2-digit", month: "2-digit", year: "numeric", timeZone: "Asia/Qyzylorda",
+  }).format(date);
+}
+
 export function formatPartyReference(type: string, reference: string, displayName?: string | null): string {
   if (displayName?.trim()) return displayName.trim();
   return `${type}: ${reference}`;

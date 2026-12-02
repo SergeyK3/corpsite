@@ -24,6 +24,8 @@ type Props = {
   onToggleSelectAllPage?: () => void;
   allPageEmployeesSelected?: boolean;
   somePageEmployeesSelected?: boolean;
+  canManageTestEmployees?: boolean;
+  onOpenTestEmployeeCleanup?: (employeeId: number, fullName: string, isTestMarked: boolean) => void;
 };
 
 const actionClass =
@@ -40,6 +42,8 @@ export default function PersonnelLkTable({
   onToggleSelectAllPage,
   allPageEmployeesSelected = false,
   somePageEmployeesSelected = false,
+  canManageTestEmployees = false,
+  onOpenTestEmployeeCleanup,
 }: Props) {
   const [pdfLoadingId, setPdfLoadingId] = React.useState<number | null>(null);
   const [pdfError, setPdfError] = React.useState<{ applicationId: number; message: string } | null>(null);
@@ -176,6 +180,14 @@ export default function PersonnelLkTable({
                         >
                           Открыть
                         </Link>
+                        {canManageTestEmployees && employeeId != null ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTestEmployeeCleanup?.(employeeId, item.fio || "", item.is_test_marked === true)}
+                            className={actionClass}
+                            data-testid={`personnel-lk-test-cleanup-${employeeId}`}
+                          >Удалить тестовые данные</button>
+                        ) : null}
                         {personPdfError?.personId === item.person_id ? <p className="basis-full text-xs text-red-600" role="alert" data-testid={`personnel-lk-pdf-person-error-${item.person_id}`}>{personPdfError.message}</p> : null}
                         </div>
                       ) : item.record_kind === "applicant" && item.active_application_id != null ? (

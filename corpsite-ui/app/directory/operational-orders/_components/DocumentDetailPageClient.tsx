@@ -14,10 +14,20 @@ import {
   getDocumentLocalizations,
   mapOoApiError,
   markReadyForSignature,
+  signOperationalOrder,
   returnToCreated,
+  registerDocument,
+  getPublicationState,
+  confirmOrderIssuer,
+  addOrderAudience,
+  generateOrderPdf,
+  getServiceOrderFile,
+  publishOrder,
   validateReadyForSignature,
 } from "../_lib/api";
+import type { PublicationState } from "../_lib/api";
 import { isVersionConflictError } from "../_lib/errors";
+import { getOperationalOrdersPermissions } from "../_lib/permissions";
 import {
   canAssignSigningAuthority,
   canMarkReadyForSignature,
@@ -31,6 +41,7 @@ import CompactFingerprint from "./CompactFingerprint";
 import DocumentLifecycleTimeline from "./DocumentLifecycleTimeline";
 import DocumentStatusBadge from "./DocumentStatusBadge";
 import ValidationPanel from "./ValidationPanel";
+import MemoOrderWorkflowSection from "./MemoOrderWorkflowSection";
 
 type Props = { documentId: number };
 
@@ -44,11 +55,22 @@ export default function DocumentDetailPageClient({ documentId }: Props) {
   const [pending, setPending] = React.useState(false);
   const [readyOpen, setReadyOpen] = React.useState(false);
   const [returnOpen, setReturnOpen] = React.useState(false);
+  const [registrationNumber, setRegistrationNumber] = React.useState("");
+  const [registrationDate, setRegistrationDate] = React.useState("");
+  const [registrationReason, setRegistrationReason] = React.useState("");
+  const [publication, setPublication] = React.useState<PublicationState | null>(null);
+  const [pdfReviewed, setPdfReviewed] = React.useState(false);
+  const [issuerBasis, setIssuerBasis] = React.useState("");
+  const [audienceType, setAudienceType] = React.useState("UNIT_EMPLOYEES");
+  const [audienceUnit, setAudienceUnit] = React.useState("");
+  const [audienceReader, setAudienceReader] = React.useState("");
+  const [audienceBasis, setAudienceBasis] = React.useState("");
   const [returnReason, setReturnReason] = React.useState("");
   const [readinessPreview, setReadinessPreview] = React.useState(detail?.readiness_validation ?? null);
 
   const [authorityRef, setAuthorityRef] = React.useState("");
   const [authorityName, setAuthorityName] = React.useState("");
+  const signKey = React.useRef<string | null>(null);
 
   const reload = React.useCallback(async () => {
     setLoading(true);
@@ -59,6 +81,18 @@ export default function DocumentDetailPageClient({ documentId }: Props) {
       const loc = await getDocumentLocalizations(documentId);
       setLocalizations(loc.items);
       setReadinessPreview(data.readiness_validation);
+      if (data.document.status === "REGISTERED" || data.document.status === "PUBLISHED") {
+        try {
+          const state = await getPublicationState(documentId);
+          setPublication(state);
+          setPdfReviewed(false);
+        } catch {
+          // A participant may read the order card without publication service rights.
+          setPublication(null);
+        }
+      } else {
+        setPublication(null);
+      }
     } catch (e) {
       setDetail(null);
       setLocalizations([]);
@@ -135,6 +169,10 @@ export default function DocumentDetailPageClient({ documentId }: Props) {
           </Link>
         </div>
         <div>Подразделение: #{doc.submitting_org_unit_id ?? "—"}</div>
+        {doc.registration_number && <div>Номер приказа: {doc.registration_number}</div>}
+        {doc.registration_date && (
+          <div>Дата приказа: {doc.registration_date.split("-").reverse().join(".")}</div>
+        )}
         <div>Создан: {formatDateTime(doc.created_at)}</div>
         <div>{documentTimelineStatusHint(doc.status)}</div>
         {detail.current_version ? (
@@ -146,7 +184,147 @@ export default function DocumentDetailPageClient({ documentId }: Props) {
         ) : null}
       </section>
 
+      <MemoOrderWorkflowSection workspaceId={doc.workspace_id} onChanged={() => void reload()} />
+
       <DocumentLifecycleTimeline steps={lifecycleSteps} />
+
+      {detail.can_register && doc.status === "SIGNED" && (
+        <form
+          className="space-y-3 rounded-xl border p-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void runAction(async () => {
+              const result = await registerDocument(documentId, {
+                registration_number: registrationNumber.trim(),
+                registration_date: registrationDate,
+                expected_document_version: doc.version,
+                reason: registrationReason.trim(),
+              });
+              setDetail(result);
+              await reload();
+              setToast("Приказ зарегистрирован");
+            });
+          }}
+        >
+          <h3 className="font-semibold">Регистрация приказа</h3>
+          <fieldset disabled={pending} className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-1">
+              Номер приказа
+              <input required className="rounded border p-2" value={registrationNumber}
+                onChange={(event) => setRegistrationNumber(event.target.value)} />
+            </label>
+            <label className="grid gap-1">
+              Дата приказа
+              <input required type="date" min="1900-01-01" max="2100-12-31"
+                className="rounded border p-2" value={registrationDate}
+                onChange={(event) => setRegistrationDate(event.target.value)} />
+            </label>
+            <label className="grid gap-1 sm:col-span-2">
+              Причина (необязательно)
+              <input className="rounded border p-2" value={registrationReason}
+                onChange={(event) => setRegistrationReason(event.target.value)} />
+            </label>
+          </fieldset>
+          <button type="submit" disabled={pending || !registrationNumber.trim() || !registrationDate}
+            className="rounded bg-blue-600 px-4 py-2 text-white disabled:opacity-50">
+            Зарегистрировать
+          </button>
+        </form>
+      )}
+
+      {publication && (doc.status === "REGISTERED" || doc.status === "PUBLISHED") && (
+        <section className="space-y-4 rounded-xl border p-4 dark:border-zinc-800">
+          <h3 className="font-semibold">Публикация приказа</h3>
+          <p className="text-sm">Издатель: организация #{publication.organization_id};
+            подписанная версия #{publication.signed_version_id ?? "—"}.</p>
+          <p className="text-sm">Издатель {publication.issuer_verified_at ? "подтверждён" : "не подтверждён"};
+            официальный PDF {publication.pdf_ready ? "готов" : "не готов"};
+            действующих записей круга читателей: {publication.audience.filter((entry) => !entry.revoked_at).length}.</p>
+          {doc.status === "REGISTERED" && <>
+            {!publication.issuer_verified_at && detail.can_register && publication.signed_version_id && <form
+              className="space-y-2" onSubmit={(event) => {
+                event.preventDefault();
+                void runAction(async () => {
+                  await confirmOrderIssuer(documentId, publication.organization_id,
+                                           publication.signed_version_id!, issuerBasis.trim());
+                  await reload();
+                  setToast("Издатель подтверждён по подписанной версии");
+                });
+              }}>
+              <label className="grid gap-1 text-sm">Основание сверки издателя с подписанной версией
+                <input required value={issuerBasis} onChange={(event) => setIssuerBasis(event.target.value)}
+                       className="rounded border p-2" />
+              </label>
+              <button disabled={pending || !issuerBasis.trim()} className="rounded bg-blue-700 px-3 py-2 text-white">
+                Подтвердить издателя
+              </button>
+            </form>}
+            <form className="space-y-2" onSubmit={(event) => {
+              event.preventDefault();
+              void runAction(async () => {
+                const unit = audienceType === "ALL_ORG" ? null : Number(audienceUnit || doc.submitting_org_unit_id);
+                const reader = audienceType === "NAMED" ? Number(audienceReader) : null;
+                await addOrderAudience(documentId, audienceType, unit, reader, audienceBasis.trim());
+                await reload();
+                setAudienceBasis("");
+                setToast("Круг читателей дополнен");
+              });
+            }}>
+              <h4 className="text-sm font-semibold">Круг читателей</h4>
+              <select value={audienceType} onChange={(event) => setAudienceType(event.target.value)}
+                      className="rounded border p-2">
+                <option value="ALL_ORG">Вся организация</option>
+                <option value="UNIT_EMPLOYEES">Сотрудники подразделения</option>
+                <option value="UNIT_HEADS">Руководители подразделения с допуском</option>
+                <option value="NAMED">Именной допуск</option>
+              </select>
+              {audienceType !== "ALL_ORG" && <input type="number" min="1" aria-label="ID подразделения"
+                placeholder={`Подразделение #${doc.submitting_org_unit_id ?? ""}`} value={audienceUnit}
+                onChange={(event) => setAudienceUnit(event.target.value)} className="rounded border p-2" />}
+              {audienceType === "NAMED" && <input required type="number" min="1" aria-label="ID читателя"
+                value={audienceReader} onChange={(event) => setAudienceReader(event.target.value)}
+                className="rounded border p-2" />}
+              <input required aria-label="Основание круга читателей" placeholder="Основание"
+                     value={audienceBasis} onChange={(event) => setAudienceBasis(event.target.value)}
+                     className="rounded border p-2" />
+              <button disabled={pending || !audienceBasis.trim()} className="rounded bg-blue-700 px-3 py-2 text-white">
+                Добавить читателей
+              </button>
+            </form>
+            {detail.can_register && publication.issuer_verified_at && !publication.pdf_ready &&
+              <button disabled={pending} className="rounded bg-blue-700 px-3 py-2 text-white" onClick={() => {
+                void runAction(async () => {
+                  await generateOrderPdf(documentId);
+                  await reload();
+                  setToast("Официальный PDF сформирован");
+                });
+              }}>Сформировать официальный PDF</button>}
+            {publication.pdf_ready && <button type="button" disabled={pending}
+              className="rounded border px-3 py-2 text-sm" onClick={() => {
+                void runAction(async () => {
+                  const blob = await getServiceOrderFile(documentId);
+                  const url = URL.createObjectURL(blob);
+                  const anchor = document.createElement("a");
+                  anchor.href = url;
+                  anchor.target = "_blank";
+                  anchor.rel = "noopener noreferrer";
+                  anchor.click();
+                  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                  setPdfReviewed(true);
+                });
+              }}>Открыть официальный PDF для проверки</button>}
+            {detail.can_register && publication.issuer_verified_at && publication.pdf_ready &&
+              publication.audience.some((entry) => !entry.revoked_at) &&
+              <button disabled={pending || !pdfReviewed} className="rounded bg-green-700 px-3 py-2 text-white disabled:opacity-50" onClick={() => {
+                void runAction(async () => {
+                  await publishOrder(documentId, doc.version);
+                  await reload();
+                  setToast("Приказ опубликован");
+                });
+              }}>Опубликовать после проверки PDF</button>}
+          </>}
+        </section>
+      )}
 
       <OfficialTextSection title="Official RU text" items={ruText} />
       <OfficialTextSection title="Official KK text" items={kkText} />
@@ -267,6 +445,14 @@ export default function DocumentDetailPageClient({ documentId }: Props) {
           </button>
         </section>
       ) : null}
+
+      {doc.status === "READY_FOR_SIGNATURE" && getOperationalOrdersPermissions(me).sign_document &&
+        <button type="button" disabled={pending} className="rounded bg-blue-700 px-3 py-2 text-sm text-white disabled:opacity-50"
+          onClick={() => void runAction(async () => {
+            signKey.current ||= crypto.randomUUID();
+            await signOperationalOrder(documentId, doc.version, signKey.current);
+            await reload();
+          })}>Подписать согласованную версию</button>}
 
       {detail.latest_lifecycle_transition ? (
         <section className="rounded-xl border p-4 dark:border-zinc-800">

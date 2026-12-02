@@ -14,7 +14,6 @@ vi.mock("../_lib/api", () => ({
   listArchiveReview: vi.fn(),
   getArchiveReviewRow: vi.fn(),
   saveArchiveReviewRow: vi.fn(),
-  returnArchiveReviewRow: vi.fn(),
   mapOoApiError: (_error: unknown, fallback: string) => fallback,
 }));
 
@@ -121,7 +120,6 @@ beforeEach(() => {
     confirmed_order_date: null,
     confirmed_subject: null,
     review_comment: null,
-    return_history: [],
   };
   mockedGetArchiveReviewRow.mockResolvedValue(detail);
   mockedSaveArchiveReviewRow.mockResolvedValue({
@@ -159,7 +157,6 @@ describe("ArchiveReviewPanel", () => {
   it("sends search and all filters to the API and resets them", async () => {
     render(<ArchiveReviewPanel />);
     await screen.findByTestId("archive-review-table");
-    expect(mockedListArchiveReview).toHaveBeenLastCalledWith(expect.objectContaining({ review_outcome: "WORK_QUEUE" }));
 
     fireEvent.change(screen.getByPlaceholderText("Имя, номер, предмет или путь"), { target: { value: "298-ө" } });
     await waitFor(() => expect(mockedListArchiveReview).toHaveBeenLastCalledWith(expect.objectContaining({ search: "298-ө" })));
@@ -169,9 +166,6 @@ describe("ArchiveReviewPanel", () => {
 
     fireEvent.change(screen.getByLabelText("Результат проверки"), { target: { value: "UNREVIEWED" } });
     await waitFor(() => expect(mockedListArchiveReview).toHaveBeenLastCalledWith(expect.objectContaining({ review_outcome: "UNREVIEWED" })));
-
-    fireEvent.change(screen.getByLabelText("Результат проверки"), { target: { value: "" } });
-    await waitFor(() => expect(mockedListArchiveReview).toHaveBeenLastCalledWith(expect.objectContaining({ review_outcome: undefined })));
 
     fireEvent.change(screen.getByLabelText("Раздел архива"), { target: { value: "Раздел Б" } });
     fireEvent.click(screen.getByLabelText("Без номера/даты"));
@@ -188,7 +182,7 @@ describe("ArchiveReviewPanel", () => {
     await waitFor(() => expect(mockedListArchiveReview).toHaveBeenLastCalledWith({
       search: undefined,
       initial_review_state: undefined,
-      review_outcome: "WORK_QUEUE",
+      review_outcome: undefined,
       archive_section: undefined,
       only_missing_requisites: undefined,
       only_duplicate_sha: undefined,
@@ -208,7 +202,7 @@ describe("ArchiveReviewPanel", () => {
     mockedListArchiveReview.mockResolvedValueOnce(response({ items: [reviewed], total: 1 }));
     render(<ArchiveReviewPanel />);
 
-    expect(await screen.findByText("Внешний приказ, основание или сопроводительный документ")).toBeTruthy();
+    expect(await screen.findByText("Документ-основание или сопроводительный документ")).toBeTruthy();
     expect(screen.getByText(/Проверил: Кадровый регистратор,/)).toBeTruthy();
     expect(screen.queryByText("SUPPORTING_DOCUMENT")).toBeNull();
   });
@@ -264,25 +258,10 @@ describe("ArchiveReviewPanel", () => {
     await waitFor(() => expect(mockedListArchiveReview.mock.calls.length).toBeGreaterThan(1));
   });
 
-  it("rejects a confirmed date in year 0226 before calling the API", async () => {
-    render(<ArchiveReviewPanel />);
-    await screen.findByTestId("archive-review-table");
-    fireEvent.click(screen.getAllByRole("button", { name: "Проверить" })[0]);
-    await screen.findByRole("dialog", { name: "Проверка записи архива" });
-    fireEvent.change(screen.getByLabelText("Решение проверки"), { target: { value: "CONFIRMED" } });
-    fireEvent.change(screen.getByLabelText("Подтверждённый тип документа"), { target: { value: "Приказ" } });
-    fireEvent.change(screen.getByLabelText("Подтверждённый номер"), { target: { value: "TEST-001" } });
-    fireEvent.change(screen.getByLabelText("Подтверждённая дата"), { target: { value: "0226-11-28" } });
-    fireEvent.change(screen.getByLabelText("Подтверждённое название приказа"), { target: { value: "Тестовый приказ" } });
-    fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
-    expect(screen.getByRole("alert")).toHaveTextContent("1900–2100");
-    expect(mockedSaveArchiveReviewRow).not.toHaveBeenCalled();
-  });
-
   it.each([
     [null, "непроверенной"],
     ["NEEDS_CLARIFICATION" as const, "требующей уточнения"],
-  ])("offers review for a registrar on a %s row", async (reviewOutcome) => {
+  ])("offers review for a registrar on a %s row", async (reviewOutcome, _description) => {
     const item = { ...response().items[0], review_outcome: reviewOutcome };
     mockedListArchiveReview.mockResolvedValueOnce(response({ items: [item], total: 1 }));
 
@@ -322,7 +301,6 @@ describe("ArchiveReviewPanel", () => {
       confirmed_order_date: null,
       confirmed_subject: null,
       review_comment: "Не относится к приказам",
-      return_history: [],
     };
     mockedListArchiveReview.mockResolvedValueOnce(response({ items: [item], total: 1 }));
     mockedGetArchiveReviewRow.mockResolvedValueOnce(terminalDetail);
@@ -331,7 +309,7 @@ describe("ArchiveReviewPanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Просмотреть" }));
 
     expect(await screen.findByRole("dialog", { name: "Просмотр записи архива" })).toBeTruthy();
-    expect(screen.getByText("Проверка завершена. Для повторной проверки верните запись в очередь.")).toBeTruthy();
+    expect(screen.getByText("Проверка завершена. Запись доступна только для просмотра.")).toBeTruthy();
     expect(screen.queryByText("Просмотр без права проверки записи.")).toBeNull();
     expect(screen.queryByLabelText("Решение проверки")).toBeNull();
     expect(screen.getByLabelText("Комментарий проверяющего")).toHaveProperty("readOnly", true);

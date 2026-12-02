@@ -26,8 +26,18 @@ export type WorkspaceSummary = {
   stage: string;
   submitting_org_unit_id: number;
   record_creator_user_id: number;
+  creation_actor_user_id?: number | null;
   content_author_reference: string;
   content_author_type: string;
+  initiator_type?: string | null;
+  initiator_reference?: string | null;
+  initiator_display_name?: string | null;
+  content_author_display_name?: string | null;
+  submitting_org_unit_name?: string | null;
+  content_author_position?: string | null;
+  initiator_position?: string | null;
+  record_creator_display_name?: string | null;
+  record_creator_position?: string | null;
   proposed_title: string | null;
   submitted_at: string;
   accepted_at: string | null;
@@ -155,6 +165,7 @@ export type BilingualReconciliation = {
 
 export type WorkspaceDetail = {
   workspace: WorkspaceSummary;
+  can_edit?: boolean;
   blocks: DraftBlock[];
   provenance: ProvenanceSummary[];
   clarifications: Clarification[];
@@ -176,6 +187,12 @@ export type WorkspaceListResponse = {
 };
 
 export type DocumentSummary = {
+  registration_number?: string | null;
+  registration_date?: string | null;
+  signed_at?: string | null;
+  registered_at?: string | null;
+  published_at?: string | null;
+  effective_date?: string | null;
   document_id: number;
   workspace_id: number;
   document_kind: string;
@@ -280,6 +297,7 @@ export type PromotionSummary = {
 };
 
 export type DocumentDetail = {
+  can_register?: boolean;
   document: DocumentSummary;
   current_version: DocumentVersion | null;
   promotion: PromotionSummary | null;
@@ -469,5 +487,6 @@ export type OperationalOrdersPermissions = {
   assign_signing_authority?: boolean;
   mark_ready_for_signature?: boolean;
   return_from_signature?: boolean;
+  sign_document?: boolean;
   archive_review?: boolean;
 };

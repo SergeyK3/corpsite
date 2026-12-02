@@ -12,6 +12,8 @@ import type {
   PprRelativeRecordResponse,
   PprTrainingRecordResponse,
 } from "../_lib/pprQueryTypes";
+import { formatPprDate, relationshipTypeLabel } from "../_lib/pprCardPresentation";
+import PersonnelCardTable from "./PersonnelCardTable";
 
 import {useEducationProgramKinds,programKindOptions} from "../_lib/educationProgramKinds";
 
@@ -147,7 +149,16 @@ export default function PprCardVersionedSectionEditor({
     {error ? <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p> : null}
     {editing === undefined && voiding === null ? <>
       <div className="flex flex-wrap gap-2"><button type="button" className="rounded border px-3 py-1 text-sm" onClick={startCreate}>Добавить запись</button></div>
-      {active.map((record) => record.record_id != null ? <div key={record.record_id} className="flex flex-wrap items-center gap-2 text-sm">
+      {section === "relatives" ? <PersonnelCardTable columns={["ФИО", "Степень родства", "Дата рождения", "Организация", "Адрес", "Примечание", "Статус"]}
+        rows={(active as PprRelativeRecordResponse[]).map((record, index) => ({ key: record.record_id ?? index,
+          cells: [record.full_name, record.relationship_label || relationshipTypeLabel(record.relationship_type),
+            record.birth_date ? formatPprDate(record.birth_date, "day") : "—", record.organization_name || "—",
+            record.residence_address || "—", record.notes || "—", record.lifecycle_status],
+          actions: record.record_id != null ? <>
+            <button type="button" className="whitespace-nowrap text-blue-700 underline" onClick={() => startEdit(record)}>Изменить</button>
+            <button type="button" className="whitespace-nowrap text-red-700 underline" onClick={() => { setError(null); setVoiding(record); }}>Удалить</button>
+          </> : null,
+        }))} empty="Записей пока нет." testId="ppr-relatives-editor-table" /> : active.map((record) => record.record_id != null ? <div key={record.record_id} className="flex flex-wrap items-center gap-2 text-sm">
         <span>Запись #{record.record_id}</span><button type="button" className="rounded border px-2 py-1" onClick={() => startEdit(record)}>Редактировать</button><button type="button" className="rounded border border-red-300 px-2 py-1 text-red-700" onClick={() => { setError(null); setVoiding(record); }}>Удалить</button>
       </div> : null)}
     </> : null}
@@ -155,6 +166,6 @@ export default function PprCardVersionedSectionEditor({
       {FIELDS[section].map((field) => <label key={field.key} className="text-sm">{field.label}{field.required ? " *" : ""}{field.options ? <select aria-label={field.label} value={values[field.key] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} className="mt-1 block w-full rounded border bg-white p-1 dark:bg-zinc-950"><option value="">Не выбрано</option>{(field.key === "education_kind" ? programKindOptions(programKinds.items, editing && "education_kind" in editing ? editing.education_kind : undefined, editing && "education_kind_name_ru" in editing ? String(editing.education_kind_name_ru || "") : undefined) : field.options).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select> : <input type={field.type ?? "text"} value={values[field.key] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} className="mt-1 block w-full rounded border bg-white p-1 dark:bg-zinc-950" />}</label>)}
       <div className="sm:col-span-2 flex gap-2"><button type="button" className="rounded border border-blue-500 bg-blue-600 px-3 py-1 text-sm text-white disabled:opacity-50" disabled={saving} onClick={() => void save()}>{saving ? "Сохранение…" : "Сохранить"}</button><button type="button" className="rounded border px-3 py-1 text-sm" disabled={saving} onClick={cancel}>Отмена</button></div>
     </div> : null}
-    {voiding ? <div className="space-y-2"><p className="text-sm">Удаление аннулирует запись и сохраняется в истории.</p><label className="block text-sm">Причина удаления *<textarea value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1 block w-full rounded border bg-white p-1 dark:bg-zinc-950" /></label><div className="flex gap-2"><button type="button" disabled={saving} className="rounded border border-red-500 px-3 py-1 text-sm text-red-700" onClick={() => void confirmVoid()}>Удалить</button><button type="button" disabled={saving} className="rounded border px-3 py-1 text-sm" onClick={cancel}>Отмена</button></div></div> : null}
+    {voiding ? <div className="space-y-2"><p className="text-sm">Удалить запись «{String((voiding as PprRelativeRecordResponse).full_name ?? `#${voiding.record_id}`)}»? Удаление аннулирует запись и сохраняется в истории.</p><label className="block text-sm">Причина удаления *<textarea value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1 block w-full rounded border bg-white p-1 dark:bg-zinc-950" /></label><div className="flex gap-2"><button type="button" disabled={saving} className="rounded border border-red-500 px-3 py-1 text-sm text-red-700" onClick={() => void confirmVoid()}>Удалить</button><button type="button" disabled={saving} className="rounded border px-3 py-1 text-sm" onClick={cancel}>Отмена</button></div></div> : null}
   </div>;
 }

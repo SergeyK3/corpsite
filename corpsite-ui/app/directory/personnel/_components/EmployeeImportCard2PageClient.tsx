@@ -24,6 +24,7 @@ import EmployeeAccountSections from "../../employees/_components/EmployeeAccount
 import { getEmployeeImportCard2Optional, listNormalizedRecords, type EmployeeImportCard2Detail } from "../_lib/importApi.client";
 import { runActiveEmployeePersonCardPreflight, runPersonLinkPreflight, type ActiveEmployeePersonCardPreflight } from "../_lib/personnelMigrationApi.client";
 import ActiveEmployeePersonCardDialog from "./ActiveEmployeePersonCardDialog";
+import ConfirmEmployeeIinAction from "./ConfirmEmployeeIinAction";
 
 type Props = {
   employeeId: string;
@@ -84,7 +85,7 @@ export default function EmployeeImportCard2PageClient({ employeeId }: Props) {
     void loadShell();
   }, [loadShell]);
 
-  React.useEffect(() => { void apiAuthMe().then((me) => setCanLinkPerson(me.has_hr_enrollment_manager === true)).catch(() => setCanLinkPerson(false)); }, []);
+  React.useEffect(() => { void apiAuthMe().then((me) => setCanLinkPerson(me.has_hr_enrollment_manager === true || me.is_privileged === true)).catch(() => setCanLinkPerson(false)); }, []);
 
   async function openPersonLink() {
     setPersonLinkError(null);
@@ -186,6 +187,9 @@ export default function EmployeeImportCard2PageClient({ employeeId }: Props) {
                     setAssignmentRefreshToken((t) => t + 1);
                   }}
                 />
+                {employee.person_id == null && canLinkPerson ? (
+                  <ConfirmEmployeeIinAction employeeId={Number(employeeId)} onCreatePerson={() => void openPersonLink()} />
+                ) : null}
               </EmployeeImportCardSection>
 
               <EmployeeImportCardSection

@@ -320,7 +320,9 @@ export default function OperationalOrdersPageClient() {
         <>
           <ExportExcelButton load={loadExcel} filename="Производственные_проекты.xlsx" disabled={loading || !!error} />
           <p className="text-xs text-zinc-500">Всего: {total}</p>
-          <WorkspacesTable items={workspaces} loading={loading} />
+          <WorkspacesTable items={workspaces} loading={loading} onSaved={detail =>
+            setWorkspaces(current => current.map(item => item.workspace_id === detail.workspace.workspace_id
+              ? { ...item, ...detail.workspace } : item))} />
         </>
       ) : (
         <>

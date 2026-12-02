@@ -55,7 +55,7 @@ describe("OperationalOrdersPageClient archive-review tab", () => {
     render(<OperationalOrdersPageClient />);
 
     expect(await screen.findByRole("tab", { name: "Рабочие проекты" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Приказы" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Официальные документы" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Архив на проверке", selected: true })).toBeTruthy();
     expect(await screen.findByTestId("archive-review-no-batch")).toBeTruthy();
     expect(screen.queryByTestId("org-filters")).toBeNull();

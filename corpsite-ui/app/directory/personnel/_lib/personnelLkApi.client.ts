@@ -17,7 +17,91 @@ export type PersonnelLkRegistryItem = {
   rate: number | string | null;
   status: string;
   application_status: string | null;
+  is_test_marked?: boolean;
 };
+
+export type TestEmployeeCleanupPreview = {
+  employee_id: number;
+  person_id: number | null;
+  full_name: string;
+  login: string | null;
+  is_test_marked: boolean;
+  counts: Record<string, number>;
+  retained_counts: Record<string, number>;
+  blockers: string[];
+  blocker_groups?: Array<{ table: string; count: number; columns: string[];
+    related_ids?: { workspace_ids?: number[]; document_ids?: number[];
+      promotion_ids?: number[]; grant_ids?: number[] } }>;
+  can_delete: boolean;
+  snapshot_hash: string;
+  file_count: number;
+  personnel_orders?: Array<{
+    order_id: number;
+    order_number: string | null;
+    order_date: string | null;
+    order_type_code: string;
+    status: string;
+    item_count: number;
+    employees: Array<{ employee_id: number | null; full_name: string | null }>;
+    signed_copy_count: number;
+    attachment_count: number;
+    acknowledgement_count: number;
+    snapshot_hash: string;
+    is_test_marked: boolean;
+    marker_id?: number | null;
+  }>;
+  history_actions?: Array<{ code: string; count: number }>;
+};
+
+export type TestEmployeeCleanupResult = {
+  deletion_id: string;
+  employee_id: number;
+  full_name: string;
+  deleted_counts: Record<string, number>;
+  retained_counts: Record<string, number>;
+  file_cleanup: { completed: number; pending: number; deleted_files: number };
+};
+
+async function testEmployeeCommand<T>(employeeId: number, suffix: string, method: "GET" | "POST", body?: object): Promise<T> {
+  const url = resolveApiUrl(`${PERSONNEL_LK_API_PATH}/test-employees/${employeeId}/${suffix}`);
+  const response = await fetch(url, {
+    method,
+    headers: buildHeaders({ Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) }),
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+  if (!response.ok) throw toApiError(response.status, await readJsonSafe(response), { method, url });
+  return await response.json() as T;
+}
+
+export function previewTestEmployeeCleanup(employeeId: number): Promise<TestEmployeeCleanupPreview> {
+  return testEmployeeCommand(employeeId, "preview", "GET");
+}
+
+export function markTestEmployee(employeeId: number, evidence: string, confirmedName: string): Promise<{ marker_id: number }> {
+  return testEmployeeCommand(employeeId, "mark", "POST", { evidence, confirmed_name: confirmedName });
+}
+
+export function markTestPersonnelOrder(employeeId: number, orderId: number, evidence: string | null,
+  confirmedNumber: string, snapshotHash: string): Promise<{ marker_id: number }> {
+  const url = resolveApiUrl(`${PERSONNEL_LK_API_PATH}/test-employees/${employeeId}/orders/${orderId}/mark`);
+  return fetch(url, {
+    method: "POST",
+    headers: buildHeaders({ Accept: "application/json", "Content-Type": "application/json" }),
+    body: JSON.stringify({ evidence, confirmed_number: confirmedNumber,
+      expected_snapshot_hash: snapshotHash, confirmed_test_origin: true }),
+    cache: "no-store",
+  }).then(async (response) => {
+    if (!response.ok) throw toApiError(response.status, await readJsonSafe(response), { method: "POST", url });
+    return await response.json() as { marker_id: number };
+  });
+}
+
+export function deleteTestEmployee(employeeId: number, snapshotHash: string): Promise<TestEmployeeCleanupResult> {
+  return testEmployeeCommand(employeeId, "delete", "POST", {
+    confirmation: "УДАЛИТЬ", expected_snapshot_hash: snapshotHash,
+  });
+}
 
 export type PersonnelLkRegistryResponse = {
   items: PersonnelLkRegistryItem[];

@@ -24,7 +24,7 @@ export default function AuditSections({ audit, provenance }: Props) {
   return (
     <div className="space-y-4">
       <section className="rounded-xl border p-4 dark:border-zinc-800">
-        <h3 className="mb-3 text-sm font-semibold">История рабочего пространства</h3>
+        <h3 className="mb-3 text-sm font-semibold">История проекта</h3>
         {!audit.length ? (
           <p className="text-sm text-zinc-500" data-testid="audit-empty">
             История пока отсутствует
@@ -36,9 +36,8 @@ export default function AuditSections({ audit, provenance }: Props) {
                 <div className="text-sm font-medium">{auditActionLabel(entry.action)}</div>
                 <div className="text-xs text-zinc-500">
                   {formatDateTime(entry.created_at)}
-                  {entry.actor_user_id ? ` · user #${entry.actor_user_id}` : ""}
+                  {entry.actor_user_id ? ` · пользователь № ${entry.actor_user_id}` : ""}
                 </div>
-                <div className="text-[10px] text-zinc-400">{entry.action}</div>
                 <TechnicalDetails data={entry} />
               </li>
             ))}
@@ -49,16 +48,15 @@ export default function AuditSections({ audit, provenance }: Props) {
       <section className="rounded-xl border p-4 dark:border-zinc-800">
         <h3 className="mb-3 text-sm font-semibold">Происхождение текста</h3>
         {!provenance.length ? (
-          <p className="text-sm text-zinc-500">Записей provenance нет</p>
+          <p className="text-sm text-zinc-500">Записей пока нет</p>
         ) : (
           <ol className="space-y-3">
             {provenance.map((entry) => (
               <li key={entry.provenance_id} className="rounded-lg border px-3 py-2 dark:border-zinc-700">
                 <div className="text-sm font-medium">{provenanceActionLabel(entry.action)}</div>
                 <div className="text-xs text-zinc-500">
-                  {formatDateTime(entry.created_at)} · {entry.locale.toUpperCase()} · block #{entry.draft_block_id}
+                  {formatDateTime(entry.created_at)} · {entry.locale === "ru" ? "Русский" : "Қазақша"}
                 </div>
-                <div className="text-[10px] text-zinc-400">{entry.action}</div>
                 <TechnicalDetails data={entry} />
               </li>
             ))}

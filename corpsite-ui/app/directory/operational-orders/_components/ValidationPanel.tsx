@@ -29,6 +29,21 @@ function groupIssues(issues: ValidationIssue[]) {
   return order.filter((k) => groups[k].length > 0).map((k) => ({ severity: k, items: groups[k] }));
 }
 
+function issueMessage(issue: ValidationIssue): string {
+  const messages: Record<string, string> = {
+    OI009: "Отсутствует русский текст.",
+    OI010: "Отсутствует казахский текст.",
+    OO201: "Отсутствует русский текст.",
+    OO202: "Отсутствует казахский текст.",
+    OO203: "Назначенный переводчик ещё не принял и не завершил перевод.",
+    OO204: "Перевод ещё не завершён.",
+    OO205: "Нужно подтвердить текст русского блока.",
+    OO206: "Нужно подтвердить текст казахского блока.",
+    OO208: "Нужно сверить соответствующие русский и казахский блоки.",
+  };
+  return messages[issue.code] || issue.message;
+}
+
 function issueRow(issue: ValidationIssue) {
   const severity = issue.severity.toUpperCase();
   const tone =
@@ -40,11 +55,10 @@ function issueRow(issue: ValidationIssue) {
 
   return (
     <li key={`${issue.code}-${issue.field_path ?? ""}-${issue.message}`} className={`rounded-lg border px-3 py-2 text-sm ${tone}`}>
-      <div>{issue.message}</div>
-      <div className="mt-1 text-xs opacity-75">
-        {issue.code}
-        {issue.field_path ? ` · ${issue.field_path}` : ""}
-      </div>
+      <div>{issueMessage(issue)}</div>
+      <details className="mt-1 text-xs opacity-75"><summary className="cursor-pointer">Технические сведения</summary>
+        {issue.code}{issue.field_path ? ` · ${issue.field_path}` : ""}
+      </details>
     </li>
   );
 }
@@ -68,8 +82,8 @@ export default function ValidationPanel({
           <h3 className="text-sm font-semibold">{title}</h3>
           <p className="text-xs text-zinc-500" data-testid="validation-summary">
             {validationSummary(validation)}
-            {errorCount ? ` · blockers: ${errorCount}` : ""}
-            {warningCount ? ` · warnings: ${warningCount}` : ""}
+            {errorCount ? ` · ошибок: ${errorCount}` : ""}
+            {warningCount ? ` · предупреждений: ${warningCount}` : ""}
           </p>
         </div>
         <div className="flex items-center gap-2">

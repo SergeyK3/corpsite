@@ -8,9 +8,9 @@ import { buildEmployeeCardHref, buildPersonalCardHref } from "@/lib/employeeCard
 import {
   HR_DOSSIER_MISSING_EMPLOYEE_ID_TOOLTIP,
   OPEN_HR_DOSSIER_CTA,
-  OPEN_PERSONAL_CARD_CTA,
 } from "@/lib/personnelCardTerminology";
 import EmployeeStatusBadge from "./EmployeeStatusBadge";
+import FirstPrimaryAssignmentAction from "./FirstPrimaryAssignmentAction";
 import {
   sortIndicator,
   type EmployeeSortColumn,
@@ -27,15 +27,17 @@ type Props = {
   onChangePage: (nextOffset: number) => void;
   /** HR import journal: single «Открыть» link to /card. */
   showCard2Button?: boolean;
-  /** Staff «Персонал»: one «Открыть» link straight to PPR personal card. */
+  /** Staff «Персонал»: task and selected Person card actions. */
   directPersonalCardNav?: boolean;
+  returnToHref?: string;
   /** Compact columns: ФИО, должность, отделение, статус, ставки, открыть. */
   managementView?: boolean;
-  /** Sysadmin hard-delete on /directory/staff. */
+  /** Guarded test-data cleanup for SYSADMIN on /directory/staff. */
   showAdminDelete?: boolean;
   deletingEmployeeId?: string | null;
   onDeleteEmployee?: (item: EmployeeListItem) => void;
   onCorrectEmployeeStatus?: (item: EmployeeListItem) => void;
+  onFirstPrimaryAssignment?: () => void;
   /** Staff «Персонал»: server-side sort via column headers. */
   sortable?: boolean;
   sortColumn?: EmployeeSortColumn | null;
@@ -86,32 +88,17 @@ function getPersonId(it: any): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-function PersonalCardOpenAction({ item }: { item: any }) {
-  const personId = getPersonId(item);
+function StaffTasksAction({ item }: { item: any }) {
   const employeeId = getEmployeeId(item);
-
-  if (personId != null) {
-    return (
-      <Link
-        href={buildPersonalCardHref({ personId })}
-        title={OPEN_PERSONAL_CARD_CTA}
-        aria-label={OPEN_PERSONAL_CARD_CTA}
-        className={actionLinkClass}
-      >
-        Открыть
-      </Link>
-    );
-  }
-
   if (employeeId) {
     return (
       <Link
-        href={buildEmployeeCardHref(employeeId)}
-        title={OPEN_PERSONAL_CARD_CTA}
-        aria-label={OPEN_PERSONAL_CARD_CTA}
+        href="/tasks"
+        title="Задачи"
+        aria-label="Задачи"
         className={actionLinkClass}
       >
-        Открыть
+        Задачи
       </Link>
     );
   }
@@ -125,10 +112,21 @@ function PersonalCardOpenAction({ item }: { item: any }) {
         aria-label={HR_DOSSIER_MISSING_EMPLOYEE_ID_TOOLTIP}
         className={actionDisabledClass}
       >
-        Открыть
+        Задачи
       </button>
     </span>
   );
+}
+
+function PersonalCardLink({ item, returnToHref }: { item: any; returnToHref?: string }) {
+  const personId = getPersonId(item);
+  if (personId == null) {
+    return <span className="inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400" title="У сотрудника нет связи с Person. Обратитесь в отдел кадров.">
+      <button type="button" disabled aria-label="Личная карточка недоступна: нет связи с Person" className={actionDisabledClass}>ЛК</button>
+      <span>Нет связи с личной карточкой</span>
+    </span>;
+  }
+  return <Link href={buildPersonalCardHref({ personId }, { returnTo: returnToHref })} title="Личная карточка" aria-label="Личная карточка" className={actionLinkClass}>ЛК</Link>;
 }
 
 const sortableHeaderClass =
@@ -188,11 +186,13 @@ export default function EmployeesTable({
   onChangePage,
   showCard2Button = false,
   directPersonalCardNav = false,
+  returnToHref,
   managementView = false,
   showAdminDelete = false,
   deletingEmployeeId = null,
   onDeleteEmployee,
   onCorrectEmployeeStatus,
+  onFirstPrimaryAssignment,
   sortable = false,
   sortColumn = null,
   sortOrder = null,
@@ -200,7 +200,7 @@ export default function EmployeesTable({
 }: Props) {
   const page = Math.floor(offset / limit) + 1;
   const pages = Math.max(1, Math.ceil(Math.max(total, 1) / limit));
-  const colSpan = managementView ? 7 : 9;
+  const colSpan = managementView ? (showAdminDelete ? 8 : 7) : 9;
   const canSort = sortable && !!onSortColumn;
 
   const thClass =
@@ -233,6 +233,7 @@ export default function EmployeesTable({
                   Таб. №
                 </th>
               ) : null}
+              {managementView && showAdminDelete ? <th className={`w-[110px] ${thClass}`}>ID сотрудника</th> : null}
               {headerCell("ФИО", "fio", `min-w-[300px] ${thClass}`)}
               {!managementView ? null : headerCell("Должность", "position", `min-w-[220px] ${thClass}`)}
               {managementView ? <th className={`min-w-[170px] ${thClass}`}>Тип</th> : null}
@@ -283,9 +284,15 @@ export default function EmployeesTable({
                         {employeeId || "—"}
                       </td>
                     ) : null}
+                    {managementView && showAdminDelete ? (
+                      <td className="px-3 py-1.5 text-[13px] tabular-nums">{employeeId || "—"}</td>
+                    ) : null}
 
                     <td className="px-3 py-1.5 text-[13px] leading-4 text-zinc-900 dark:text-zinc-50">
                       {fio}
+                      {showAdminDelete && it.is_test_marked === true ? (
+                        <span className="ml-2 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">Тестовая запись</span>
+                      ) : null}
                     </td>
 
                     {managementView ? (
@@ -345,7 +352,13 @@ export default function EmployeesTable({
                           </button>
                         ) : null}
                         {directPersonalCardNav ? (
-                          <PersonalCardOpenAction item={it} />
+                          <>
+                            <StaffTasksAction item={it} />
+                            {employeeId ? <Link href={buildEmployeeCardHref(employeeId)} title={OPEN_HR_DOSSIER_CTA} className={actionLinkClass}>
+                              Кадровое досье
+                            </Link> : null}
+                            <PersonalCardLink item={it} returnToHref={returnToHref} />
+                          </>
                         ) : null}
                         {managementView && directPersonalCardNav && !!employeeId && onCorrectEmployeeStatus ? (
                           <button
@@ -354,8 +367,11 @@ export default function EmployeesTable({
                             className={actionStatusCorrectionClass}
                             data-testid={`employee-status-correction-open-${employeeId}`}
                           >
-                            Исправить статус
+                            Исправить
                           </button>
+                        ) : null}
+                        {managementView && directPersonalCardNav && onFirstPrimaryAssignment ? (
+                          <FirstPrimaryAssignmentAction item={it} onChanged={onFirstPrimaryAssignment} />
                         ) : null}
                         {!directPersonalCardNav && !showCard2Button && !!employeeId ? (
                           <button
@@ -379,12 +395,13 @@ export default function EmployeesTable({
                         {showAdminDelete && !!employeeId && onDeleteEmployee ? (
                           <button
                             type="button"
-                            aria-label={`Удалить ${fio}`}
+                            aria-label={`Удалить тестовые данные сотрудника ${fio}`}
                             className={actionDeleteClass}
                             disabled={loading || deletingEmployeeId === employeeId}
                             onClick={() => onDeleteEmployee(it as EmployeeListItem)}
+                            data-testid={`staff-test-cleanup-${employeeId}`}
                           >
-                            {deletingEmployeeId === employeeId ? "…" : "Удалить"}
+                            {deletingEmployeeId === employeeId ? "Загрузка…" : "Удалить тестовые данные"}
                           </button>
                         ) : null}
                       </div>

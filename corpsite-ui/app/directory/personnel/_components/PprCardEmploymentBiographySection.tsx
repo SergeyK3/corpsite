@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import PersonnelCardTable from "./PersonnelCardTable";
 
 import {
   createExternalEmployment,
@@ -31,7 +32,7 @@ type Props = {
   active: PprExternalEmploymentRecordResponse[];
   superseded: PprExternalEmploymentRecordResponse[];
   voided: PprExternalEmploymentRecordResponse[];
-  route: PprEmploymentBiographyRoute;
+  route?: PprEmploymentBiographyRoute;
   editable?: boolean;
   onMutated?: () => void | Promise<void>;
 };
@@ -68,56 +69,15 @@ function StaleRefreshAction({
   );
 }
 
-function EmploymentRecordCard({ record }: { record: PprExternalEmploymentRecordResponse }) {
-  const title =
-    record.record_kind === PPR_EXTERNAL_EMPLOYMENT_RECORD_KIND_EPISODE
-      ? record.employer_name || "Работодатель не указан"
-      : externalEmploymentRecordKindLabel(record.record_kind);
-
-  return (
-    <div
-      className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-800"
-      data-testid={`emp-bio-record-${record.record_id ?? "unknown"}`}
-    >
-      <div className="font-medium text-zinc-900 dark:text-zinc-50">{title}</div>
-      <dl className="mt-2 grid gap-1 text-xs text-zinc-600 dark:text-zinc-400 sm:grid-cols-2">
-        <div>
-          <dt className="inline">Вид: </dt>
-          <dd className="inline">{externalEmploymentRecordKindLabel(record.record_kind)}</dd>
-        </div>
-        {record.position_title ? (
-          <div>
-            <dt className="inline">Должность: </dt>
-            <dd className="inline">{record.position_title}</dd>
-          </div>
-        ) : null}
-        {record.department_name ? (
-          <div>
-            <dt className="inline">Подразделение: </dt>
-            <dd className="inline">{record.department_name}</dd>
-          </div>
-        ) : null}
-        {record.record_kind === PPR_EXTERNAL_EMPLOYMENT_RECORD_KIND_EPISODE ? (
-          <div>
-            <dt className="inline">Период: </dt>
-            <dd className="inline">
-              {formatPersonnelDateRange(record.started_at, record.ended_at, { precision: "year" })}
-            </dd>
-          </div>
-        ) : null}
-        {record.notes ? (
-          <div className="sm:col-span-2">
-            <dt className="inline">Примечание: </dt>
-            <dd className="inline">{record.notes}</dd>
-          </div>
-        ) : null}
-        <div>
-          <dt className="inline">Статус: </dt>
-          <dd className="inline">{record.lifecycle_status}</dd>
-        </div>
-      </dl>
-    </div>
-  );
+function EmploymentRecordTable({ records, actions }: { records: PprExternalEmploymentRecordResponse[];
+  actions?: (record: PprExternalEmploymentRecordResponse) => React.ReactNode }) {
+  return <PersonnelCardTable columns={["Вид записи", "Организация", "Подразделение", "Должность", "Период", "Примечание", "Статус"]}
+    rows={records.map((record, index) => ({ key: record.record_id ?? index, testId: `emp-bio-record-${record.record_id ?? "unknown"}`,
+      cells: [externalEmploymentRecordKindLabel(record.record_kind), record.employer_name || "—", record.department_name || "—",
+        record.position_title || "—", record.record_kind === PPR_EXTERNAL_EMPLOYMENT_RECORD_KIND_EPISODE
+          ? formatPersonnelDateRange(record.started_at, record.ended_at, { precision: "year" }) : "—",
+        record.notes || "—", record.lifecycle_status], actions: actions?.(record) }))}
+    empty="Нет действующих записей." actionColumn={Boolean(actions)} testId="ppr-employment-records-table" />;
 }
 
 function CollapsibleGroup({
@@ -142,14 +102,7 @@ function CollapsibleGroup({
         {title} ({records.length})
       </button>
       {open ? (
-        <div className="space-y-2">
-          {records.map((record) => (
-            <EmploymentRecordCard
-              key={record.record_id ?? `${record.record_kind}-${record.notes}-${record.employer_name}`}
-              record={record}
-            />
-          ))}
-        </div>
+        <EmploymentRecordTable records={records} />
       ) : null}
     </div>
   );
@@ -285,6 +238,7 @@ export default function PprCardEmploymentBiographySection({
   const supersedeCommandIdRef = React.useRef<string | null>(null);
 
   async function handleCreateSubmit() {
+    if (!route) return;
     if (createLoading) return;
     const validation = validateExternalEmploymentFormForSubmit(createForm);
     if (!validation.ok) {
@@ -318,6 +272,7 @@ export default function PprCardEmploymentBiographySection({
   }
 
   async function handleVoidSubmit() {
+    if (!route) return;
     if (voidLoading || !voidTarget?.record_id || !voidTarget.updated_at) return;
     setVoidLoading(true);
     setVoidError(null);
@@ -344,6 +299,7 @@ export default function PprCardEmploymentBiographySection({
   }
 
   async function handleSupersedeSubmit() {
+    if (!route) return;
     if (supersedeLoading || !supersedeTarget?.record_id || !supersedeTarget.updated_at) return;
     const validation = validateExternalEmploymentFormForSubmit(supersedeForm);
     if (!validation.ok) {
@@ -372,24 +328,6 @@ export default function PprCardEmploymentBiographySection({
     } finally {
       setSupersedeLoading(false);
     }
-  }
-
-  if (active.length === 0 && superseded.length === 0 && voided.length === 0 && !showCreate) {
-    return (
-      <div className="space-y-3" data-testid="emp-bio-empty">
-        <p className="text-sm text-zinc-500">Записи трудовой биографии отсутствуют.</p>
-        {editable ? (
-          <button
-            type="button"
-            className="rounded border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700"
-            onClick={() => setShowCreate(true)}
-            data-testid="emp-bio-create-btn"
-          >
-            Добавить запись
-          </button>
-        ) : null}
-      </div>
-    );
   }
 
   return (
@@ -443,43 +381,16 @@ export default function PprCardEmploymentBiographySection({
 
       <div className="space-y-2">
         <h3 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">Действующие записи</h3>
-        {active.length === 0 ? (
-          <p className="text-sm text-zinc-500">Нет действующих записей.</p>
-        ) : (
-          active.map((record) => (
-            <div key={record.record_id ?? record.employer_name} className="space-y-2">
-              <EmploymentRecordCard record={record} />
-              {editable && record.record_id != null ? (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700"
-                    onClick={() => {
-                      setSupersedeTarget(record);
-                      setSupersedeForm(EMPTY_FORM);
-                      setSupersedeError(null);
-                    }}
-                    data-testid={`emp-bio-supersede-btn-${record.record_id}`}
-                  >
-                    Заменить
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700"
-                    onClick={() => {
-                      setVoidTarget(record);
-                      setVoidReason("");
-                      setVoidError(null);
-                    }}
-                    data-testid={`emp-bio-void-btn-${record.record_id}`}
-                  >
-                    Аннулировать
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ))
-        )}
+        <EmploymentRecordTable records={active} actions={editable ? (record) => record.record_id != null ? <>
+          <button type="button" className="rounded border px-2 py-1 text-xs" data-testid={`emp-bio-supersede-btn-${record.record_id}`}
+            onClick={() => { setSupersedeTarget(record); setSupersedeForm({ ...EMPTY_FORM,
+              record_kind: record.record_kind, employer_name: record.employer_name ?? "", department_name: record.department_name ?? "",
+              position_title: record.position_title ?? "", started_at: record.started_at ?? "", ended_at: record.ended_at ?? "",
+              notes: record.notes ?? "" }); setSupersedeError(null); }}>Изменить</button>
+          <button type="button" className="rounded border px-2 py-1 text-xs" data-testid={`emp-bio-void-btn-${record.record_id}`}
+            onClick={() => { if (!window.confirm(`Аннулировать запись «${record.employer_name || record.record_id}»?`)) return;
+              setVoidTarget(record); setVoidReason(""); setVoidError(null); }}>Удалить</button>
+        </> : null : undefined} />
       </div>
 
       <CollapsibleGroup title="Заменённые записи" records={superseded} />

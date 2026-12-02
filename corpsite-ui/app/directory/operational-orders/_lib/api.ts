@@ -30,6 +30,36 @@ export { mapOperationalOrdersApiError } from "./errors";
 export const OO_BASE_PATH = "/directory/operational-orders";
 export const OO_API_PREFIX = "/api/operational-orders";
 
+export type MemoOrderSources = {
+  order_result_id: number;
+  regulation_result_id: number;
+  order_file_name: string;
+  regulation_file_name: string;
+  order_sha256: string;
+  regulation_sha256: string;
+  task_id: number | null;
+  memo_id: number | null;
+  source_memo_id: number | null;
+};
+
+export function getMemoOrderSources(workspaceId: number): Promise<MemoOrderSources> {
+  return requestJson(`/api/internal-memo-task-results/order-workspaces/${workspaceId}/sources`);
+}
+
+export async function downloadMemoOrderSource(workspaceId: number, kind: "order" | "regulation", fileName: string): Promise<void> {
+  const response = await fetch(resolveApiUrl(`/api/internal-memo-task-results/order-workspaces/${workspaceId}/sources/${kind}/file`), {
+    headers: buildHeaders() as Record<string, string>, cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Исходный файл недоступен");
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click(); link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
 type RequestOptions = {
   method?: string;
   body?: unknown;
@@ -128,6 +158,46 @@ export async function getWorkspace(workspaceId: number): Promise<WorkspaceDetail
   return requestJson(`${OO_API_PREFIX}/draft-workspaces/${workspaceId}`);
 }
 
+export async function acceptWorkspace(workspaceId: number, expectedVersion: number): Promise<WorkspaceDetail> {
+  return requestJson(`${OO_API_PREFIX}/draft-workspaces/${workspaceId}/accept`, {
+    method: "POST",
+    body: { expected_version: expectedVersion },
+  });
+}
+
+export type InitiatingMemoLink = {
+  linked: boolean;
+  can_open: boolean;
+  memo_id?: number;
+  subject?: string;
+};
+
+export async function getInitiatingMemo(workspaceId: number): Promise<InitiatingMemoLink> {
+  return requestJson(`${OO_API_PREFIX}/draft-workspaces/${workspaceId}/initiating-memo`);
+}
+
+export type DraftEditorOptions = {
+  units: Array<{ unit_id: number; name: string }>;
+  people: Array<{ user_id: number; name: string; position_name: string | null; org_unit_id: number | null }>;
+};
+
+export type DraftWorkspaceEdit = {
+  expected_version: number;
+  submitting_org_unit_id: number;
+  initiator_user_id: number;
+  content_author_user_id: number;
+  proposed_title: string;
+  blocks: Array<{ block_id: number; text: string }>;
+};
+
+export async function getDraftEditorOptions(workspaceId: number, q = ""): Promise<DraftEditorOptions> {
+  return requestJson(`${OO_API_PREFIX}/draft-workspaces/${workspaceId}/editor-options${buildQuery({ q })}`);
+}
+
+export async function editWorkspace(workspaceId: number, body: DraftWorkspaceEdit): Promise<WorkspaceDetail> {
+  return requestJson(`${OO_API_PREFIX}/draft-workspaces/${workspaceId}`, { method: "PATCH", body });
+}
+
 export async function listDocuments(params: DocumentListParams = {}): Promise<DocumentListResponse> {
   return requestJson(`${OO_API_PREFIX}/documents${buildQuery(params)}`);
 }
@@ -189,11 +259,24 @@ export async function patchBlockEffectiveText(
   });
 }
 
+export async function addDraftBlock(
+  workspaceId: number,
+  block: { locale: "ru" | "kk"; block_type: "TITLE" | "BODY"; submitted_text: string; sequence: number; source_type: "SUBMITTED" },
+): Promise<WorkspaceDetail> {
+  return requestJson(`${OO_API_PREFIX}/draft-workspaces/${workspaceId}/blocks`, { body: block });
+}
+
 export async function validateWorkspace(
   workspaceId: number,
   expectedVersion?: number,
 ): Promise<WorkspaceDetail> {
   return requestJson(`${OO_API_PREFIX}/draft-workspaces/${workspaceId}/validate`, {
+    body: { expected_version: expectedVersion },
+  });
+}
+
+export async function markReadyForEditorial(workspaceId: number, expectedVersion: number): Promise<WorkspaceDetail> {
+  return requestJson(`${OO_API_PREFIX}/draft-workspaces/${workspaceId}/ready-for-editorial`, {
     body: { expected_version: expectedVersion },
   });
 }
@@ -354,6 +437,13 @@ export async function markReadyForSignature(
   });
 }
 
+export async function signOperationalOrder(documentId: number, expectedVersion: number, idempotencyKey: string): Promise<DocumentDetail> {
+  const result = await requestJson<{ document: DocumentDetail }>(`${OO_API_PREFIX}/documents/${documentId}/sign`, {
+    body: { expected_version: expectedVersion, idempotency_key: idempotencyKey },
+  });
+  return result.document;
+}
+
 export async function returnToCreated(
   documentId: number,
   reason: string,
@@ -361,6 +451,86 @@ export async function returnToCreated(
 ): Promise<ReturnToCreatedResult> {
   return requestJson(`${OO_API_PREFIX}/documents/${documentId}/return-to-created`, {
     body: { reason, expected_document_version: expectedDocumentVersion },
+  });
+}
+
+export async function registerDocument(
+  documentId: number,
+  body: {
+    registration_number: string;
+    registration_date: string;
+    expected_document_version: number;
+    reason: string;
+  },
+): Promise<DocumentDetail> {
+  return requestJson(`${OO_API_PREFIX}/documents/${documentId}/register`, { body });
+}
+
+export type PublicationState = {
+  document_id: number;
+  status: string;
+  version: number;
+  organization_id: number;
+  signed_version_id: number | null;
+  issuer_org_unit_id: number | null;
+  issuer_verified_at: string | null;
+  pdf_ready: boolean;
+  pdf_sha256: string | null;
+  effective_date: string | null;
+  attachments: Array<{ id: number; name: string; content_type: string; byte_size: number; sha256: string }>;
+  audience: Array<{
+    id: number;
+    audience_type: string;
+    org_unit_id: number | null;
+    reader_user_id: number | null;
+    revoked_at: string | null;
+  }>;
+};
+
+export function getPublicationState(documentId: number): Promise<PublicationState> {
+  return requestJson(`${OO_API_PREFIX}/documents/${documentId}/publication`);
+}
+
+export async function getServiceOrderFile(documentId: number, attachmentId?: number): Promise<Blob> {
+  const path = attachmentId === undefined
+    ? `${OO_API_PREFIX}/documents/${documentId}/official-pdf`
+    : `${OO_API_PREFIX}/documents/${documentId}/attachments/${attachmentId}/file`;
+  const response = await fetch(resolveApiUrl(path), {
+    headers: buildHeaders() as Record<string, string>, cache: "no-store",
+  });
+  if (!response.ok) {
+    const error = new Error("Не удалось открыть файл") as Error & { status: number };
+    error.status = response.status;
+    throw error;
+  }
+  return response.blob();
+}
+
+export function confirmOrderIssuer(documentId: number, issuerOrgUnitId: number,
+                                   signedVersionId: number, basis: string): Promise<void> {
+  return requestJson(`${OO_API_PREFIX}/documents/${documentId}/issuer-confirmation`, {
+    body: { issuer_org_unit_id: issuerOrgUnitId, signed_version_id: signedVersionId, basis },
+  });
+}
+
+export function addOrderAudience(documentId: number, audienceType: string,
+                                 orgUnitId: number | null, readerUserId: number | null,
+                                 basis: string): Promise<void> {
+  return requestJson(`${OO_API_PREFIX}/documents/${documentId}/audience`, {
+    body: { audience_type: audienceType, org_unit_id: orgUnitId,
+            reader_user_id: readerUserId, basis },
+  });
+}
+
+export function generateOrderPdf(documentId: number): Promise<void> {
+  return requestJson(`${OO_API_PREFIX}/documents/${documentId}/official-pdf/generate`, {
+    method: "POST",
+  });
+}
+
+export function publishOrder(documentId: number, expectedVersion: number): Promise<void> {
+  return requestJson(`${OO_API_PREFIX}/documents/${documentId}/publish`, {
+    body: { expected_version: expectedVersion },
   });
 }
 

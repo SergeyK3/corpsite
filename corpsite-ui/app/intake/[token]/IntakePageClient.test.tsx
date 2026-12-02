@@ -1,3 +1,4 @@
+import { intakeRelativeFixture, intakeEducationFixture, intakeTrainingFixture } from "../_lib/intakeTestFixtures";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
@@ -357,7 +358,7 @@ describe("IntakePageClient", () => {
   it("autosaves a relative relationship selected from the list", async () => {
     const payload = intakeApi.emptyIntakeDraftPayload();
     payload.current_step = "relatives";
-    payload.relatives = [{ relationship: "", full_name: "Иванова Анна", birth_year: "", work_place: "" }];
+    payload.relatives = [intakeRelativeFixture({ relationship: "", full_name: "Иванова Анна", birth_year: "", work_place: "" })];
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
       application_id: 1,
       draft_id: 1,
@@ -397,7 +398,7 @@ describe("IntakePageClient", () => {
   it("shows a saved custom relationship after reopening the session", async () => {
     const payload = intakeApi.emptyIntakeDraftPayload();
     payload.current_step = "relatives";
-    payload.relatives = [{ relationship: "крёстная мать", full_name: "Иванова Анна", birth_year: "", work_place: "" }];
+    payload.relatives = [intakeRelativeFixture({ relationship: "крёстная мать", full_name: "Иванова Анна", birth_year: "", work_place: "" })];
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
       application_id: 1,
       draft_id: 1,
@@ -513,7 +514,7 @@ describe("IntakePageClient", () => {
     expect(await screen.findByLabelText(/Фамилия/i)).toHaveValue("Петров");
     expect(screen.getByLabelText(/Имя/i)).toHaveValue("Пётр");
     expect(screen.getByLabelText(/Отчество/i)).toHaveValue("Петрович");
-    expect(screen.getByLabelText(/Дата рождения/i)).toHaveValue("20.05.1990");
+    expect(screen.getByTestId("intake-birth-date")).toHaveValue("20.05.1990");
   });
 
   it("shows prefilled phone and email on contacts step without re-entry", async () => {
@@ -682,7 +683,7 @@ describe("IntakePageClient", () => {
     const payload = intakeApi.emptyIntakeDraftPayload();
     payload.current_step = "education";
     payload.education = [
-      {
+      intakeEducationFixture({
         education_type: "basic",
         institution: "КазНУ",
         year_from: "2014-09-01",
@@ -690,7 +691,7 @@ describe("IntakePageClient", () => {
         specialty: "",
         qualification: "",
         diploma_number: "",
-      },
+      }),
     ];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
@@ -713,11 +714,11 @@ describe("IntakePageClient", () => {
     expect(within(desktop).getByTestId("intake-education-year-to-0")).toHaveValue("30.06.2018");
   });
 
-  it("shows legacy year-only education values as needing clarification", async () => {
+  it("shows valid year-only education values without a warning", async () => {
     const payload = intakeApi.emptyIntakeDraftPayload();
     payload.current_step = "education";
     payload.education = [
-      {
+      intakeEducationFixture({
         education_type: "basic",
         institution: "КазНУ",
         year_from: "2014",
@@ -725,7 +726,7 @@ describe("IntakePageClient", () => {
         specialty: "",
         qualification: "",
         diploma_number: "",
-      },
+      }),
     ];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
@@ -744,15 +745,15 @@ describe("IntakePageClient", () => {
     expandEducationRow(0);
 
     const desktop = screen.getByTestId("intake-education-desktop-view");
-    expect(within(desktop).getByTestId("intake-education-year-from-0")).toHaveValue("2014 (уточните дату)");
-    expect(within(desktop).getByTestId("intake-education-year-from-0-hint")).toHaveTextContent("ДД.ММ.ГГГГ");
+    expect(within(desktop).getByTestId("intake-education-year-from-0")).toHaveValue("2014");
+    expect(within(desktop).queryByTestId("intake-education-year-from-0-hint")).not.toBeInTheDocument();
   });
 
   it("autosaves edited education date as canonical ISO without day shift", async () => {
     const payload = intakeApi.emptyIntakeDraftPayload();
     payload.current_step = "education";
     payload.education = [
-      {
+      intakeEducationFixture({
         education_type: "basic",
         institution: "КазНУ",
         year_from: "2014-09-01",
@@ -760,7 +761,7 @@ describe("IntakePageClient", () => {
         specialty: "",
         qualification: "",
         diploma_number: "",
-      },
+      }),
     ];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
@@ -810,7 +811,7 @@ describe("IntakePageClient", () => {
   it("loads empty training year without Invalid Date", async () => {
     const payload = intakeApi.emptyIntakeDraftPayload();
     payload.current_step = "training";
-    payload.training = [{ institution: "Центр", year: "", course_name: "Охрана труда", hours: "" }];
+    payload.training = [intakeTrainingFixture({ institution: "Центр", year: "", course_name: "Охрана труда", hours: "" })];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
       application_id: 1,
@@ -836,7 +837,7 @@ describe("IntakePageClient", () => {
     payload.personal.last_name = "Петров";
     payload.current_step = "review";
     payload.education = [
-      {
+      intakeEducationFixture({
         education_type: "basic",
         institution: "КазНУ",
         year_from: "2014-09-01",
@@ -844,10 +845,10 @@ describe("IntakePageClient", () => {
         specialty: "",
         qualification: "",
         diploma_number: "",
-      },
+      }),
     ];
     payload.training = [
-      { institution: "Центр", year: "2021-03-10", course_name: "Охрана труда", hours: "" },
+      intakeTrainingFixture({ institution: "Центр", year: "2021-03-10", course_name: "Охрана труда", hours: "" }),
     ];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
@@ -868,7 +869,7 @@ describe("IntakePageClient", () => {
     expect(screen.getByTestId("intake-review-training-item-0")).toHaveTextContent("10.03.2021");
   });
 
-  it("blocks submit on review step when legacy year-only dates remain", async () => {
+  it("blocks submit on review step when a partial education year remains", async () => {
     const payload = intakeApi.emptyIntakeDraftPayload();
     payload.personal.last_name = "Петров";
     payload.personal.first_name = "Пётр";
@@ -876,15 +877,15 @@ describe("IntakePageClient", () => {
     payload.contacts.mobile_phone = "+77005554433";
     payload.current_step = "review";
     payload.education = [
-      {
+      intakeEducationFixture({
         education_type: "basic",
         institution: "КазНМУ",
-        year_from: "2014",
+        year_from: "201",
         year_to: "2018-06-30",
         specialty: "",
         qualification: "",
         diploma_number: "",
-      },
+      }),
     ];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
@@ -918,15 +919,15 @@ describe("IntakePageClient", () => {
     payload.contacts.mobile_phone = "+77005554433";
     payload.current_step = "review";
     payload.education = [
-      {
+      intakeEducationFixture({
         education_type: "basic",
         institution: "КазНМУ",
-        year_from: "2014",
+        year_from: "201",
         year_to: "2018-06-30",
         specialty: "",
         qualification: "",
         diploma_number: "",
-      },
+      }),
     ];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
@@ -960,15 +961,15 @@ describe("IntakePageClient", () => {
     payload.contacts.mobile_phone = "+77005554433";
     payload.current_step = "review";
     payload.education = [
-      {
+      intakeEducationFixture({
         education_type: "basic",
         institution: "КазНМУ",
-        year_from: "2014",
+        year_from: "201",
         year_to: "2018-06-30",
         specialty: "",
         qualification: "",
         diploma_number: "",
-      },
+      }),
     ];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
@@ -1001,7 +1002,7 @@ describe("IntakePageClient", () => {
     payload.contacts.mobile_phone = "+77005554433";
     payload.current_step = "review";
     payload.education = [
-      {
+      intakeEducationFixture({
         education_type: "basic",
         institution: "КазНМУ",
         year_from: "2014-09-01",
@@ -1009,7 +1010,7 @@ describe("IntakePageClient", () => {
         specialty: "",
         qualification: "",
         diploma_number: "",
-      },
+      }),
     ];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({
@@ -1048,13 +1049,14 @@ describe("IntakePageClient", () => {
 
   it("shows success screen after submit", async () => {
     const payload = intakeApi.emptyIntakeDraftPayload();
+    payload.personal.iin = "900520450019";
     payload.personal.last_name = "Сидоров";
     payload.personal.first_name = "Сидор";
     payload.personal.birth_date = "1990-05-20";
     payload.contacts.mobile_phone = "+77001112233";
     payload.current_step = "review";
     payload.education = [
-      {
+      intakeEducationFixture({
         education_type: "basic",
         institution: "ВУЗ",
         year_from: "2020-09-01",
@@ -1062,7 +1064,7 @@ describe("IntakePageClient", () => {
         specialty: "X",
         qualification: "Y",
         diploma_number: "1",
-      },
+      }),
     ];
 
     vi.spyOn(intakeApi, "openIntakeSession").mockResolvedValue({

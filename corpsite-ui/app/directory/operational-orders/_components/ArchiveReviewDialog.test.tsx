@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getArchiveReviewRow, returnArchiveReviewRow, saveArchiveReviewRow } from "../_lib/api";
+import { getArchiveReviewRow, saveArchiveReviewRow } from "../_lib/api";
 import type { ArchiveReviewDetail } from "../_lib/types";
 import ArchiveReviewDialogView from "./ArchiveReviewDialog";
 
@@ -13,7 +13,6 @@ function ArchiveReviewDialog(props: Omit<ComponentProps<typeof ArchiveReviewDial
 vi.mock("../_lib/api", () => ({
   getArchiveReviewRow: vi.fn(),
   saveArchiveReviewRow: vi.fn(),
-  returnArchiveReviewRow: vi.fn(),
   mapOoApiError: (error: unknown, fallback: string) =>
     typeof error === "object" && error !== null && "status" in error && error.status === 404
       ? "Объект не найден"
@@ -22,7 +21,6 @@ vi.mock("../_lib/api", () => ({
 
 const mockedGet = vi.mocked(getArchiveReviewRow);
 const mockedSave = vi.mocked(saveArchiveReviewRow);
-const mockedReturn = vi.mocked(returnArchiveReviewRow);
 
 const terminalOutcomes: NonNullable<ArchiveReviewDetail["review_outcome"]>[] = [
   "CONFIRMED",
@@ -60,7 +58,6 @@ const detail: ArchiveReviewDetail = {
   confirmed_subject: null,
   review_outcome: null,
   review_comment: null,
-  return_history: [],
   reviewer_display_name: null,
   reviewed_at: null,
   version: 1,
@@ -69,7 +66,6 @@ const detail: ArchiveReviewDetail = {
 beforeEach(() => {
   mockedGet.mockReset();
   mockedSave.mockReset();
-  mockedReturn.mockReset();
   mockedGet.mockResolvedValue(detail);
   mockedSave.mockResolvedValue({ ...detail, review_outcome: "CONFIRMED", version: 2 });
 });
@@ -336,57 +332,11 @@ describe("ArchiveReviewDialog", () => {
 
     render(<ArchiveReviewDialog rowId={10} onClose={vi.fn()} onSaved={vi.fn()} />);
 
-    expect(await screen.findByText("Проверка завершена. Для повторной проверки верните запись в очередь.")).toBeTruthy();
+    expect(await screen.findByText("Проверка завершена. Запись доступна только для просмотра.")).toBeTruthy();
     expect(screen.queryByText("Просмотр без права проверки записи.")).toBeNull();
     expect(screen.queryByLabelText("Решение проверки")).toBeNull();
     expect(screen.queryByRole("button", { name: "Сохранить" })).toBeNull();
     expect(mockedSave).not.toHaveBeenCalled();
-  });
-
-  it("requires a reason and returns a completed review through the dedicated action", async () => {
-    const completed = { ...detail, review_outcome: "CONFIRMED" as const, version: 2 };
-    const onReturned = vi.fn();
-    mockedGet.mockResolvedValueOnce(completed);
-    mockedReturn.mockResolvedValueOnce({ ...completed, review_outcome: null, version: 3 });
-    render(<ArchiveReviewDialog rowId={10} onClose={vi.fn()} onSaved={vi.fn()} onReturned={onReturned} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Вернуть на проверку" }));
-    fireEvent.click(screen.getByRole("button", { name: "Подтвердить возврат" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Укажите причину");
-    expect(mockedReturn).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("Причина возврата"), { target: { value: "  Исправить год приказа  " } });
-    fireEvent.click(screen.getByRole("button", { name: "Подтвердить возврат" }));
-    await waitFor(() => expect(mockedReturn).toHaveBeenCalledWith(10, {
-      expected_version: 2,
-      reason: "Исправить год приказа",
-    }));
-    expect(onReturned).toHaveBeenCalled();
-  });
-
-  it("shows the previous decision and requisites from return history", async () => {
-    mockedGet.mockResolvedValueOnce({
-      ...detail,
-      return_history: [{
-        id: 1,
-        previous_version: 2,
-        previous_review_outcome: "CONFIRMED",
-        previous_confirmed_document_type: "Приказ",
-        previous_confirmed_order_number: "TEST-001",
-        previous_confirmed_order_date: "0226-11-28",
-        previous_confirmed_subject: "Тестовый приказ",
-        previous_review_comment: null,
-        previous_reviewer_user_id: 7,
-        previous_reviewer_display_name: "Проверяющий",
-        previous_reviewed_at: "2026-11-28T08:00:00Z",
-        returned_by_user_id: 7,
-        returned_by_display_name: "Проверяющий",
-        returned_at: "2026-11-28T09:00:00Z",
-        reason: "Исправить год",
-      }],
-    });
-    render(<ArchiveReviewDialog rowId={10} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(await screen.findByLabelText("История возвратов")).toHaveTextContent("Исправить год");
-    expect(screen.getByLabelText("История возвратов")).toHaveTextContent("0226-11-28");
-    expect(screen.getByLabelText("История возвратов")).toHaveTextContent("Проверяющий");
   });
 
   it.each(allOutcomes)("prioritizes missing capability message for outcome %s", async (reviewOutcome) => {
