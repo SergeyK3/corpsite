@@ -74,7 +74,7 @@ export default function PersonnelOrderLifecycleActions({
   const technicalProjectNumber = /^ПРОЕКТ-ЗАЯВЛЕНИЕ-/i.test(String(order.order_number || "").trim());
 
   function openRegistration() {
-    registrationNumberManualRef.current = false;
+    registrationNumberManualRef.current = !technicalProjectNumber && Boolean(String(order.order_number || "").trim());
     setRegistrationNumber(technicalProjectNumber ? "" : String(order.order_number || ""));
     setRegistrationDate(technicalProjectNumber ? "" : String(order.order_date || ""));
     setRegistrationSuggestion(null);

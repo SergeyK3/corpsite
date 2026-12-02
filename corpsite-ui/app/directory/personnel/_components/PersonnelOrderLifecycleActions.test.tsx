@@ -40,6 +40,15 @@ afterEach(() => {
 });
 
 describe("PersonnelOrderLifecycleActions archive buttons", () => {
+  it("keeps an existing book number while showing a suggestion", async () => {
+    render(<PersonnelOrderLifecycleActions
+      order={{...baseOrder, status: "READY_FOR_SIGNATURE"}}
+      itemCount={1} linkedEventCount={0} onChanged={vi.fn()}
+    />);
+    fireEvent.click(screen.getByRole("button", {name: "Зарегистрировать приказ"}));
+    await waitFor(() => expect(screen.getByTestId("registration-number-suggestion")).toHaveTextContent("4-к"));
+    expect(screen.getByRole("textbox", {name: "Номер из книги кадровых приказов"})).toHaveValue("55-К");
+  });
   it("updates the year hint and keeps a manually edited number after a conflict", async () => {
     vi.mocked(registerPersonnelOrder).mockRejectedValueOnce(new Error("Номер уже занят в книге кадровых приказов."));
     render(<PersonnelOrderLifecycleActions
