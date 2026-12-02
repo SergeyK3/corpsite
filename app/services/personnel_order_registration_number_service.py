@@ -1,8 +1,7 @@
-"""Advisory personnel order numbers from the personnel order journal.
+"""Conservative registration hints from a verified personnel-order book series.
 
-The hint never reserves a number. Registration validates it again in its own
-transaction. Existing dated rows, including draft and closed rows, consume a
-number for their year; project and import identifiers do not form a series.
+Only an explicitly confirmed book series can produce a hint. The hint is not
+a reservation; registration checks occupancy again within its transaction.
 """
 from __future__ import annotations
 
@@ -13,10 +12,15 @@ from sqlalchemy import text
 
 from app.db.engine import engine
 from app.db.personnel_order_header_uniqueness import NUMBER_KEY_SQL
+from app.services.personnel_orders_query_service import PersonnelOrderNotFoundError
 
 
 _JOURNAL_NUMBER = re.compile(r"^\s*(?:№\s*)?(?P<sequence>\d+)(?P<series>-[\w/]+)?\s*$", re.UNICODE)
-_DEFAULT_SERIES = "-к"
+_BOOK_TABLE = "public.personnel_order_book_series_confirmations"
+
+
+def series_for_order_type(order_type_code: str) -> str:
+    return "-д" if str(order_type_code or "").upper().startswith("LEAVE.") else "-ж"
 
 
 def _parse(number: str) -> tuple[int, str, int] | None:
@@ -35,40 +39,58 @@ def _year_numbers(conn, year: int) -> list[str]:
     """), {"start_date": date(year, 1, 1), "end_date": date(year + 1, 1, 1)}).scalars())
 
 
-def suggest_registration_number(*, order_date: date, order_id: int | None = None) -> dict:
+def _book_confirmation(conn, *, year: int, series: str) -> dict | None:
+    if conn.execute(text("SELECT to_regclass(:table_name)"), {"table_name": _BOOK_TABLE}).scalar() is None:
+        return None
+    row = conn.execute(text(f"""SELECT max_reserved_number, confirmed_empty, number_width
+        FROM {_BOOK_TABLE} WHERE order_year=:year AND series=:series"""),
+        {"year": year, "series": series}).mappings().one_or_none()
+    return dict(row) if row else None
+
+
+def suggest_registration_number(*, order_date: date, order_id: int) -> dict:
     year = order_date.year
     with engine.connect() as conn:
-        if order_id is not None:
-            exists = conn.execute(text("SELECT 1 FROM public.personnel_orders WHERE order_id=:id AND deleted_at IS NULL"), {"id": order_id}).scalar()
-            if not exists:
-                from app.services.personnel_orders_query_service import PersonnelOrderNotFoundError
-                raise PersonnelOrderNotFoundError(f"Personnel order {order_id} not found.")
+        order_type = conn.execute(text("""SELECT order_type_code FROM public.personnel_orders
+            WHERE order_id=:id AND deleted_at IS NULL"""), {"id": order_id}).scalar_one_or_none()
+        if order_type is None:
+            raise PersonnelOrderNotFoundError(f"Personnel order {order_id} not found.")
+        series = series_for_order_type(order_type)
+        confirmation = _book_confirmation(conn, year=year, series=series)
+        if confirmation is None:
+            return build_number_suggestion(year=year, series=series, numbers=[], confirmation=None)
         numbers = _year_numbers(conn, year)
-    return build_number_suggestion(year=year, numbers=numbers)
+    return build_number_suggestion(year=year, series=series, numbers=numbers, confirmation=confirmation)
 
 
-def build_number_suggestion(*, year: int, numbers: list[str]) -> dict:
-    """Pure series calculation, shared by live hints and synthetic tests."""
-    by_series: dict[str, tuple[set[int], int]] = {}
+def build_number_suggestion(*, year: int, series: str, numbers: list[str],
+                            confirmation: dict | None) -> dict:
+    """Calculate one series only; no confirmation means no suggested number."""
+    if series not in {"-д", "-ж"}:
+        raise ValueError("Unsupported personnel order book series")
+    base = {"year": year, "series": series, "suggested_number": None, "suggestions": [],
+            "available": False, "message": "Полнота книги кадровых приказов за выбранный год не подтверждена. Введите номер вручную."}
+    if confirmation is None:
+        return base
+    book_max = confirmation.get("max_reserved_number")
+    confirmed_empty = confirmation.get("confirmed_empty") is True
+    if confirmed_empty == (book_max is not None):
+        return base
+    used: set[int] = set()
+    width = int(confirmation.get("number_width") or 1)
     for number in numbers:
         parsed = _parse(number)
         if parsed is None:
-            continue
-        sequence, series, width = parsed
-        used, old_width = by_series.get(series, (set(), 0))
-        used.add(sequence)
-        by_series[series] = (used, max(old_width, width))
-    if not by_series:
-        by_series[_DEFAULT_SERIES] = (set(), 1)
-    # Prefer the established кадровая series when present; otherwise use the
-    # most used series, with a stable tie-break. Show all observed series.
-    series_order = sorted(by_series, key=lambda s: (s != _DEFAULT_SERIES, -len(by_series[s][0]), s))
-    suggestions = []
-    for series in series_order:
-        used, width = by_series[series]
-        next_sequence = max(used, default=0) + 1
-        suggestions.append({"series": series, "number": f"{next_sequence:0{width}d}{series}"})
-    return {"year": year, "suggested_number": suggestions[0]["number"], "suggestions": suggestions}
+            continue  # project/import identifiers never define a book series
+        sequence, number_series, number_width = parsed
+        if number_series == series:
+            used.add(sequence)
+            width = max(width, number_width)
+    next_sequence = max(max(used, default=0), int(book_max or 0)) + 1
+    next_number = f"{next_sequence:0{width}d}{series}"
+    return {"year": year, "series": series, "suggested_number": next_number,
+            "suggestions": [{"series": series, "number": next_number}],
+            "available": True, "message": None}
 
 
 def occupied_in_year(conn, *, order_number: str, order_date: date, order_id: int) -> bool:

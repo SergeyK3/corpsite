@@ -855,7 +855,10 @@ export async function registerPersonnelOrder(
 
 export type PersonnelOrderRegistrationNumberSuggestion = {
   year: number;
-  suggested_number: string;
+  series: "-д" | "-ж";
+  available: boolean;
+  suggested_number: string | null;
+  message: string | null;
   suggestions: Array<{ series: string; number: string }>;
 };
 

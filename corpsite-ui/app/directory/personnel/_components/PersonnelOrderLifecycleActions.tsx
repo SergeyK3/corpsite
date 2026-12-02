@@ -94,9 +94,11 @@ export default function PersonnelOrderLifecycleActions({
     void getPersonnelOrderRegistrationNumberSuggestion(order.order_id, registrationDate)
       .then((suggestion) => {
         if (cancelled) return;
-        setRegistrationSuggestion(suggestion);
-        setRegistrationSuggestionError(null);
-        if (!registrationNumberManualRef.current) setRegistrationNumber(suggestion.suggested_number);
+        setRegistrationSuggestion(suggestion.available ? suggestion : null);
+        setRegistrationSuggestionError(suggestion.available ? null : suggestion.message);
+        if (suggestion.available && suggestion.suggested_number && !registrationNumberManualRef.current) {
+          setRegistrationNumber(suggestion.suggested_number);
+        }
       })
       .catch(() => {
         if (cancelled) return;
@@ -150,7 +152,10 @@ export default function PersonnelOrderLifecycleActions({
       onToast?.(message, "error");
       if (key === "register" && registrationDate) {
         void getPersonnelOrderRegistrationNumberSuggestion(order.order_id, registrationDate)
-          .then((suggestion) => { setRegistrationSuggestion(suggestion); setRegistrationSuggestionError(null); })
+          .then((suggestion) => {
+            setRegistrationSuggestion(suggestion.available ? suggestion : null);
+            setRegistrationSuggestionError(suggestion.available ? null : suggestion.message);
+          })
           .catch(() => setRegistrationSuggestionError("Не удалось обновить подсказку номера."));
       }
     } finally {
