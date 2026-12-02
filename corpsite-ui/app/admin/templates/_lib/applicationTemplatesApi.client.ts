@@ -3,7 +3,8 @@ import type { ApplicationTemplateDraft } from "./applicationTemplateDraft";
 
 export const APPLICATION_TYPE_CODE = "LEAVE.ANNUAL.GRANT";
 export const UNPAID_APPLICATION_TYPE_CODE = "LEAVE.UNPAID.REQUEST";
-export type ApplicationTypeCode = typeof APPLICATION_TYPE_CODE | typeof UNPAID_APPLICATION_TYPE_CODE;
+export const TRANSFER_APPLICATION_TYPE_CODE = "TRANSFER.REQUEST";
+export type ApplicationTypeCode = typeof APPLICATION_TYPE_CODE | typeof UNPAID_APPLICATION_TYPE_CODE | typeof TRANSFER_APPLICATION_TYPE_CODE;
 
 export type ApplicationTemplateVersion = ApplicationTemplateDraft & {
   version_id: number;

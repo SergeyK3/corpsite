@@ -3,12 +3,13 @@
 import { useEffect, useState } from "react";
 import { useCurrentUser } from "@/lib/currentUser";
 import { usePersonnelSectionLanguage } from "@/app/directory/personnel/_lib/personnelSectionLanguage";
-import { INITIAL_APPLICATION_TEMPLATE, parseApplicationTemplateDraft, type ApplicationTemplateDraft } from "../_lib/applicationTemplateDraft";
+import { INITIAL_APPLICATION_TEMPLATE, INITIAL_TRANSFER_APPLICATION_TEMPLATE, parseApplicationTemplateDraft, type ApplicationTemplateDraft } from "../_lib/applicationTemplateDraft";
 import { loadApplicationPreviewContext, type ApplicationPreviewContext } from "../_lib/applicationTemplatePreviewContext.client";
 import ApplicationTemplateCopyDialog from "./ApplicationTemplateCopyDialog";
 import {
   APPLICATION_TYPE_CODE,
   UNPAID_APPLICATION_TYPE_CODE,
+  TRANSFER_APPLICATION_TYPE_CODE,
   getApplicationTemplate,
   listApplicationTemplates,
   publishApplicationTemplateDraft,
@@ -34,6 +35,10 @@ const VARIABLES = [
   ["employee_department", "Подразделение / Бөлімше"],
   ["leave_start_date", "Начало отпуска / Демалыстың басталуы"],
   ["leave_end_date", "Окончание отпуска / Демалыстың аяқталуы"],
+  ["transfer_date", "Дата перевода / Ауыстыру күні"],
+  ["target_org_unit", "Новое подразделение / Жаңа бөлімше"],
+  ["target_position", "Новая должность / Жаңа лауазым"],
+  ["transfer_rate", "Ставка после перевода / Ауыстырудан кейінгі мөлшерлеме"],
 ] as const;
 
 function substitute(source: string, locale: Locale, context: ApplicationPreviewContext) {
@@ -121,7 +126,7 @@ export default function ApplicationTemplatesCatalog() {
           else if (active) setLocalConflict(true);
         }
         if (!active) return;
-        const baseline = editableText(state.draft ?? state.published ?? INITIAL_APPLICATION_TEMPLATE);
+        const baseline = editableText(state.draft ?? state.published ?? (selectedType === TRANSFER_APPLICATION_TYPE_CODE ? INITIAL_TRANSFER_APPLICATION_TEMPLATE : INITIAL_APPLICATION_TEMPLATE));
         setServer(state);
         setSaved(baseline);
         setValues(baseline);
@@ -150,15 +155,17 @@ export default function ApplicationTemplatesCatalog() {
   const previewDayWord = previewDays === null ? "" : new Intl.PluralRules("ru").select(previewDays) === "one" ? "день"
     : new Intl.PluralRules("ru").select(previewDays) === "few" ? "дня" : "дней";
   const formatPreviewDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value.slice(8, 10)}.${value.slice(5, 7)}.${value.slice(0, 4)}` : value;
-  const previewContext = context && previewDays ? {
+  const previewValid = selectedType === TRANSFER_APPLICATION_TYPE_CODE ? Number.isFinite(dateStart) : previewDays !== null;
+  const previewContext = context && previewValid ? {
     ...context,
     values: {
-      ru: { ...context.values.ru, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd) },
-      kk: { ...context.values.kk, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd) },
+      ru: { ...context.values.ru, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart) },
+      kk: { ...context.values.kk, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart) },
     },
   } : context;
   const annualCatalog = catalog.find(item => item.type_code === APPLICATION_TYPE_CODE);
   const unpaidCatalog = catalog.find(item => item.type_code === UNPAID_APPLICATION_TYPE_CODE);
+  const transferCatalog = catalog.find(item => item.type_code === TRANSFER_APPLICATION_TYPE_CODE);
   const status = server?.published ? server.draft ? "Опубликовано · есть черновик" : "Опубликовано" : server?.draft ? "Черновик" : "Нет сохранённой версии";
   const publishDisabledReason = loading ? "Загрузка шаблона…"
     : busy ? "Дождитесь завершения операции."
@@ -170,7 +177,8 @@ export default function ApplicationTemplatesCatalog() {
   function openEditor(typeCode: ApplicationTypeCode) {
     if (selectedType !== typeCode) {
       if (open && isDirty && !window.confirm("Несохранённые правки будут потеряны. Открыть другой тип?")) return;
-      setLoading(true); setServer(null); setSaved(INITIAL_APPLICATION_TEMPLATE); setValues(INITIAL_APPLICATION_TEMPLATE);
+      const initial = typeCode === TRANSFER_APPLICATION_TYPE_CODE ? INITIAL_TRANSFER_APPLICATION_TEMPLATE : INITIAL_APPLICATION_TEMPLATE;
+      setLoading(true); setServer(null); setSaved(initial); setValues(initial);
       setLocalConflict(false); setSelectedType(typeCode);
     } else if (!open) setValues(saved);
     setNotice(""); setError(""); setOpen(true); setPreviewMode("editor");
@@ -249,6 +257,11 @@ export default function ApplicationTemplatesCatalog() {
         <span className="mt-1 block text-xs font-normal">{language === "kk" ? unpaidCatalog.name_kk ?? UNPAID_TYPE_NAME_KK : unpaidCatalog.name_ru ?? UNPAID_TYPE_NAME_RU}</span>
         {unpaidCatalog.has_draft ? <span className="mt-1 block text-xs font-semibold">Черновик</span> : null}
       </button> : null}
+      {transferCatalog ? <button type="button" onClick={() => openEditor(TRANSFER_APPLICATION_TYPE_CODE)} aria-pressed={open && selectedType === TRANSFER_APPLICATION_TYPE_CODE} className={`rounded border px-3 py-2 text-left text-sm font-medium transition hover:bg-blue-100 dark:hover:bg-blue-900/60 ${open && selectedType === TRANSFER_APPLICATION_TYPE_CODE ? "border-blue-600 bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-100" : "border-blue-300 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-100"}`}>
+        <span className="block">Перевод</span>
+        <span className="mt-1 block text-xs font-normal">{language === "kk" ? transferCatalog.name_kk : transferCatalog.name_ru}</span>
+        {transferCatalog.has_draft ? <span className="mt-1 block text-xs font-semibold">Черновик</span> : null}
+      </button> : null}
     </div>
     {open ? <div className="space-y-5 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40" data-testid="application-template-editor">
       <div>
@@ -291,16 +304,18 @@ export default function ApplicationTemplatesCatalog() {
         <h4 id="application-preview-heading" className="text-lg font-semibold">Предварительный просмотр</h4>
         <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">Пример с подставленными данными. Предпросмотр обновляется при редактировании.</p>
         <div className="mt-3 flex flex-wrap items-end gap-3 text-sm" data-testid="application-preview-dates">
-          <label>Начало (пример)<input type="date" className={INPUT} value={previewStart} onChange={event => setPreviewStart(event.target.value)} /></label>
-          <label>Конец (пример, включительно)<input type="date" className={INPUT} value={previewEnd} min={previewStart} onChange={event => setPreviewEnd(event.target.value)} /></label>
-          <span className="pb-2 text-zinc-600 dark:text-zinc-400">{previewDays ? `${previewDays} ${previewDayWord} (конечная дата включена)` : "Укажите конечную дату не раньше начальной."}</span>
+          <label>{selectedType === TRANSFER_APPLICATION_TYPE_CODE ? "Дата перевода (пример)" : "Начало (пример)"}<input type="date" className={INPUT} value={previewStart} onChange={event => setPreviewStart(event.target.value)} /></label>
+          {selectedType !== TRANSFER_APPLICATION_TYPE_CODE ? <>
+            <label>Конец (пример, включительно)<input type="date" className={INPUT} value={previewEnd} min={previewStart} onChange={event => setPreviewEnd(event.target.value)} /></label>
+            <span className="pb-2 text-zinc-600 dark:text-zinc-400">{previewDays ? `${previewDays} ${previewDayWord} (конечная дата включена)` : "Укажите конечную дату не раньше начальной."}</span>
+          </> : null}
         </div>
         {server?.published ? <div className="mt-2 flex gap-2">
           <button type="button" onClick={() => setPreviewMode("editor")} aria-pressed={previewMode === "editor"} className="rounded border px-3 py-1 text-sm">Текущий текст</button>
           <button type="button" onClick={() => setPreviewMode("published")} aria-pressed={previewMode === "published"} className="rounded border px-3 py-1 text-sm">Действующая опубликованная версия</button>
         </div> : null}
         {contextError ? <p role="alert" className="mt-3 text-sm text-red-700">{contextError}</p> : null}
-        {previewContext && previewDays ? <div className="mt-3 grid gap-4 lg:grid-cols-2">{(["ru", "kk"] as const).map(locale => <PreviewArticle key={locale} locale={locale} values={previewMode === "published" && server?.published ? server.published : values} context={previewContext} />)}</div> : !contextError && previewDays ? <p className="mt-3 text-sm">Загрузка данных для предпросмотра…</p> : null}
+        {previewContext && previewValid ? <div className="mt-3 grid gap-4 lg:grid-cols-2">{(["ru", "kk"] as const).map(locale => <PreviewArticle key={locale} locale={locale} values={previewMode === "published" && server?.published ? server.published : values} context={previewContext} />)}</div> : !contextError && previewValid ? <p className="mt-3 text-sm">Загрузка данных для предпросмотра…</p> : null}
       </section>
     </div> : null}
     {copyOpen && viewedVersion ? <ApplicationTemplateCopyDialog source={viewedVersion} sourceName={server?.name_ru ?? TYPE_NAME_RU} onClose={() => setCopyOpen(false)} onOpenTarget={openCopiedType} /> : null}

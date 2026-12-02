@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,6 +16,7 @@ from app.services.personnel_employee_application_service import (
     get_draft,
     list_drafts,
     published_templates,
+    transfer_options,
     update_draft,
 )
 from app.services.leave_application_visa_service import (
@@ -36,16 +38,24 @@ class ApplicationCreate(BaseModel):
     type_code: str
     template_version_id: int = Field(ge=1)
     language: Literal["ru", "kk"]
-    leave_start_date: date
-    leave_end_date: date
+    leave_start_date: date | None = None
+    leave_end_date: date | None = None
+    transfer_date: date | None = None
+    target_org_unit_id: int | None = Field(default=None, ge=1)
+    target_position_id: int | None = Field(default=None, ge=1)
+    transfer_rate: Decimal | None = None
 
 
 class ApplicationUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(ge=1)
     language: Literal["ru", "kk"]
-    leave_start_date: date
-    leave_end_date: date
+    leave_start_date: date | None = None
+    leave_end_date: date | None = None
+    transfer_date: date | None = None
+    target_org_unit_id: int | None = Field(default=None, ge=1)
+    target_position_id: int | None = Field(default=None, ge=1)
+    transfer_rate: Decimal | None = None
     refresh_context: bool = False
     explanation: str | None = Field(default=None, max_length=2000)
     substitute_employee_id: int | None = Field(default=None, ge=1)
@@ -79,6 +89,11 @@ def my_application_context(user: dict[str, Any] = Depends(get_current_user)) -> 
 @router.get("/templates")
 def my_application_templates(_user: dict[str, Any] = Depends(get_current_user)) -> list[dict[str, Any]]:
     return published_templates()
+
+
+@router.get("/transfer-options")
+def my_transfer_application_options(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return transfer_options()
 
 
 @router.get("")

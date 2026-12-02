@@ -10,18 +10,24 @@ from app.db.engine import engine
 
 ANNUAL_TYPE_CODE = "LEAVE.ANNUAL.GRANT"
 UNPAID_TYPE_CODE = "LEAVE.UNPAID.REQUEST"
-TYPE_CODES = frozenset({ANNUAL_TYPE_CODE, UNPAID_TYPE_CODE})
+TRANSFER_TYPE_CODE = "TRANSFER.REQUEST"
+TYPE_CODES = frozenset({ANNUAL_TYPE_CODE, UNPAID_TYPE_CODE, TRANSFER_TYPE_CODE})
 FIELDS = ("header_ru", "header_kk", "title_ru", "title_kk", "body_ru", "body_kk", "signature_ru", "signature_kk")
 TOKENS = frozenset({
     "recipient_position", "organization_name", "recipient_full_name",
     "employee_full_name", "employee_position", "employee_department",
-    "leave_start_date", "leave_end_date",
+    "leave_start_date", "leave_end_date", "transfer_date", "target_org_unit",
+    "target_position", "transfer_rate",
 })
 HEADER_TOKENS = frozenset({
     "recipient_position", "organization_name", "recipient_full_name",
     "employee_full_name", "employee_position", "employee_department",
 })
-BODY_TOKENS = frozenset({"leave_start_date", "leave_end_date"})
+BODY_TOKENS = {
+    ANNUAL_TYPE_CODE: frozenset({"leave_start_date", "leave_end_date"}),
+    UNPAID_TYPE_CODE: frozenset({"leave_start_date", "leave_end_date"}),
+    TRANSFER_TYPE_CODE: frozenset({"transfer_date", "target_org_unit", "target_position", "transfer_rate"}),
+}
 TOKEN_RE = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 
 
@@ -56,7 +62,7 @@ def _version(conn, template_id: int, status: str, *, lock: bool = False) -> dict
     return dict(row) if row else None
 
 
-def _validate(values: Mapping[str, str], *, publication: bool = False) -> None:
+def _validate(values: Mapping[str, str], *, type_code: str, publication: bool = False) -> None:
     for field in FIELDS:
         value = values.get(field)
         if not isinstance(value, str) or not value.strip():
@@ -72,7 +78,7 @@ def _validate(values: Mapping[str, str], *, publication: bool = False) -> None:
     for locale in ("ru", "kk"):
         header = set(TOKEN_RE.findall(values[f"header_{locale}"]))
         body = set(TOKEN_RE.findall(values[f"body_{locale}"]))
-        missing = (HEADER_TOKENS - header) | (BODY_TOKENS - body)
+        missing = (HEADER_TOKENS - header) | (BODY_TOKENS[type_code] - body)
         if missing:
             raise ApplicationTemplateError("TEMPLATE_VARIABLE_REQUIRED", f"В версии {locale.upper()} отсутствуют переменные: {', '.join(sorted(missing))}.")
 
@@ -137,7 +143,7 @@ def copy_template(
         if source is None or int(source["revision"]) != expected_revision:
             raise ApplicationTemplateError("TEMPLATE_REVISION_CONFLICT", "Исходная версия изменилась. Обновите страницу.", status=409)
         values = {field: source[field] for field in FIELDS}
-        _validate(values)
+        _validate(values, type_code=target_type_code)
         row = conn.execute(text("""
             INSERT INTO public.personnel_application_template_versions
               (template_id, version_number, status, header_ru, header_kk, title_ru, title_kk,
@@ -163,7 +169,7 @@ def save_draft(
     expected_published_version_id: int | None,
 ) -> dict[str, Any]:
     _require_type(type_code)
-    _validate(values)
+    _validate(values, type_code=type_code)
     with engine.begin() as conn:
         template = _template(conn, type_code, lock=True)
         template_id = int(template["template_id"])
@@ -209,7 +215,7 @@ def publish_draft(type_code: str, version_id: int, expected_revision: int, actor
         draft = _version(conn, template_id, "DRAFT", lock=True)
         if draft is None or draft["version_id"] != version_id or draft["revision"] != expected_revision:
             raise ApplicationTemplateError("TEMPLATE_REVISION_CONFLICT", "Черновик изменился. Обновите страницу.", status=409)
-        _validate(draft, publication=True)
+        _validate(draft, type_code=type_code, publication=True)
         published = _version(conn, template_id, "PUBLISHED", lock=True)
         if published and all(published[field] == draft[field] for field in FIELDS):
             raise ApplicationTemplateError("TEMPLATE_DRAFT_IDENTICAL", "Черновик совпадает с опубликованной версией.")

@@ -50,15 +50,15 @@ export function ApplicationsTable({ applications, locale, state, error, onRetry,
     </div> : null}
     {state === "success" ? <div className={WRAP}><table className={TABLE}>
       <thead><tr>{(locale === "kk"
-        ? ["Жасалған күні", "Өтініш түрі", "Демалыс кезеңі", "Күнтізбелік күндер", "Мәртебесі", "Әрекеттер"]
-        : ["Дата создания", "Вид заявления", "Период отпуска", "Календарные дни", "Статус", "Действия"]
+        ? ["Жасалған күні", "Өтініш түрі", "Күні / кезеңі", "Күнтізбелік күндер", "Мәртебесі", "Әрекеттер"]
+        : ["Дата создания", "Вид заявления", "Дата / период", "Календарные дни", "Статус", "Действия"]
       ).map(label => <th key={label} scope="col" className={TH}>{label}</th>)}</tr></thead>
       <tbody>{!applications.length ? <tr><td colSpan={6} className={TD}>{locale === "kk" ? "Өтініштер жоқ." : "Заявлений пока нет."}</td></tr>
         : applications.map(item => <tr key={item.application_id} data-testid={`my-application-${item.application_id}`}>
           <td className={TD}>{createdDateText(item.created_at, locale)}</td>
           <td className={`${TD} min-w-56 font-medium`}>{locale === "kk" ? item.name_kk : item.name_ru}</td>
-          <td className={TD}>{dateText(item.leave_start_date, locale)} — {dateText(item.leave_end_date, locale)}</td>
-          <td className={TD}>{inclusiveCalendarDays(item.leave_start_date, item.leave_end_date) ?? "—"}</td>
+          <td className={TD}>{item.type_code === "TRANSFER.REQUEST" ? dateText(item.leave_start_date, locale) : `${dateText(item.leave_start_date, locale)} — ${dateText(item.leave_end_date, locale)}`}</td>
+          <td className={TD}>{item.type_code === "TRANSFER.REQUEST" ? "—" : inclusiveCalendarDays(item.leave_start_date, item.leave_end_date) ?? "—"}</td>
           <td className={TD}>{item.status === "DRAFT" ? locale === "kk" ? "Жоба" : "Черновик" : item.status === "RETURNED" ? "Возвращено на доработку" : item.status === "SUBSTITUTE_PENDING" ? "Ожидает согласия замещающего" : item.status === "ON_VISA" ? "На визировании" : "Завизировано · передано в отдел кадров"}</td>
           <td className={TD}><button type="button" onClick={() => onOpen(item.application_id)} className={OPEN}>{locale === "kk" ? "Ашу" : "Открыть"}</button></td>
         </tr>)}</tbody>

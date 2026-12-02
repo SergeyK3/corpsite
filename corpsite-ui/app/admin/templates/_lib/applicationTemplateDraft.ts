@@ -20,6 +20,14 @@ export const INITIAL_APPLICATION_TEMPLATE: ApplicationTemplateDraft = {
   signature_kk: "Қолы: ____________________",
 };
 
+export const INITIAL_TRANSFER_APPLICATION_TEMPLATE: ApplicationTemplateDraft = {
+  ...INITIAL_APPLICATION_TEMPLATE,
+  title_ru: "Заявление о переводе",
+  title_kk: "Ауыстыру туралы өтініш",
+  body_ru: "Прошу перевести меня с {{transfer_date}} в подразделение «{{target_org_unit}}» на должность «{{target_position}}» на {{transfer_rate}} ставки.",
+  body_kk: "Мені {{transfer_date}} бастап «{{target_org_unit}}» бөлімшесіне «{{target_position}}» лауазымына {{transfer_rate}} мөлшерлемемен ауыстыруыңызды сұраймын.",
+};
+
 const FIELDS = ["header_ru", "header_kk", "title_ru", "title_kk", "body_ru", "body_kk", "signature_ru", "signature_kk"] as const;
 const LEGACY_HEADER_LINE = /^\s*(От|Должность|Подразделение|Кімнен|Лауазымы|Бөлімшесі)\s*:.*\{\{employee_(full_name|position|department)\}\}/u;
 

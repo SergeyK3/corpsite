@@ -1,6 +1,6 @@
 import { calculateKazakhPersonForm } from "@/app/directory/personnel/_lib/kazakhDocumentForms";
 import { russianEmployeeDativeForOrder, russianEmployeeGenitiveForOrder, russianReferenceCase } from "@/app/directory/personnel/_lib/personnelOrderRussianWording";
-import type { ApplicationLocale, ApplicationSnapshot, PublishedApplicationTemplate } from "./myApplicationsApi.client";
+import type { ApplicationLocale, ApplicationSnapshot, PublishedApplicationTemplate, TransferDetails } from "./myApplicationsApi.client";
 
 const titleCase = (value: string) => value ? value[0].toLocaleUpperCase("ru-RU") + value.slice(1) : "";
 const dateText = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value.slice(8)}.${value.slice(5, 7)}.${value.slice(0, 4)}` : "";
@@ -11,7 +11,7 @@ export function inclusiveCalendarDays(start: string, end: string): number | null
 }
 
 export function renderApplicationDocument(template: PublishedApplicationTemplate, snapshot: ApplicationSnapshot,
-  locale: ApplicationLocale, start: string, end: string) {
+  locale: ApplicationLocale, start: string, end: string, transfer?: TransferDetails | null) {
   const directorKk = calculateKazakhPersonForm(snapshot.director, "dative");
   const possessiveKk = snapshot.director.position.document_possessive_kk.trim();
   const directorPositionKk = possessiveKk.endsWith("ы") ? `${possessiveKk}на`
@@ -24,6 +24,9 @@ export function renderApplicationDocument(template: PublishedApplicationTemplate
     employee_position: snapshot.employee.position.name,
     employee_department: snapshot.employee.org_unit.name,
     leave_start_date: dateText(start), leave_end_date: dateText(end),
+    transfer_date: dateText(start), target_org_unit: transfer?.org_unit_ru || "",
+    target_position: transfer?.position_ru || "",
+    transfer_rate: transfer?.rate ? (transfer.rate.includes(".") ? transfer.rate.replace(".", ",") : `${transfer.rate},0`) : "",
   } : {
     recipient_position: titleCase(directorPositionKk),
     organization_name: snapshot.organization_kk,
@@ -32,8 +35,13 @@ export function renderApplicationDocument(template: PublishedApplicationTemplate
     employee_position: snapshot.employee.position.name_kk,
     employee_department: snapshot.employee.org_unit.name_kk,
     leave_start_date: dateText(start), leave_end_date: dateText(end),
+    transfer_date: dateText(start), target_org_unit: transfer?.org_unit_kk || "",
+    target_position: transfer?.position_kk || "", transfer_rate: transfer?.rate || "",
   };
-  const missing = Object.entries(values).filter(([, value]) => !value).map(([key]) => key);
+  const required = template.type_code === "TRANSFER.REQUEST"
+    ? ["recipient_position", "organization_name", "recipient_full_name", "employee_full_name", "employee_position", "employee_department", "transfer_date", "target_org_unit", "target_position", "transfer_rate"]
+    : ["recipient_position", "organization_name", "recipient_full_name", "employee_full_name", "employee_position", "employee_department", "leave_start_date", "leave_end_date"];
+  const missing = required.filter(key => !values[key]);
   const replace = (source: string) => source.replace(/\{\{\s*([a-z_]+)\s*\}\}/g, (_match, key: string) => values[key] || `{{${key}}}`);
   return {
     header: replace(template[`header_${locale}`]),

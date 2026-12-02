@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi.encoders import jsonable_encoder
@@ -11,7 +12,7 @@ from sqlalchemy import text
 from app.api.ppr_self_orders_router import _employee_for_user
 from app.db.engine import engine
 from app.services.directory_service import get_employee
-from app.services.personnel_application_template_service import TYPE_CODES
+from app.services.personnel_application_template_service import TYPE_CODES, TRANSFER_TYPE_CODE
 
 
 class EmployeeApplicationError(ValueError):
@@ -131,7 +132,7 @@ def published_templates() -> list[dict[str, Any]]:
                    v.body_ru, v.body_kk, v.signature_ru, v.signature_kk
             FROM public.personnel_application_templates t
             JOIN public.personnel_application_template_versions v ON v.template_id=t.template_id
-            WHERE v.status='PUBLISHED' AND t.type_code IN ('LEAVE.ANNUAL.GRANT','LEAVE.UNPAID.REQUEST')
+            WHERE v.status='PUBLISHED' AND t.type_code IN ('LEAVE.ANNUAL.GRANT','LEAVE.UNPAID.REQUEST','TRANSFER.REQUEST')
             ORDER BY t.template_id
         """)).mappings().all()
         return [dict(row) for row in rows]
@@ -149,11 +150,47 @@ def _validate_dates(start: date, end: date) -> None:
         raise EmployeeApplicationError("DATE_RANGE_INVALID", "Дата окончания должна быть не раньше даты начала.", status=422)
 
 
+def transfer_options() -> dict[str, list[dict[str, Any]]]:
+    """The bilingual directory rows used by personnel transfer orders."""
+    with engine.connect() as conn:
+        units = conn.execute(text("""SELECT unit_id, name AS name_ru, name_kk
+            FROM public.org_units WHERE is_active IS TRUE
+              AND btrim(name) <> '' AND btrim(coalesce(name_kk,'')) <> ''
+            ORDER BY name,unit_id""")).mappings().all()
+        positions = conn.execute(text("""SELECT position_id, name AS name_ru, name_kk
+            FROM public.position_directory WHERE btrim(name) <> '' AND btrim(coalesce(name_kk,'')) <> ''
+            ORDER BY name,position_id""")).mappings().all()
+    return {"units": [dict(row) for row in units], "positions": [dict(row) for row in positions]}
+
+
+def _transfer_details(conn, *, org_unit_id: int | None, position_id: int | None,
+                      rate: Decimal | None) -> dict[str, Any]:
+    if org_unit_id is None or position_id is None or rate is None:
+        raise EmployeeApplicationError("TRANSFER_FIELDS_REQUIRED", "Укажите новое подразделение, должность и ставку после перевода.", status=422)
+    try:
+        normalized_rate = Decimal(str(rate).replace(',', '.'))
+    except (InvalidOperation, ValueError):
+        raise EmployeeApplicationError("TRANSFER_RATE_INVALID", "Ставка после перевода должна быть положительным числом.", status=422) from None
+    if not normalized_rate.is_finite() or normalized_rate <= 0:
+        raise EmployeeApplicationError("TRANSFER_RATE_INVALID", "Ставка после перевода должна быть положительным числом.", status=422)
+    unit = conn.execute(text("""SELECT unit_id,name,name_kk FROM public.org_units
+        WHERE unit_id=:id AND is_active IS TRUE"""), {"id": org_unit_id}).mappings().one_or_none()
+    position = conn.execute(text("""SELECT position_id,name,name_kk FROM public.position_directory
+        WHERE position_id=:id"""), {"id": position_id}).mappings().one_or_none()
+    if not unit or not position or not all(_text(value) for value in
+            (unit["name"], unit["name_kk"], position["name"], position["name_kk"])):
+        raise EmployeeApplicationError("TRANSFER_TARGET_INVALID", "Выбранные подразделение и должность должны иметь названия на русском и казахском.", status=422)
+    return {"org_unit_id": int(unit["unit_id"]), "position_id": int(position["position_id"]),
+            "org_unit_ru": _text(unit["name"]), "org_unit_kk": _text(unit["name_kk"]),
+            "position_ru": _text(position["name"]), "position_kk": _text(position["name_kk"]),
+            "rate": format(normalized_rate.normalize(), "f")}
+
+
 def list_drafts(user: dict[str, Any]) -> list[dict[str, Any]]:
     employee_id = _require_link(user)
     with engine.connect() as conn:
         rows = conn.execute(text("""
-            SELECT a.application_id,a.type_code,a.language,a.leave_start_date,a.leave_end_date,
+            SELECT a.application_id,a.type_code,a.language,a.leave_start_date,a.leave_end_date,a.transfer_details,
                    a.template_version_id,v.version_number,a.revision,a.status,a.submitted_at,
                    a.visa_decided_at,a.return_reason,a.substitute_consent_status,
                    a.substitute_employee_id,a.created_at,a.updated_at,t.name_ru,t.name_kk
@@ -197,11 +234,20 @@ def get_draft(user: dict[str, Any], application_id: int) -> dict[str, Any]:
 
 
 def create_draft(user: dict[str, Any], *, type_code: str, template_version_id: int,
-                 language: str, leave_start_date: date, leave_end_date: date) -> dict[str, Any]:
+                 language: str, leave_start_date: date | None = None, leave_end_date: date | None = None,
+                 transfer_date: date | None = None, target_org_unit_id: int | None = None,
+                 target_position_id: int | None = None, transfer_rate: Decimal | None = None) -> dict[str, Any]:
     employee_id = _require_link(user)
-    _validate_dates(leave_start_date, leave_end_date)
     if type_code not in TYPE_CODES or language not in {"ru", "kk"}:
         raise EmployeeApplicationError("APPLICATION_FIELDS_INVALID", "Выберите опубликованный тип и язык заявления.", status=422)
+    if type_code == TRANSFER_TYPE_CODE:
+        if transfer_date is None:
+            raise EmployeeApplicationError("TRANSFER_DATE_REQUIRED", "Укажите дату перевода.", status=422)
+        leave_start_date = leave_end_date = transfer_date
+    else:
+        if leave_start_date is None or leave_end_date is None:
+            raise EmployeeApplicationError("APPLICATION_DATES_REQUIRED", "Укажите даты отпуска.", status=422)
+        _validate_dates(leave_start_date, leave_end_date)
     snapshot = _snapshot(employee_id)
     with engine.begin() as conn:
         version = conn.execute(text("""
@@ -211,24 +257,28 @@ def create_draft(user: dict[str, Any], *, type_code: str, template_version_id: i
         """), {"version": template_version_id, "type": type_code}).first()
         if version is None:
             raise EmployeeApplicationError("TEMPLATE_VERSION_CHANGED", "Опубликованная версия шаблона изменилась. Обновите форму.", status=409)
+        transfer = (_transfer_details(conn, org_unit_id=target_org_unit_id,
+            position_id=target_position_id, rate=transfer_rate) if type_code == TRANSFER_TYPE_CODE else None)
         application_id = conn.execute(text("""
             INSERT INTO public.personnel_employee_application_drafts
               (owner_user_id,employee_id,template_version_id,type_code,language,
-               leave_start_date,leave_end_date,context_snapshot)
-            VALUES (:user,:employee,:version,:type,:language,:start,:end,CAST(:snapshot AS jsonb))
+               leave_start_date,leave_end_date,context_snapshot,transfer_details)
+            VALUES (:user,:employee,:version,:type,:language,:start,:end,CAST(:snapshot AS jsonb),CAST(:transfer AS jsonb))
             RETURNING application_id
         """), {"user": int(user["user_id"]), "employee": employee_id, "version": template_version_id,
                "type": type_code, "language": language, "start": leave_start_date, "end": leave_end_date,
-               "snapshot": json.dumps(snapshot, ensure_ascii=False)}).scalar_one()
+               "snapshot": json.dumps(snapshot, ensure_ascii=False),
+               "transfer": json.dumps(transfer, ensure_ascii=False) if transfer else None}).scalar_one()
         return _detail(conn, application_id, int(user["user_id"]), employee_id)
 
 
 def update_draft(user: dict[str, Any], application_id: int, *, expected_revision: int,
-                 language: str, leave_start_date: date, leave_end_date: date,
+                 language: str, leave_start_date: date | None = None, leave_end_date: date | None = None,
+                 transfer_date: date | None = None, target_org_unit_id: int | None = None,
+                 target_position_id: int | None = None, transfer_rate: Decimal | None = None,
                  refresh_context: bool = False, explanation: str | None = None,
                  substitute_employee_id: int | None = None) -> dict[str, Any]:
     employee_id = _require_link(user)
-    _validate_dates(leave_start_date, leave_end_date)
     if language not in {"ru", "kk"}:
         raise EmployeeApplicationError("APPLICATION_FIELDS_INVALID", "Выберите язык заявления.", status=422)
     with engine.begin() as conn:
@@ -237,6 +287,25 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
             raise EmployeeApplicationError("APPLICATION_NOT_DRAFT", "Отправленное заявление нельзя изменить.", status=409)
         if current["revision"] != expected_revision:
             raise EmployeeApplicationError("APPLICATION_REVISION_CONFLICT", "Черновик изменился. Откройте его заново.", status=409)
+        if current["type_code"] == TRANSFER_TYPE_CODE:
+            transfer_date = transfer_date or current["leave_start_date"]
+            leave_start_date = leave_end_date = transfer_date
+            if substitute_employee_id is not None:
+                raise EmployeeApplicationError("TRANSFER_SUBSTITUTE_UNSUPPORTED", "Замещающий не указывается в заявлении о переводе.", status=422)
+            previous = current.get("transfer_details") or {}
+            unit_id = target_org_unit_id or previous.get("org_unit_id")
+            position_id = target_position_id or previous.get("position_id")
+            rate = transfer_rate if transfer_rate is not None else previous.get("rate")
+            if (not refresh_context and previous and unit_id == previous.get("org_unit_id")
+                    and position_id == previous.get("position_id") and Decimal(str(rate)) == Decimal(str(previous.get("rate")))):
+                transfer = previous
+            else:
+                transfer = _transfer_details(conn, org_unit_id=unit_id, position_id=position_id, rate=rate)
+        else:
+            if leave_start_date is None or leave_end_date is None:
+                raise EmployeeApplicationError("APPLICATION_DATES_REQUIRED", "Укажите даты отпуска.", status=422)
+            _validate_dates(leave_start_date, leave_end_date)
+            transfer = None
         new_snapshot = _snapshot(employee_id) if refresh_context else None
         if substitute_employee_id == employee_id:
             raise EmployeeApplicationError("SUBSTITUTE_SELF", "Нельзя выбрать себя замещающим.", status=422)
@@ -249,6 +318,7 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
         conn.execute(text("""
             UPDATE public.personnel_employee_application_drafts
             SET language=:language,leave_start_date=:start,leave_end_date=:end,
+                transfer_details=CAST(:transfer AS jsonb),
                 explanation=:explanation,substitute_employee_id=:substitute,
                 substitute_user_id=CASE WHEN :changed THEN NULL ELSE substitute_user_id END,
                 substitute_consent_status=CASE WHEN :changed THEN NULL ELSE substitute_consent_status END,
@@ -260,6 +330,7 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
         """), {"language": language, "start": leave_start_date, "end": leave_end_date,
                "explanation": _text(explanation) or None, "substitute": substitute_employee_id,
                "changed": consent_changed,
+               "transfer": json.dumps(transfer, ensure_ascii=False) if transfer else None,
                "snapshot": json.dumps(new_snapshot, ensure_ascii=False) if new_snapshot is not None else None,
                "id": application_id})
         if refresh_context:

@@ -211,6 +211,7 @@ def submit(user: dict[str, Any], application_id: int, expected_revision: int) ->
         if not route["ok"]:
             raise EmployeeApplicationError(route["code"], route["reason"], status=422)
         snapshot = {key: row[key] for key in ("application_id", "type_code", "language", "leave_start_date", "leave_end_date",
+                                              "transfer_details",
                                               "template_version_id", "revision", "context_snapshot", "header_ru", "header_kk",
                                               "title_ru", "title_kk", "body_ru", "body_kk", "signature_ru", "signature_kk")}
         candidate = (_substitute_candidate(conn, row.get("substitute_employee_id"), employee_id)

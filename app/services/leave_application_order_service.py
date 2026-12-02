@@ -52,7 +52,8 @@ def order_action_state(user: dict[str, Any], application_id: int) -> dict[str, A
         row = _accessible_row(conn, user, application_id)
         order_id = row["personnel_order_id"]
         return {
-            "can_prepare_personnel_order": row["status"] == "VISA_APPROVED" and can_prepare_leave_order(user),
+            "can_prepare_personnel_order": row["type_code"] in ORDER_TYPE_BY_APPLICATION
+                and row["status"] == "VISA_APPROVED" and can_prepare_leave_order(user),
             "personnel_order_id": int(order_id) if order_id is not None else None,
         }
 

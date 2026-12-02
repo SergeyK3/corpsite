@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { createMyApplication, getMyApplication, getMyApplicationContext, getMyApplicationRoute, getPublishedApplicationTemplates, listSubstituteCandidates,
+import { createMyApplication, getMyApplication, getMyApplicationContext, getMyApplicationRoute, getPublishedApplicationTemplates, getTransferApplicationOptions, listSubstituteCandidates,
   submitMyApplication, updateMyApplication, type ApplicationContext, type ApplicationLocale, type ApplicationRoute, type MyApplicationDetail,
-  type PublishedApplicationTemplate, type SubstituteCandidate } from "../_lib/myApplicationsApi.client";
+  type PublishedApplicationTemplate, type SubstituteCandidate, type TransferDetails, type TransferOptions } from "../_lib/myApplicationsApi.client";
 import { inclusiveCalendarDays, renderApplicationDocument } from "../_lib/applicationDocumentPreview";
 import ApplicationLanguageSwitch from "./ApplicationLanguageSwitch";
 import ApplicationHistory from "./ApplicationHistory";
@@ -29,6 +29,10 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
   const [explanation, setExplanation] = useState("");
   const [substituteEmployeeId, setSubstituteEmployeeId] = useState<number | null>(null);
   const [substitutes, setSubstitutes] = useState<SubstituteCandidate[]>([]);
+  const [transferOptions, setTransferOptions] = useState<TransferOptions | null>(null);
+  const [targetUnitId, setTargetUnitId] = useState<number | null>(null);
+  const [targetPositionId, setTargetPositionId] = useState<number | null>(null);
+  const [transferRate, setTransferRate] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
@@ -52,11 +56,14 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
           setDetail(nextDetail);
           setTypeCode(nextDetail.type_code); setLocale(nextDetail.language);
           setStart(nextDetail.leave_start_date); setEnd(nextDetail.leave_end_date);
+          setTargetUnitId(nextDetail.transfer_details?.org_unit_id ?? null);
+          setTargetPositionId(nextDetail.transfer_details?.position_id ?? null);
+          setTransferRate(nextDetail.transfer_details?.rate ?? "");
           setExplanation(nextDetail.explanation ?? "");
           setSubstituteEmployeeId(nextDetail.substitute_employee_id ?? null);
           void getMyApplicationRoute(nextDetail.application_id).then(value => { if (active) setRoute(value); })
             .catch(cause => { if (active) setError(errorText(cause)); });
-          if (nextDetail.status === "DRAFT" || nextDetail.status === "RETURNED") {
+          if (nextDetail.type_code !== "TRANSFER.REQUEST" && (nextDetail.status === "DRAFT" || nextDetail.status === "RETURNED")) {
             void listSubstituteCandidates().then(items => { if (active) setSubstitutes(items); }).catch(() => {});
           }
         })
@@ -76,6 +83,15 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
     return () => { active = false; };
   }, [applicationId]);
 
+  useEffect(() => {
+    if (typeCode !== "TRANSFER.REQUEST") return;
+    let active = true;
+    void getTransferApplicationOptions().then(options => { if (active) setTransferOptions(options); })
+      .catch(cause => { if (active) setError(errorText(cause)); });
+    return () => { active = false; };
+  }, [typeCode]);
+
+  const isTransfer = typeCode === "TRANSFER.REQUEST";
   const editable = !detail || detail.status === "DRAFT" || detail.status === "RETURNED";
   const sentVersion = !editable ? detail?.submitted_snapshot : null;
   const template = sentVersion && detail ? { ...detail, ...sentVersion } : detail ?? templates.find(item => item.type_code === typeCode) ?? null;
@@ -83,12 +99,24 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
   const previewStart = sentVersion?.leave_start_date ?? start;
   const previewEnd = sentVersion?.leave_end_date ?? end;
   const days = inclusiveCalendarDays(start, end);
-  const document = template && snapshot ? renderApplicationDocument(template, snapshot, locale, previewStart, previewEnd) : null;
-  const dateHint = locale === "kk" ? "Демалыс күндерін көрсетіңіз" : "Укажите даты отпуска";
+  const savedTransfer = detail?.transfer_details ?? null;
+  const transferFieldsUnchanged = Boolean(savedTransfer && targetUnitId === savedTransfer.org_unit_id &&
+    targetPositionId === savedTransfer.position_id && Number(transferRate) === Number(savedTransfer.rate));
+  const chosenUnit = transferOptions?.units.find(item => item.unit_id === targetUnitId);
+  const chosenPosition = transferOptions?.positions.find(item => item.position_id === targetPositionId);
+  const previewTransfer: TransferDetails | null = sentVersion?.transfer_details ?? (transferFieldsUnchanged ? savedTransfer :
+    chosenUnit && chosenPosition ? {org_unit_id: chosenUnit.unit_id, position_id: chosenPosition.position_id,
+      org_unit_ru: chosenUnit.name_ru, org_unit_kk: chosenUnit.name_kk,
+      position_ru: chosenPosition.name_ru, position_kk: chosenPosition.name_kk, rate: transferRate} : null);
+  const document = template && snapshot ? renderApplicationDocument(template, snapshot, locale, previewStart, previewEnd, previewTransfer) : null;
+  const dateHint = isTransfer ? locale === "kk" ? "Ауыстыру күнін көрсетіңіз" : "Укажите дату перевода"
+    : locale === "kk" ? "Демалыс күндерін көрсетіңіз" : "Укажите даты отпуска";
   const missingRequisites = document?.missing.filter(name => name !== "leave_start_date" && name !== "leave_end_date") ?? [];
-  const savedFieldsUnchanged = Boolean(detail && locale === detail.language && start === detail.leave_start_date && end === detail.leave_end_date &&
-    explanation.trim() === (detail.explanation ?? "") && substituteEmployeeId === (detail.substitute_employee_id ?? null));
-  const canSave = editable && !loading && !busy && Boolean(detail || context?.status === "READY") && Boolean(template && snapshot && days);
+  const savedFieldsUnchanged = Boolean(detail && locale === detail.language && start === detail.leave_start_date &&
+    (isTransfer ? transferFieldsUnchanged : end === detail.leave_end_date && substituteEmployeeId === (detail.substitute_employee_id ?? null)) &&
+    explanation.trim() === (detail.explanation ?? ""));
+  const canSave = editable && !loading && !busy && Boolean(detail || context?.status === "READY") && Boolean(template && snapshot &&
+    (isTransfer ? start && targetUnitId && targetPositionId && Number(transferRate) > 0 : days));
   const canSubmit = (detail?.status === "DRAFT" || detail?.status === "RETURNED") && route?.ok && !busy && Boolean(document && !document.missing.length) &&
     savedFieldsUnchanged;
   const needsSubstituteConsent = Boolean(detail?.substitute_employee_id && detail.substitute_consent_status !== "APPROVED");
@@ -98,18 +126,24 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
     setBusy(true); setError("");
     let created = false;
     try {
-      const fields = { language: locale, leave_start_date: start, leave_end_date: end };
+      const fields = isTransfer ? {language: locale, transfer_date: start,
+        target_org_unit_id: targetUnitId!, target_position_id: targetPositionId!, transfer_rate: transferRate}
+        : { language: locale, leave_start_date: start, leave_end_date: end };
       let current = detail;
       if (!current) {
         current = await createMyApplication({ ...fields, type_code: template.type_code, template_version_id: template.version_id });
         setDetail(current);
         created = true;
       }
-      const changed = current.language !== locale || current.leave_start_date !== start || current.leave_end_date !== end ||
-        (current.explanation ?? "") !== explanation.trim() || (current.substitute_employee_id ?? null) !== substituteEmployeeId;
+      const changed = current.language !== locale || current.leave_start_date !== start ||
+        (isTransfer ? current.transfer_details?.org_unit_id !== targetUnitId ||
+          current.transfer_details?.position_id !== targetPositionId || Number(current.transfer_details?.rate) !== Number(transferRate)
+          : current.leave_end_date !== end || (current.substitute_employee_id ?? null) !== substituteEmployeeId) ||
+        (current.explanation ?? "") !== explanation.trim();
       if (changed) current = await updateMyApplication(current.application_id, { ...fields, expected_revision: current.revision,
-        explanation: explanation.trim() || null, substitute_employee_id: substituteEmployeeId });
+        explanation: explanation.trim() || null, substitute_employee_id: isTransfer ? null : substituteEmployeeId });
       setDetail(current);
+      if (isTransfer && current.transfer_details) setTransferRate(current.transfer_details.rate);
       setSavedFeedback(true);
       onSaved();
       try { setRoute(await getMyApplicationRoute(current.application_id)); }
@@ -130,10 +164,13 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
     if (!detail || !editable || !savedFieldsUnchanged) return;
     setBusy(true); setError("");
     try {
+      const fields = isTransfer ? {language: detail.language, transfer_date: detail.leave_start_date,
+        target_org_unit_id: detail.transfer_details?.org_unit_id,
+        target_position_id: detail.transfer_details?.position_id, transfer_rate: detail.transfer_details?.rate}
+        : {language: detail.language, leave_start_date: detail.leave_start_date, leave_end_date: detail.leave_end_date};
       const updated = await updateMyApplication(detail.application_id, {
-        expected_revision: detail.revision, language: detail.language,
-        leave_start_date: detail.leave_start_date, leave_end_date: detail.leave_end_date,
-        refresh_context: true, explanation: detail.explanation, substitute_employee_id: detail.substitute_employee_id,
+        ...fields, expected_revision: detail.revision,
+        refresh_context: true, explanation: detail.explanation, substitute_employee_id: isTransfer ? null : detail.substitute_employee_id,
       });
       setDetail(updated);
       setSavedFeedback(true);
@@ -158,16 +195,33 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
               {templates.map(item => <option key={item.type_code} value={item.type_code}>{locale === "kk" ? item.name_kk : item.name_ru}</option>)}
             </select>}
         </label>
-        <label className="block text-sm font-medium">Дата начала<input type="date" className={INPUT} value={start} onChange={event => { setStart(event.target.value); setSavedFeedback(false); }} /></label>
-        <label className="block text-sm font-medium">Дата окончания (включительно)<input type="date" className={INPUT} value={end} onChange={event => { setEnd(event.target.value); setSavedFeedback(false); }} /></label>
+        {isTransfer ? <>
+          <label className="block text-sm font-medium">Дата перевода<input type="date" className={INPUT} value={start} onChange={event => { setStart(event.target.value); setEnd(event.target.value); setSavedFeedback(false); }} data-testid="transfer-application-date" /></label>
+          <label className="block text-sm font-medium">Новое подразделение
+            <select className={INPUT} value={targetUnitId ?? ""} onChange={event => { setTargetUnitId(event.target.value ? Number(event.target.value) : null); setSavedFeedback(false); }} data-testid="transfer-application-unit">
+              <option value="">Выберите подразделение</option>
+              {transferOptions?.units.map(item => <option key={item.unit_id} value={item.unit_id}>{locale === "kk" ? item.name_kk : item.name_ru}</option>)}
+            </select>
+          </label>
+          <label className="block text-sm font-medium">Новая должность
+            <select className={INPUT} value={targetPositionId ?? ""} onChange={event => { setTargetPositionId(event.target.value ? Number(event.target.value) : null); setSavedFeedback(false); }} data-testid="transfer-application-position">
+              <option value="">Выберите должность</option>
+              {transferOptions?.positions.map(item => <option key={item.position_id} value={item.position_id}>{locale === "kk" ? item.name_kk : item.name_ru}</option>)}
+            </select>
+          </label>
+          <label className="block text-sm font-medium">Ставка после перевода<input type="number" min="0.01" step="0.01" className={INPUT} value={transferRate} onChange={event => { setTransferRate(event.target.value); setSavedFeedback(false); }} data-testid="transfer-application-rate" /></label>
+        </> : <>
+          <label className="block text-sm font-medium">Дата начала<input type="date" className={INPUT} value={start} onChange={event => { setStart(event.target.value); setSavedFeedback(false); }} /></label>
+          <label className="block text-sm font-medium">Дата окончания (включительно)<input type="date" className={INPUT} value={end} onChange={event => { setEnd(event.target.value); setSavedFeedback(false); }} /></label>
+        </>}
         <label className="block text-sm font-medium">Пояснение к заявлению<textarea className={INPUT} maxLength={2000} value={explanation} onChange={event => { setExplanation(event.target.value); setSavedFeedback(false); }} /></label>
-        <label className="block text-sm font-medium">Замещающий (необязательно)
+        {!isTransfer ? <label className="block text-sm font-medium">Замещающий (необязательно)
           <select className={INPUT} value={substituteEmployeeId ?? ""} onChange={event => { setSubstituteEmployeeId(event.target.value ? Number(event.target.value) : null); setSavedFeedback(false); }} data-testid="application-substitute">
             <option value="">Без замещающего</option>
             {substitutes.map(item => <option key={item.employee_id} value={item.employee_id}>{item.full_name} — {item.position_name}</option>)}
           </select>
-        </label>
-        <p className="text-sm" data-testid="my-application-days">{days ? locale === "kk" ? `${days} күнтізбелік күн (соңғы күнді қоса алғанда)` : `${days} ${new Intl.PluralRules("ru").select(days) === "one" ? "день" : new Intl.PluralRules("ru").select(days) === "few" ? "дня" : "дней"} (последний день включён)` : start && end ? locale === "kk" ? "Аяқталу күні басталу күнінен ерте болмауы тиіс." : "Дата окончания должна быть не раньше даты начала." : dateHint}</p>
+        </label> : null}
+        {!isTransfer ? <p className="text-sm" data-testid="my-application-days">{days ? locale === "kk" ? `${days} күнтізбелік күн (соңғы күнді қоса алғанда)` : `${days} ${new Intl.PluralRules("ru").select(days) === "one" ? "день" : new Intl.PluralRules("ru").select(days) === "few" ? "дня" : "дней"} (последний день включён)` : start && end ? locale === "kk" ? "Аяқталу күні басталу күнінен ерте болмауы тиіс." : "Дата окончания должна быть не раньше даты начала." : dateHint}</p> : null}
         {template ? <p className="text-xs text-zinc-500">Шаблон: версия №{template.version_number}{sentVersion ? " · отправленная версия" : detail ? " · закреплена за черновиком" : " · опубликована"}</p> : <p className="text-sm text-amber-700">Опубликованных шаблонов пока нет.</p>}
         </fieldset>
         {detail?.status === "RETURNED" && detail.return_reason ? <p className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" data-testid="application-return-reason">Замечание визирующего: {detail.return_reason}</p> : null}

@@ -12,9 +12,10 @@ const LABELS: Record<string, string> = {
 function SentVersion({ snapshot }: { snapshot: SubmittedApplication }) {
   const document = renderApplicationDocument({
     ...snapshot, version_id: snapshot.template_version_id, version_number: 0,
-    name_ru: "Заявление на отпуск", name_kk: "Демалыс туралы өтініш",
-  }, snapshot.context_snapshot, snapshot.language, snapshot.leave_start_date, snapshot.leave_end_date);
-  return <details className="mt-2"><summary className="cursor-pointer">Отправленная версия · {snapshot.leave_start_date} — {snapshot.leave_end_date}</summary>
+    name_ru: snapshot.type_code === "TRANSFER.REQUEST" ? "Заявление о переводе" : "Заявление на отпуск",
+    name_kk: snapshot.type_code === "TRANSFER.REQUEST" ? "Ауыстыру туралы өтініш" : "Демалыс туралы өтініш",
+  }, snapshot.context_snapshot, snapshot.language, snapshot.leave_start_date, snapshot.leave_end_date, snapshot.transfer_details);
+  return <details className="mt-2"><summary className="cursor-pointer">Отправленная версия · {snapshot.type_code === "TRANSFER.REQUEST" ? snapshot.leave_start_date : `${snapshot.leave_start_date} — ${snapshot.leave_end_date}`}</summary>
     <div className="mt-2 whitespace-pre-wrap rounded border p-3"><p className="text-right">{document.header}</p><p className="mt-3 text-center font-semibold">{document.title}</p><p className="mt-3">{document.body}</p><p className="mt-3">{document.signature}</p>
       {snapshot.explanation ? <p className="mt-2">Пояснение: {snapshot.explanation}</p> : null}
       {snapshot.substitute ? <p className="mt-2">Замещающий: {snapshot.substitute.full_name}</p> : null}
