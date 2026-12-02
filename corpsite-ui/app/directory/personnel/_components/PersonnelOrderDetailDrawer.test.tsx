@@ -174,6 +174,23 @@ describe("PersonnelOrderDetailDrawer document tab", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("explains why a linked application project cannot be deleted and links to the application", async () => {
+    currentUser.value = { role_code: "HR_HEAD" };
+    vi.mocked(getPersonnelOrder).mockResolvedValue({
+      ...detail,
+      order: { ...detail.order, status: "READY_FOR_SIGNATURE",
+        storage_json: { source_application: { application_id: 73 } } },
+    });
+    hrHeadDelete.mockRejectedValue(new Error("Приказ связан с заявлением №73. Удаление недоступно. Доступное действие — «Аннулировать» приказ."));
+    const onClose = vi.fn();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<PersonnelOrderDetailDrawer orderId={42} open initialTab="data" onClose={onClose} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Удалить" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Аннулировать"));
+    expect(within(screen.getByRole("alert")).getByRole("link", { name: "Открыть заявление №73" })).toHaveAttribute("href", "/profile/orders?visa_application_id=73");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it.each(["ADMIN", "HR_HEAD"])("opens the DRAFT header editor for %s even when number and date are empty", async (roleCode) => {
     currentUser.value = { role_code: roleCode };
     vi.mocked(getPersonnelOrder).mockResolvedValue({

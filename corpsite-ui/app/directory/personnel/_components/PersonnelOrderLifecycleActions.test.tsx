@@ -3,11 +3,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import PersonnelOrderLifecycleActions from "./PersonnelOrderLifecycleActions";
 import type { PersonnelOrderDetailResponse, PersonnelOrderHeader } from "../_lib/personnelOrdersApi.client";
-import { registerPersonnelOrder } from "../_lib/personnelOrdersApi.client";
+import { getPersonnelOrderRegistrationNumberSuggestion, registerPersonnelOrder } from "../_lib/personnelOrdersApi.client";
 
 vi.mock("../_lib/personnelOrdersApi.client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../_lib/personnelOrdersApi.client")>()),
   registerPersonnelOrder: vi.fn(),
+  getPersonnelOrderRegistrationNumberSuggestion: vi.fn(async (_orderId: number, orderDate: string) => ({
+    year: Number(orderDate.slice(0, 4)),
+    suggested_number: orderDate.startsWith("2025") ? "11-к" : "4-к",
+    suggestions: [{series: "-к", number: orderDate.startsWith("2025") ? "11-к" : "4-к"}],
+  })),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -35,6 +40,26 @@ afterEach(() => {
 });
 
 describe("PersonnelOrderLifecycleActions archive buttons", () => {
+  it("updates the year hint and keeps a manually edited number after a conflict", async () => {
+    vi.mocked(registerPersonnelOrder).mockRejectedValueOnce(new Error("Номер уже занят в книге кадровых приказов."));
+    render(<PersonnelOrderLifecycleActions
+      order={{...baseOrder, order_id: 100, status: "READY_FOR_SIGNATURE", order_number: "ПРОЕКТ-ЗАЯВЛЕНИЕ-3"}}
+      itemCount={1} linkedEventCount={0} onChanged={vi.fn()}
+    />);
+    fireEvent.click(screen.getByRole("button", {name: "Зарегистрировать приказ"}));
+    const number = screen.getByRole("textbox", {name: "Номер из книги кадровых приказов"});
+    const date = screen.getByLabelText("Дата приказа из книги кадровых приказов");
+    fireEvent.change(date, {target: {value: "2025-12-02"}});
+    await waitFor(() => expect(number).toHaveValue("11-к"));
+    fireEvent.change(date, {target: {value: "2026-12-02"}});
+    await waitFor(() => expect(number).toHaveValue("4-к"));
+    fireEvent.change(number, {target: {value: "2-к"}});
+    fireEvent.click(screen.getByRole("button", {name: "Подтвердить"}));
+    await waitFor(() => expect(screen.getByText("Номер уже занят в книге кадровых приказов.")).toBeInTheDocument());
+    await waitFor(() => expect(getPersonnelOrderRegistrationNumberSuggestion).toHaveBeenCalledTimes(3));
+    expect(number).toHaveValue("2-к");
+    expect(screen.getByTestId("registration-number-suggestion")).toHaveTextContent("4-к");
+  });
   it("requires book requisites for an application project and retains them after a conflict", async () => {
     vi.mocked(registerPersonnelOrder).mockRejectedValueOnce(new Error("Уже существует приказ с такими же номером и датой."));
     render(<PersonnelOrderLifecycleActions

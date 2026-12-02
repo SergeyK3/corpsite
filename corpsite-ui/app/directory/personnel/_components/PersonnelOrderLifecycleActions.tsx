@@ -13,12 +13,14 @@ import {
   canRestorePersonnelOrder,
   canVoidPersonnelOrder,
   isEditablePersonnelOrderStatus,
+  getPersonnelOrderRegistrationNumberSuggestion,
   mapPersonnelOrdersApiError,
   markPersonnelOrderReadyForSignature,
   registerPersonnelOrder,
   restorePersonnelOrder,
   type PersonnelOrderDetailResponse,
   type PersonnelOrderHeader,
+  type PersonnelOrderRegistrationNumberSuggestion,
 } from "../_lib/personnelOrdersApi.client";
 import PersonnelOrderArchiveDialog from "./PersonnelOrderArchiveDialog";
 import PersonnelOrderVoidDialog from "./PersonnelOrderVoidDialog";
@@ -50,6 +52,10 @@ export default function PersonnelOrderLifecycleActions({
   const [confirmRegister, setConfirmRegister] = React.useState(false);
   const [registrationNumber, setRegistrationNumber] = React.useState("");
   const [registrationDate, setRegistrationDate] = React.useState("");
+  const [registrationSuggestion, setRegistrationSuggestion] = React.useState<PersonnelOrderRegistrationNumberSuggestion | null>(null);
+  const [registrationSuggestionError, setRegistrationSuggestionError] = React.useState<string | null>(null);
+  const [registrationSuggestionLoading, setRegistrationSuggestionLoading] = React.useState(false);
+  const registrationNumberManualRef = React.useRef(false);
   const applyInFlightRef = React.useRef(false);
 
   const hasRegistrationFields = Boolean(String(order.order_number || "").trim() && order.order_date);
@@ -68,11 +74,38 @@ export default function PersonnelOrderLifecycleActions({
   const technicalProjectNumber = /^ПРОЕКТ-ЗАЯВЛЕНИЕ-/i.test(String(order.order_number || "").trim());
 
   function openRegistration() {
+    registrationNumberManualRef.current = false;
     setRegistrationNumber(technicalProjectNumber ? "" : String(order.order_number || ""));
     setRegistrationDate(technicalProjectNumber ? "" : String(order.order_date || ""));
+    setRegistrationSuggestion(null);
+    setRegistrationSuggestionError(null);
     setError(null);
     setConfirmRegister(true);
   }
+
+  React.useEffect(() => {
+    if (!confirmRegister || !registrationDate) {
+      setRegistrationSuggestion(null);
+      setRegistrationSuggestionError(null);
+      return;
+    }
+    let cancelled = false;
+    setRegistrationSuggestionLoading(true);
+    void getPersonnelOrderRegistrationNumberSuggestion(order.order_id, registrationDate)
+      .then((suggestion) => {
+        if (cancelled) return;
+        setRegistrationSuggestion(suggestion);
+        setRegistrationSuggestionError(null);
+        if (!registrationNumberManualRef.current) setRegistrationNumber(suggestion.suggested_number);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRegistrationSuggestion(null);
+        setRegistrationSuggestionError("Не удалось получить подсказку. Проверьте номер по книге приказов.");
+      })
+      .finally(() => { if (!cancelled) setRegistrationSuggestionLoading(false); });
+    return () => { cancelled = true; };
+  }, [confirmRegister, order.order_id, registrationDate]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -115,6 +148,11 @@ export default function PersonnelOrderLifecycleActions({
       const message = mapPersonnelOrdersApiError(err, "Операция не выполнена.");
       setError(message);
       onToast?.(message, "error");
+      if (key === "register" && registrationDate) {
+        void getPersonnelOrderRegistrationNumberSuggestion(order.order_id, registrationDate)
+          .then((suggestion) => { setRegistrationSuggestion(suggestion); setRegistrationSuggestionError(null); })
+          .catch(() => setRegistrationSuggestionError("Не удалось обновить подсказку номера."));
+      }
     } finally {
       if (key === "apply") {
         applyInFlightRef.current = false;
@@ -240,7 +278,7 @@ export default function PersonnelOrderLifecycleActions({
               <input
                 aria-label="Номер из книги кадровых приказов"
                 value={registrationNumber}
-                onChange={(event) => setRegistrationNumber(event.target.value)}
+                onChange={(event) => { registrationNumberManualRef.current = true; setRegistrationNumber(event.target.value); }}
                 disabled={busy != null}
                 className="mt-1 w-full rounded border border-emerald-300 bg-white px-3 py-2 text-zinc-900"
               />
@@ -251,12 +289,28 @@ export default function PersonnelOrderLifecycleActions({
                 aria-label="Дата приказа из книги кадровых приказов"
                 type="date"
                 value={registrationDate}
-                onChange={(event) => setRegistrationDate(event.target.value)}
+                onChange={(event) => {
+                  setRegistrationDate(event.target.value);
+                  setRegistrationSuggestion(null);
+                  if (!registrationNumberManualRef.current) setRegistrationNumber("");
+                }}
                 disabled={busy != null}
                 className="mt-1 w-full rounded border border-emerald-300 bg-white px-3 py-2 text-zinc-900"
               />
             </label>
           </div>
+          {registrationSuggestionLoading ? <p role="status" className="mt-2 text-xs">Подбираем номер…</p> : null}
+          {registrationSuggestion ? (
+            <div className="mt-2 text-xs text-emerald-950 dark:text-emerald-100" data-testid="registration-number-suggestion">
+              Следующий номер за {registrationSuggestion.year} год: {registrationSuggestion.suggestions.map((item) => (
+                <button key={item.series} type="button" className="ml-2 underline" disabled={busy != null}
+                  onClick={() => { registrationNumberManualRef.current = true; setRegistrationNumber(item.number); }}>
+                  {item.number}
+                </button>
+              ))}. Сверьте номер с книгой перед регистрацией.
+            </div>
+          ) : null}
+          {registrationSuggestionError ? <p role="alert" className="mt-2 text-xs text-amber-800">{registrationSuggestionError}</p> : null}
           <div className="mt-2 flex gap-2">
             <button
               type="button"

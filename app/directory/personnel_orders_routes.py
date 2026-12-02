@@ -114,6 +114,7 @@ from app.services.personnel_order_document_review_service import (
     mutate_document_review,
 )
 from app.services.personnel_order_document_header_service import duplicate_preview, patch_document_header, PersonnelOrderDuplicateError
+from app.services.personnel_order_registration_number_service import suggest_registration_number
 from app.services.personnel_order_document_item_service import list_document_items, patch_document_item
 from app.services.personnel_order_manual_draft_service import create_manual_draft
 from app.services.personnel_order_template_draft_service import TemplateDraftError, get_published, list_templates
@@ -510,7 +511,7 @@ def personnel_order_draft_deletion_preview_route(
         options = {"owner_user_id": int(user["user_id"])} if is_assistant(user) else {}
         return draft_deletion.preview(order_id, scope_unit_ids=_draft_order_scope_or_403(user), **options)
     except draft_deletion.DraftDeletionError as exc:
-        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message, **exc.details}) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -530,7 +531,7 @@ def delete_personnel_order_draft_route(
         options = {"owner_user_id": int(user["user_id"])} if is_assistant(user) else {}
         return draft_deletion.execute(order_id=order_id, actor_user_id=int(user["user_id"]), reason=payload.reason, confirmation_phrase=payload.confirmation_phrase, scope_unit_ids=_draft_order_scope_or_403(user), **options)
     except draft_deletion.DraftDeletionError as exc:
-        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message, **exc.details}) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -547,7 +548,7 @@ def delete_personnel_order_hr_head_route(
         _require_hr_head_order_delete_or_403(user)
         return draft_deletion.execute_physical_delete(order_id=order_id)
     except draft_deletion.DraftDeletionError as exc:
-        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message, **exc.details}) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -967,6 +968,19 @@ def clear_personnel_order_acknowledgement_route(
         raise
     except Exception as exc:
         raise as_http500(exc)
+
+
+@router.get("/personnel-orders/{order_id}/registration-number-suggestion")
+def personnel_order_registration_number_suggestion_route(
+    order_id: int = Path(..., ge=1),
+    order_date: date = Query(...),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    require_personnel_admin_or_403(user)
+    try:
+        return call_service(suggest_registration_number, order_date=order_date, order_id=order_id)
+    except PersonnelOrderNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @router.post("/personnel-orders/{order_id}/register", response_model=PersonnelOrderDetailResponse)

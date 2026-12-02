@@ -1,6 +1,7 @@
 """Rollback-only TEST project for atomic personnel-order registration requisites."""
 from __future__ import annotations
 
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
@@ -65,6 +66,16 @@ def test_registration_requisites_are_atomic_on_separate_test_project():
                 )
             assert _header(conn, order_id) == before
             assert _header(conn, other_id) == other_before
+
+            another_day = date + timedelta(days=1)
+            if another_day.year != date.year:
+                another_day = date - timedelta(days=1)
+            with pytest.raises(PersonnelOrderConflictError, match="уже занят"):
+                register_personnel_order_tx(
+                    conn, order_id=order_id, target_status="REGISTERED",
+                    order_number=duplicate_number, order_date=another_day,
+                )
+            assert _header(conn, order_id) == before
 
             with pytest.raises(PersonnelOrderValidationError, match="технического номера"):
                 register_personnel_order_tx(

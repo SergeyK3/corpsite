@@ -408,6 +408,9 @@ function parseErrorBody(status: number, body: string, fallback: string): Error {
       if (parsed.detail && typeof parsed.detail === "object") {
         const detail = parsed.detail as { code?: unknown; message?: unknown; duplicate?: PersonnelOrderHeaderDuplicatePreview };
         if(detail.code==='DUPLICATE_ORDER_NUMBER_DATE'&&detail.duplicate)return new PersonnelOrderDuplicateError(detail.duplicate,typeof detail.message==='string'?detail.message:'Найден приказ с такими же номером и датой.');
+        if (detail.code === "APPLICATION_ORDER_DELETE_FORBIDDEN" && typeof detail.message === "string") {
+          return new Error(detail.message);
+        }
         if (typeof detail.code === "string") {
           return new Error(`${detail.code}: ${typeof detail.message === "string" ? detail.message : ""}`.trim());
         }
@@ -840,6 +843,23 @@ export async function registerPersonnelOrder(
       body: { target_status: targetStatus, order_number: requisites.orderNumber, order_date: requisites.orderDate },
       fallback: "Не удалось зарегистрировать приказ.",
     },
+  );
+}
+
+export type PersonnelOrderRegistrationNumberSuggestion = {
+  year: number;
+  suggested_number: string;
+  suggestions: Array<{ series: string; number: string }>;
+};
+
+export async function getPersonnelOrderRegistrationNumberSuggestion(
+  orderId: number,
+  orderDate: string,
+): Promise<PersonnelOrderRegistrationNumberSuggestion> {
+  return requestJson<PersonnelOrderRegistrationNumberSuggestion>(
+    "GET",
+    `/directory/personnel-orders/${orderId}/registration-number-suggestion?order_date=${encodeURIComponent(orderDate)}`,
+    { fallback: "Не удалось получить подсказку номера." },
   );
 }
 

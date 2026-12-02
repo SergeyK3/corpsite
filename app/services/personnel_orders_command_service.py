@@ -723,6 +723,16 @@ def register_personnel_order_tx(
     )
     if duplicate["blocking"]:
         raise PersonnelOrderDuplicateError(duplicate)
+    from app.services.personnel_order_registration_number_service import (
+        lock_registration_number, occupied_in_year,
+    )
+    lock_registration_number(conn, order_number=str(order["order_number"]), year=order["order_date"].year)
+    if occupied_in_year(conn, order_number=str(order["order_number"]),
+                        order_date=order["order_date"], order_id=int(order_id)):
+        raise PersonnelOrderConflictError(
+            f"Номер {order['order_number']} уже занят в книге кадровых приказов за {order['order_date'].year} год. "
+            "Выберите актуальный свободный номер."
+        )
     _require_hire_approval_for_order(conn, order_id)
     _validate_registerable_order(conn, order)
     resolved_type = _resolve_header_type_from_items(conn, int(order_id), str(order["order_type_code"]))
