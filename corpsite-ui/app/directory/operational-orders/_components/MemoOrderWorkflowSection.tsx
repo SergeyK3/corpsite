@@ -106,7 +106,10 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
   const [orderFile, setOrderFile] = React.useState<File>();
   const [regulationFile, setRegulationFile] = React.useState<File>();
   const [kkRegulationFile, setKkRegulationFile] = React.useState<File>();
+  const materialsDetailsRef = React.useRef<HTMLDetailsElement>(null);
+  const kkRegulationInputRef = React.useRef<HTMLInputElement>(null);
   const [kkOrderFile, setKkOrderFile] = React.useState<File>();
+  const kkOrderInputRef = React.useRef<HTMLInputElement>(null);
   const [showControlForm, setShowControlForm] = React.useState(false);
   const [clauseIndex, setClauseIndex] = React.useState("");
   const [expected, setExpected] = React.useState("");
@@ -125,10 +128,34 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
   }, [workspaceId]);
   React.useEffect(() => { void reload(); }, [reload]);
 
-  async function run(action: () => Promise<unknown>) {
+  async function run(action: () => Promise<unknown>, notifyParent = true) {
     setBusy(true); setError("");
-    try { await action(); await reload(); onChanged?.(); }
+    try { await action(); await reload(); if (notifyParent) onChanged?.(); }
     catch (cause) { setError(mapOperationalOrdersApiError(cause, "Не удалось выполнить действие")); }
+    finally { setBusy(false); }
+  }
+  async function saveKazakhFile(kind: "annex" | "order") {
+    const file = kind === "annex" ? kkRegulationFile : kkOrderFile;
+    if (!file) return;
+    const label = kind === "annex" ? "казахское приложение" : "казахскую версию приказа";
+    const otherFileSelected = kind === "annex" ? Boolean(kkOrderFile) : Boolean(kkRegulationFile);
+    setBusy(true); setError("");
+    try {
+      await reviseMemoOrderMaterials(workspaceId, undefined, undefined,
+        kind === "order" ? file : undefined, kind === "annex" ? file : undefined);
+    } catch (cause) {
+      setError(`Не удалось сохранить ${label} «${file.name}»: ${mapOperationalOrdersApiError(cause, "Ошибка сохранения")}`);
+      setBusy(false);
+      return;
+    }
+    if (kind === "annex") {
+      setKkRegulationFile(undefined);
+      if (kkRegulationInputRef.current) kkRegulationInputRef.current.value = "";
+    } else {
+      setKkOrderFile(undefined);
+      if (kkOrderInputRef.current) kkOrderInputRef.current.value = "";
+    }
+    try { await reload(); if (!otherFileSelected) onChanged?.(); }
     finally { setBusy(false); }
   }
   function fileError(cause: unknown) { setError(cause instanceof Error ? cause.message : "Файл недоступен"); }
@@ -136,6 +163,22 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
 
   const canApproveSetup = workflow.can_prepare && !workflow.document_id
     && (workflow.approval?.status !== "PENDING" || !workflow.approval.is_current);
+  const needsKazakhAnnex = workflow.can_prepare && !workflow.document_id
+    && !workflow.material.kk_regulation_file_name;
+  const selectedKazakhFile = Boolean(kkRegulationFile || kkOrderFile);
+  const pendingVisa = workflow.approval?.status === "PENDING" && workflow.approval.is_current;
+  const pendingReviewers = workflow.visas.filter(visa => visa.status === "PENDING")
+    .map(visa => visa.reviewer_name).join(", ");
+  const pendingVisaText = pendingVisa
+    ? `Ожидается виза: ${pendingReviewers || "назначенный согласующий"}. Версия материалов № ${workflow.material.version_no}.`
+    : null;
+  function openKazakhAnnexUpload() {
+    if (materialsDetailsRef.current) materialsDetailsRef.current.open = true;
+    window.requestAnimationFrame(() => {
+      kkRegulationInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      kkRegulationInputRef.current?.focus();
+    });
+  }
   const awaitingAcceptance = workspaceStage === "SUBMITTED" && !workflow.document_id
     && workflow.approval?.status === "APPROVED" && workflow.approval.is_current;
   const canEditControls = workflow.can_prepare && !["SIGNED", "REGISTERED", "PUBLISHED"].includes(workflow.document_status || "");
@@ -149,7 +192,17 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
   return <div className="space-y-4" aria-label="Подготовка и контроль приказа">
     <section className="rounded-xl border border-blue-300 bg-blue-50 p-4 text-sm dark:border-blue-700 dark:bg-blue-950/30" aria-label="Что нужно сделать сейчас">
       <h3 className="font-semibold text-blue-950 dark:text-blue-100">Что нужно сделать сейчас</h3>
-      <p className="mt-1">{awaitingAcceptance
+      <p className="mt-1">{selectedKazakhFile
+        ? kkRegulationFile && kkOrderFile
+          ? "Сохраните выбранные казахские DOCX по очереди. После каждого сохранения материалы получат новую версию."
+          : kkRegulationFile
+            ? "Сохраните выбранное казахское приложение. После сохранения карточка покажет текущий этап."
+            : "Сохраните выбранную казахскую версию приказа. После сохранения карточка покажет текущий этап."
+        : needsKazakhAnnex
+        ? "Загрузите приложение на казахском в разделе «Материалы и основание». Новая версия материалов пройдёт повторное согласование."
+        : pendingVisaText
+        ? pendingVisaText
+        : awaitingAcceptance
         ? canAcceptWorkspace
           ? "Согласование завершено. Следующий шаг — принять переданный проект."
           : "Согласование завершено. Проект принимает его создатель или сотрудник с правом обработки в разделе «Производственные приказы → Рабочие проекты»."
@@ -166,6 +219,22 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
         : workspaceStage === "ACCEPTED" && workflow.approval?.status === "APPROVED"
           ? "Проект принят. Проверьте рабочий текст в разделе «Редакционная подготовка и проверки»."
           : currentInstruction(workflow)}</p>
+      {selectedKazakhFile && <div className="mt-3 space-y-2">
+        {kkRegulationFile && <div className="rounded-lg border border-blue-300 bg-white/80 p-3 dark:bg-blue-950/40">
+          <p className="break-all"><strong>Приложение на казахском:</strong> {kkRegulationFile.name}</p>
+          <p>Выбран, но не сохранён</p>
+          <button type="button" disabled={busy} className="mt-2 rounded-lg bg-blue-700 px-3 py-2 font-medium text-white disabled:opacity-50"
+            onClick={() => void saveKazakhFile("annex")}>Сохранить казахское приложение</button>
+        </div>}
+        {kkOrderFile && <div className="rounded-lg border border-blue-300 bg-white/80 p-3 dark:bg-blue-950/40">
+          <p className="break-all"><strong>Казахская версия приказа:</strong> {kkOrderFile.name}</p>
+          <p>Выбран, но не сохранён</p>
+          <button type="button" disabled={busy} className="mt-2 rounded-lg bg-blue-700 px-3 py-2 font-medium text-white disabled:opacity-50"
+            onClick={() => void saveKazakhFile("order")}>Сохранить казахскую версию приказа</button>
+        </div>}
+      </div>}
+      {(selectedKazakhFile || needsKazakhAnnex) && pendingVisaText && <p className="mt-2 text-blue-900 dark:text-blue-200">{pendingVisaText}</p>}
+      {error && <p role="alert" className="mt-3 rounded border border-red-200 bg-red-50 p-2 text-sm text-red-800">{error}</p>}
       {awaitingAcceptance && canAcceptWorkspace && workspaceVersion != null &&
         <button type="button" disabled={busy} className="mt-3 rounded-lg bg-blue-700 px-3 py-2 font-medium text-white disabled:opacity-50"
           onClick={() => void run(() => acceptWorkspace(workspaceId, workspaceVersion))}>Принять проект</button>}
@@ -179,8 +248,11 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
           {canAssignTranslation && workspaceStage !== "ACCEPTED" && <button type="button" className="rounded-lg border border-blue-700 px-3 py-2 font-medium text-blue-800"
             onClick={onOpenTranslation}>Назначить переводчика</button>}
         </div>}
+      {needsKazakhAnnex && <div className="mt-3">
+        <button type="button" className="rounded-lg border border-blue-700 px-3 py-2 font-medium text-blue-800 dark:text-blue-200"
+          onClick={openKazakhAnnexUpload}>Перейти к загрузке приложения на казахском</button>
+      </div>}
     </section>
-    {error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-sm text-red-800">{error}</p>}
 
     <section id="order-materials" className="rounded-xl border p-4 text-sm dark:border-zinc-800" aria-label="Материалы и основание">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -213,15 +285,26 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
           <button type="button" className="underline" onClick={() => void downloadMemoOrderSource(workspaceId, "regulation", sources.regulation_file_name).catch(fileError)}>Скачать исходное приложение</button>
         </div>
       </details>}
-      {workflow.can_prepare && !workflow.document_id && <details className="mt-2 text-xs">
+      {workflow.can_prepare && !workflow.document_id && <details ref={materialsDetailsRef} className="mt-2 text-xs">
         <summary className="cursor-pointer text-blue-700">Заменить материалы новой версией</summary>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
           <label>Новая редакция приказа, DOCX <input type="file" accept=".docx" onChange={event => setOrderFile(event.target.files?.[0])} /></label>
           <label>Русское приложение (DOCX) <input type="file" accept=".docx" onChange={event => setRegulationFile(event.target.files?.[0])} /></label>
-          <label>Приложение на казахском (DOCX) <input type="file" accept=".docx" onChange={event => setKkRegulationFile(event.target.files?.[0])} /></label>
+          <label>Приложение на казахском (DOCX) <input ref={kkRegulationInputRef} id="kk-regulation-upload" type="file" accept=".docx" onChange={event => setKkRegulationFile(event.target.files?.[0])} /></label>
         </div>
         {(orderFile || regulationFile || kkRegulationFile) && <button type="button" disabled={busy} className="mt-2 rounded border px-3 py-1.5"
-          onClick={() => void run(async () => { await reviseMemoOrderMaterials(workspaceId, orderFile, regulationFile, undefined, kkRegulationFile); setOrderFile(undefined); setRegulationFile(undefined); setKkRegulationFile(undefined); })}>Сохранить новую версию</button>}
+          onClick={() => {
+            if (!orderFile && !regulationFile) { void saveKazakhFile("annex"); return; }
+            void run(async () => {
+              try { await reviseMemoOrderMaterials(workspaceId, orderFile, regulationFile, undefined, kkRegulationFile); }
+              catch (cause) {
+                const names = [orderFile?.name, regulationFile?.name, kkRegulationFile?.name].filter(Boolean).join(", ");
+                throw new Error(`Не удалось сохранить файлы «${names}»: ${mapOperationalOrdersApiError(cause, "Ошибка сохранения")}`);
+              }
+              setOrderFile(undefined); setRegulationFile(undefined); setKkRegulationFile(undefined);
+              if (kkRegulationInputRef.current) kkRegulationInputRef.current.value = "";
+            }, !kkOrderFile);
+          }}>Сохранить новую версию</button>}
       </details>}
     </section>
 
@@ -232,9 +315,9 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
           onClick={() => void downloadMemoOrderFile(`/${workspaceId}/materials/kk-order/file`, workflow.material.kk_order_file_name!).catch(fileError)}>Скачать DOCX</button>}
       </p>
       {workflow.can_prepare && !workflow.document_id && <div className="mt-2">
-        <label>Казахская версия приказа (DOCX) <input type="file" accept=".docx" onChange={event => setKkOrderFile(event.target.files?.[0])} /></label>
+        <label>Казахская версия приказа (DOCX) <input ref={kkOrderInputRef} type="file" accept=".docx" onChange={event => setKkOrderFile(event.target.files?.[0])} /></label>
         {kkOrderFile && <button type="button" disabled={busy} className="ml-2 rounded border px-3 py-1.5"
-          onClick={() => void run(async () => { await reviseMemoOrderMaterials(workspaceId, undefined, undefined, kkOrderFile); setKkOrderFile(undefined); })}>Сохранить перевод</button>}
+          onClick={() => void saveKazakhFile("order")}>Сохранить перевод</button>}
       </div>}
     </section>
 

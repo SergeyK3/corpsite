@@ -233,7 +233,7 @@ export default function WorkspaceDetailPageClient({ workspaceId }: Props) {
         </button>
       </div>
 
-      <MemoOrderWorkflowSection key={memoWorkflow?.material.id ?? workspaceId} workspaceId={workspaceId} workspaceStage={ws.stage}
+      <MemoOrderWorkflowSection key={workspaceId} workspaceId={workspaceId} workspaceStage={ws.stage}
         workspaceVersion={ws.version} canAcceptWorkspace={Boolean(detail.can_edit)}
         needsKazakhText={needsKazakhText} canEnterKazakh={canOperate && !frozen}
         canAssignTranslation={Boolean(perms.translation_assign) && !frozen}

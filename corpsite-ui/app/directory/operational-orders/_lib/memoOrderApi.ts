@@ -43,6 +43,11 @@ export type PendingMemoOrderApproval = {
   preparer_name: string;
   started_at: string;
 };
+export type MyPreparedMemoOrderProject = {
+  workspace_id: number;
+  title: string;
+  stage: string;
+};
 
 async function api<T>(path: string, method = "GET", body?: object | FormData): Promise<T> {
   const multipart = body instanceof FormData;
@@ -63,6 +68,8 @@ export const getMemoOrderWorkflow = (workspaceId: number) =>
   api<MemoOrderWorkflow>(`/${workspaceId}`);
 export const getPendingMemoOrderApprovals = () =>
   api<{ items: PendingMemoOrderApproval[] }>("/my/pending-approvals");
+export const getMyPreparedMemoOrderProjects = () =>
+  api<{ items: MyPreparedMemoOrderProject[] }>("/my/preparing-projects");
 export const searchMemoOrderEmployees = (workspaceId: number, query: string) =>
   api<{ items: Array<{ user_id: number; name: string; position_name: string | null; org_unit_id: number }> }>(
     `/${workspaceId}/employees?q=${encodeURIComponent(query)}`);
