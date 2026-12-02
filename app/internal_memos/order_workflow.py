@@ -353,6 +353,8 @@ def my_pending_approvals(response: Response, user: dict = Depends(get_current_us
                 "title": _project_title(conn, project),
                 "preparer_name": project["preparer_name"],
                 "started_at": assignment["started_at"],
+                "round_id": int(assignment["round_id"]),
+                "material_version_no": int(material["version_no"]),
             })
         return {"items": items}
 
@@ -482,6 +484,14 @@ def _start_approval_round(conn, workspace_id: int, actor: int, reviewers: list[i
             raise HTTPException(422, f"Reviewer {reviewer} is not an active employee")
     project = _project(conn, workspace_id)
     material = _current_material(conn, workspace_id)
+    missing = [label for label, name in (
+        ("приказ RU", material["order_file_name"]),
+        ("приказ KK", material["kk_order_file_name"]),
+        ("приложение RU", material["regulation_file_name"]),
+        ("приложение KK", material["kk_regulation_file_name"]),
+    ) if not name]
+    if missing:
+        raise HTTPException(409, "Неполный комплект RU/KK: " + ", ".join(missing))
     content_sha = _content_hash(conn, workspace_id, material)
     previous = _latest_round(conn, workspace_id)
     if previous and previous["status"] == "PENDING":
@@ -700,11 +710,6 @@ async def revise_materials(workspace_id: int, response: Response,
                 and (kk_order[2] if kk_order else None) == current["kk_order_sha256"]
                 and (kk_regulation[2] if kk_regulation else None) == current["kk_regulation_sha256"]):
             return {"material_version_id": current["id"], "version_no": current["version_no"]}
-        previous = _latest_round(conn, workspace_id)
-        reviewers = [int(value) for value in conn.execute(text("""
-            SELECT reviewer_user_id FROM public.operational_order_memo_visas
-            WHERE round_id=:round ORDER BY id
-        """), {"round": previous["id"]}).scalars()] if previous and ("kk_order" in files or "kk_regulation" in files) else []
         if kk_text:
             _sync_kazakh_blocks(conn, project, actor, kk_text[0], kk_text[1], files["kk_order"][0])
         row = conn.execute(text("""
@@ -727,13 +732,10 @@ async def revise_materials(workspace_id: int, response: Response,
                "kk_reg_bytes": kk_regulation[1] if kk_regulation else None,
                "actor": actor}).mappings().one()
         result = {"material_version_id": row["id"], "version_no": row["version_no"]}
-        if reviewers:
-            result["approval"] = _start_approval_round(conn, workspace_id, actor, reviewers)
-        else:
-            conn.execute(text("""
-                UPDATE public.operational_order_memo_approval_rounds SET status='STALE',completed_at=now()
-                WHERE workspace_id=:id AND status='PENDING'
-            """), {"id": workspace_id})
+        conn.execute(text("""
+            UPDATE public.operational_order_memo_approval_rounds SET status='STALE',completed_at=now()
+            WHERE workspace_id=:id AND status='PENDING'
+        """), {"id": workspace_id})
         return result
 
 

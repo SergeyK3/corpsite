@@ -47,9 +47,9 @@ export default function PendingApprovalsPageClient() {
             <tbody>{items.map(item => <tr key={item.workspace_id} className="border-t border-zinc-200 dark:border-zinc-700">
               <td className="p-3"><span className="font-medium">Проект приказа № {item.workspace_id}</span>
                 <span className="mt-1 block">{item.title}</span></td>
-              <td className="p-3">{item.preparer_name}</td>
+              <td className="p-3">{item.preparer_name}<span className="mt-1 block text-xs text-zinc-500">Версия материалов {item.material_version_no}</span></td>
               <td className="p-3"><Link className="text-blue-700 underline"
-                href={`/directory/operational-orders/workspaces/${item.workspace_id}`}>Открыть проект</Link></td>
+                href={`/directory/operational-orders/workspaces/${item.workspace_id}?round=${item.round_id}`}>Открыть актуальный раунд</Link></td>
             </tr>)}</tbody>
           </table>
         </div>}

@@ -42,6 +42,8 @@ export type PendingMemoOrderApproval = {
   title: string;
   preparer_name: string;
   started_at: string;
+  round_id: number;
+  material_version_no: number;
 };
 export type MyPreparedMemoOrderProject = {
   workspace_id: number;
