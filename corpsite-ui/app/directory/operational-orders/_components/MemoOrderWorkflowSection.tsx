@@ -194,9 +194,20 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
   return <div className="space-y-4" aria-label="Подготовка и контроль приказа">
     <section className="rounded-xl border border-blue-300 bg-blue-50 p-4 text-sm dark:border-blue-700 dark:bg-blue-950/30" aria-label="Что нужно сделать сейчас">
       <h3 className="font-semibold text-blue-950 dark:text-blue-100">Что нужно сделать сейчас</h3>
-      <p className="mt-1">{selectedFiles ? "Сохраните выбранные файлы комплекта RU/KK." : missingKit.length && workflow.can_prepare && !workflow.document_id
-        ? `Добавьте недостающие файлы: ${missingKit.join(", ")}. Затем отправьте комплект на согласование.`
-        : pendingVisaText || currentInstruction(workflow)}</p>
+      <p className="mt-1">{requestedRoundStale
+        ? "Ссылка ведёт на устаревший раунд. Перейдите к актуальной версии в разделе согласования ниже."
+        : selectedFiles ? "Сохраните выбранные файлы комплекта RU/KK."
+        : missingKit.length && workflow.can_prepare && !workflow.document_id
+          ? `Добавьте недостающие файлы: ${missingKit.join(", ")}. Затем отправьте комплект на согласование.`
+        : pendingVisaText
+          ? pendingVisaText
+        : awaitingAcceptance
+          ? canAcceptWorkspace ? "Согласование завершено. Следующий шаг — принять переданный проект." : "Согласование завершено. Проект принимает его создатель или сотрудник с правом обработки."
+        : workspaceStage === "ACCEPTED" && canStartEditorial
+          ? "Проект принят. Следующий шаг — передать его на редакционную подготовку."
+        : needsKazakhText && workspaceStage && ["ACCEPTED", "READY_FOR_EDITORIAL", "TRANSLATION_REQUIRED", "TRANSLATION_IN_PROGRESS", "CONTENT_CONFIRMATION_REQUIRED", "BILINGUAL_RECONCILIATION"].includes(workspaceStage)
+          ? canEnterKazakh ? "Внесите готовую казахскую версию текста в блоке перевода." : canAssignTranslation ? "Назначьте переводчика в разделе редакционной подготовки." : "Ожидается подготовка казахского текста сотрудником с доступом."
+        : currentInstruction(workflow)}</p>
       {pendingVisaText && selectedFiles && <p className="mt-2">{pendingVisaText}</p>}
       {missingKit.length > 0 && workflow.can_prepare && !workflow.document_id &&
         <button type="button" className="mt-2 text-blue-800 underline" onClick={openKit}>Перейти к комплекту RU/KK</button>}
