@@ -428,7 +428,23 @@ export default function WorkspaceDetailPageClient({ workspaceId }: Props) {
       </EditorialStep>
 
       <EditorialStep title="Официальный проект" status={ws.document_id ? "Создан" : "Не создан"} action="Открыть">
-      {memoWorkflow?.material.kk_order_file_name && <p className="text-sm">Казахская версия в редакционном пакете: {memoWorkflow.material.kk_order_file_name}{" "}
+      {memoWorkflow && <div className="grid gap-3 sm:grid-cols-2" aria-label="Приложения редакционного пакета RU и KK">
+        <div className="rounded-lg border p-3 text-sm dark:border-zinc-700">
+          <div className="font-semibold">RU · Русское приложение</div>
+          <div className="break-all">{memoWorkflow.material.regulation_file_name}</div>
+          <button type="button" className="text-blue-700 underline" onClick={() => void downloadMemoOrderFile(
+            `/${workspaceId}/materials/regulation/file`, memoWorkflow.material.regulation_file_name,
+          ).catch(handleSectionError)}>Скачать RU DOCX</button>
+        </div>
+        <div className="rounded-lg border p-3 text-sm dark:border-zinc-700">
+          <div className="font-semibold">KK · Приложение на казахском</div>
+          <div className="break-all">{memoWorkflow.material.kk_regulation_file_name || "Файл не загружен"}</div>
+          {memoWorkflow.material.kk_regulation_file_name && <button type="button" className="text-blue-700 underline" onClick={() => void downloadMemoOrderFile(
+            `/${workspaceId}/materials/kk-regulation/file`, memoWorkflow.material.kk_regulation_file_name!,
+          ).catch(handleSectionError)}>Скачать KK DOCX</button>}
+        </div>
+      </div>}
+      {memoWorkflow?.material.kk_order_file_name && <p className="text-sm">Казахская версия приказа: {memoWorkflow.material.kk_order_file_name}{" "}
         <button type="button" className="text-blue-700 underline" onClick={() => void downloadMemoOrderFile(
           `/${workspaceId}/materials/kk-order/file`, memoWorkflow.material.kk_order_file_name!,
         ).catch(handleSectionError)}>Скачать DOCX</button></p>}
