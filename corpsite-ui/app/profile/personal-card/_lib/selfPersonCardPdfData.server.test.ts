@@ -15,7 +15,14 @@ describe("loadSelfPersonCardPdfDocument", () => {
   it("uses only ID-free self endpoints and adds the own operational assignment", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).includes("/operational-assignment")) {
-        return Response.json({ status: "READY", operational_assignment: { department_group_name: "Administration", org_unit_name: "Human resources", position_name: "Specialist", operational_status: "active", employment_rate: 1, iin: "990101123456" } });
+        const current = { department_group_name: "Administration", org_unit_name: "Human resources", position_name: "Specialist", operational_status: "active", employment_rate: 1, iin: "990101123456" };
+        return Response.json({ status: "READY", operational_assignment: current, assignments: [current] });
+      }
+      if (String(input).includes("/contacts")) {
+        return Response.json({ canonical: { mobile_phone: "+77001234567", email: null, registration_address: null, residence_address: null }, fallback: null });
+      }
+      if (String(input).includes("/photo")) {
+        return new Response(null, { status: 404 });
       }
       return Response.json({
       status: "READY",
@@ -37,6 +44,8 @@ describe("loadSelfPersonCardPdfDocument", () => {
     expect(paths).toEqual([
       expect.stringContaining("/api/ppr/me"),
       expect.stringContaining("/api/ppr/me/operational-assignment"),
+      expect.stringContaining("/api/ppr/me/contacts"),
+      expect.stringContaining("/api/ppr/me/photo"),
     ]);
     expect(paths.join(" ")).not.toMatch(/persons|employees|intake|application|person_id|employee_id/);
     expect(document.filename).toMatch(/^ИвановИ_\d{4}-\d{2}-\d{2}\.pdf$/);

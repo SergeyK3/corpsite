@@ -17,8 +17,8 @@ from app.main import app
 from app.ppr.application.authorization import AllowAllAuthorizationPort
 from app.ppr.application.command_models import COMMAND_TYPE_MATERIALIZE_PPR, MaterializePprPayload, PprCommandEnvelope
 from app.ppr.application.lifecycle_service import PprLifecycleApplicationService
+from app.services import test_employee_cleanup_service as employee_cleanup
 from tests.ppr.conftest import (
-    cleanup_person_graph,
     insert_employee,
     insert_person,
     ppr_db_available,
@@ -33,35 +33,58 @@ def client():
 
 
 @pytest.fixture
-def linked_self_user(seed):
+def linked_self_user():
     """A normal user with only a direct User → Employee → Person relation."""
     require_ppr_schema()
     suffix = uuid4().hex[:8]
-    user_id = int(seed["initiator_user_id"])
     with engine.begin() as conn:
+        database = conn.scalar(text("SELECT current_database()"))
+        if not database.startswith("corpsite_test_") or not database.endswith("_test"):
+            pytest.skip("Self-card mutation tests require the isolated database runner")
+        role_id = conn.scalar(text("""INSERT INTO public.roles(code,name)
+            VALUES (:code,'Isolated self-card employee') RETURNING role_id"""),
+            {"code": f"CARD_TEST_{suffix}"})
         person_id = insert_person(conn, full_name=f"Self Card {suffix}")
         employee_id = insert_employee(
             conn,
             full_name=f"Self Card Employee {suffix}",
             person_id=person_id,
         )
-        conn.execute(
-            text("UPDATE public.users SET employee_id = :employee_id WHERE user_id = :user_id"),
-            {"employee_id": employee_id, "user_id": user_id},
-        )
+        user_id = conn.scalar(text("""INSERT INTO public.users(full_name,role_id,is_active,login,employee_id)
+            VALUES (:name,:role,true,:login,:employee) RETURNING user_id"""),
+            {"name": f"Self Card User {suffix}", "role": role_id,
+             "login": f"self_card_{suffix}", "employee": employee_id})
+        admin_user_id = conn.scalar(text("""INSERT INTO public.users(full_name,role_id,is_active,login)
+            VALUES ('Isolated self-card reviewer',2,true,:login) RETURNING user_id"""),
+            {"login": f"self_card_reviewer_{suffix}"})
     try:
-        yield {"user_id": user_id, "employee_id": employee_id, "person_id": person_id}
+        yield {"user_id": user_id, "employee_id": employee_id, "person_id": person_id,
+               "admin_user_id": admin_user_id}
     finally:
-        with engine.begin() as conn:
-            conn.execute(
-                text("UPDATE public.users SET employee_id = NULL WHERE user_id = :user_id"),
-                {"user_id": user_id},
-            )
-            cleanup_person_graph(conn, person_ids=[person_id], employee_ids=[employee_id])
+        employee_cleanup.mark_employee(employee_id=employee_id, actor_user_id=admin_user_id,
+            evidence=f"Created by isolated self-card pytest fixture {suffix}",
+            confirmed_name=f"Self Card Employee {suffix}")
+        plan = employee_cleanup.preview(employee_id=employee_id, actor_user_id=admin_user_id)
+        assert plan["can_delete"], plan["blockers"]
+        employee_cleanup.execute(employee_id=employee_id, actor_user_id=admin_user_id,
+            confirmation="УДАЛИТЬ", expected_snapshot_hash=plan["snapshot_hash"])
 
 
 def _authenticate_as(user_id: int, **extra: object) -> None:
     app.dependency_overrides[get_current_user] = lambda: {"user_id": user_id, **extra}
+
+
+def _approve_request(client: TestClient, subject: dict[str, int], response) -> dict:
+    assert response.status_code in (200, 201), response.text
+    request = response.json()
+    assert request["status"] == "pending"
+    _authenticate_as(subject["admin_user_id"], role_id=2, role_code="ADMIN", is_active=True)
+    decision = client.post(f"/api/ppr/card-change-requests/{request['request_id']}/decision",
+        json={"expected_revision": request["revision"], "action": "approve", "reason": ""})
+    _authenticate_as(subject["user_id"])
+    assert decision.status_code == 200, decision.text
+    assert decision.json()["status"] == "approved"
+    return request
 
 
 def _ensure_employment_policy(*, user_id: int) -> None:
@@ -272,20 +295,30 @@ def test_self_edit_contacts_and_languages_are_id_free_audited_and_preserve_profi
     }
     first = client.put("/api/ppr/me/contacts", json=contacts)
     assert first.status_code == 200
-    assert client.put("/api/ppr/me/contacts", json=contacts).json()["idempotent"] is True
+    assert first.json()["status"] == "pending"
+    assert client.get("/api/ppr/me/contacts").json()["canonical"] is None
+    assert client.put("/api/ppr/me/contacts", json=contacts).status_code == 409
     assert client.put("/api/ppr/me/contacts", json={**contacts, "person_id": 999999}).status_code == 422
+    contacts_request = _approve_request(client, linked_self_user, first)
+    assert client.get("/api/ppr/me/contacts").json()["canonical"]["mobile_phone"] == "+77001234567"
 
-    languages = {"command_id": f"self-languages-{uuid4().hex}", "foreign_languages": [{"language": "German", "proficiency": "B2"}]}
-    response = client.put("/api/ppr/me/foreign-languages", json=languages)
-    assert response.status_code == 200
-    assert client.put("/api/ppr/me/foreign-languages", json=languages).json()["idempotent"] is True
-    assert client.put("/api/ppr/me/foreign-languages", json={**languages, "employee_id": 999999}).status_code == 422
+    version = client.get("/api/ppr/me/foreign-languages").json()["updated_at"]
+    languages = {"section": "languages", "request_kind": "correction", "record_id": 1,
+        "expected_updated_at": version, "proposed": {"language": "German", "proficiency": "B2"}}
+    response = client.post("/api/ppr/me/card-change-requests", json=languages)
+    assert response.status_code == 201
+    assert client.get("/api/ppr/me/foreign-languages").json()["foreign_languages"] == [{"language": "English", "proficiency": "B1"}]
+    assert client.post("/api/ppr/me/card-change-requests", json={**languages, "employee_id": 999999}).status_code == 422
+    languages_request = _approve_request(client, linked_self_user, response)
     with engine.connect() as conn:
         profile = conn.execute(text("SELECT additional_profile FROM personnel_record_metadata WHERE person_id=:person_id"), {"person_id": person_id}).scalar_one()
-        events = conn.execute(text("SELECT event_type,event_payload FROM personnel_record_events WHERE person_id=:person_id AND event_type IN ('PPR_CONTACTS_SELF_UPDATED','PPR_FOREIGN_LANGUAGES_SELF_UPDATED') ORDER BY event_id"), {"person_id": person_id}).mappings().all()
-    assert profile["awards"] == [{"name": "keep"}]
+        events = conn.execute(text("""SELECT request_id,action,actor_id FROM person_card_change_events
+            WHERE request_id IN (CAST(:contacts AS uuid),CAST(:languages AS uuid)) ORDER BY event_id"""),
+            {"contacts": contacts_request["request_id"], "languages": languages_request["request_id"]}).mappings().all()
+    assert [award["name"] for award in profile["awards"]] == ["keep"]
     assert profile["foreign_languages"] == [{"language": "German", "proficiency": "B2"}]
-    assert all(event["event_payload"]["source"] == "EMPLOYEE_SELF_SERVICE" for event in events)
+    assert [event["action"] for event in events] == ["submitted", "approved", "submitted", "approved"]
+    assert [event["actor_id"] for event in events] == [linked_self_user["user_id"], linked_self_user["admin_user_id"]] * 2
 
 
 @pytest.mark.skipif(not ppr_db_available(), reason="PostgreSQL not available")
@@ -306,8 +339,16 @@ def test_self_education_create_is_id_free_and_emits_self_source(
     assert response.status_code == 200
     assert client.post("/api/ppr/me/education/records", json={**body, "person_id": 999999}).status_code == 422
     with engine.connect() as conn:
-        event = conn.execute(text("SELECT event_payload FROM personnel_record_events WHERE person_id=:person_id AND event_payload->>'command_id'=:command_id ORDER BY event_id DESC LIMIT 1"), {"person_id": person_id, "command_id": body["command_id"]}).scalar_one()
-    assert event["source"] == "EMPLOYEE_SELF_SERVICE"
+        assert conn.scalar(text("SELECT count(*) FROM person_education WHERE person_id=:id"), {"id": person_id}) == 0
+    request = _approve_request(client, linked_self_user, response)
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT institution_name FROM person_education WHERE person_id=:id AND lifecycle_status='active'"),
+                           {"id": person_id}) == "КазНУ"
+        event = conn.execute(text("""SELECT event_payload FROM personnel_record_events
+            WHERE person_id=:person_id AND event_type='PPR_SELF_CARD_REQUEST_APPROVED'
+              AND event_payload->>'request_id'=:request_id ORDER BY event_id DESC LIMIT 1"""),
+            {"person_id": person_id, "request_id": request["request_id"]}).scalar_one()
+    assert event["section"] == "education"
 
 
 @pytest.mark.skipif(not ppr_db_available(), reason="PostgreSQL not available")
@@ -315,6 +356,10 @@ def test_first_self_education_save_materializes_envelope_and_commits(client: Tes
     _authenticate_as(linked_self_user["user_id"])
     response = client.post("/api/ppr/me/education/records", json={"command_id": f"first-education-{uuid4().hex}", "record": {"education_kind": "masters", "institution_name": "First save"}})
     assert response.status_code == 200
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM person_education WHERE person_id=:id"),
+                           {"id": linked_self_user["person_id"]}) == 0
+    _approve_request(client, linked_self_user, response)
     with engine.connect() as conn:
         assert conn.execute(text("SELECT 1 FROM personnel_record_metadata WHERE person_id=:person_id"), {"person_id": linked_self_user["person_id"]}).scalar_one() == 1
         assert conn.execute(text("SELECT institution_name FROM person_education WHERE person_id=:person_id AND lifecycle_status='active'"), {"person_id": linked_self_user["person_id"]}).scalar_one() == "First save"
@@ -329,44 +374,54 @@ def test_self_employment_biography_is_id_free_idempotent_and_audited(client: Tes
     body = {"command_id": f"self-job-{uuid4().hex}", "record": {"record_kind": "episode", "employer_name": "Example", "position_title": "Engineer", "started_at": "2020-01-01"}}
     response = client.post("/api/ppr/me/employment-biography/records", json=body)
     assert response.status_code == 200
-    assert "person_id" not in str(response.json()) and "employee_id" not in str(response.json())
-    assert client.post("/api/ppr/me/employment-biography/records", json=body).status_code == 200
+    assert client.post("/api/ppr/me/employment-biography/records", json={**body, "person_id": 999999}).status_code == 422
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM person_external_employment WHERE person_id=:id"),
+                           {"id": person_id}) == 0
+    request = _approve_request(client, linked_self_user, response)
     with engine.connect() as conn:
         row = conn.execute(text("SELECT employer_name,position_title FROM person_external_employment WHERE person_id=:person_id AND lifecycle_status='active'"), {"person_id": person_id}).mappings().one()
-        event = conn.execute(text("SELECT event_payload FROM personnel_record_events WHERE person_id=:person_id AND event_payload->>'command_id'=:command_id ORDER BY event_id DESC LIMIT 1"), {"person_id": person_id, "command_id": body["command_id"]}).scalar_one()
-    assert row["employer_name"] == "Example" and event["source"] == "EMPLOYEE_SELF_SERVICE"
+        event = conn.execute(text("""SELECT event_payload FROM personnel_record_events
+            WHERE person_id=:person_id AND event_type='PPR_SELF_CARD_REQUEST_APPROVED'
+              AND event_payload->>'request_id'=:request_id ORDER BY event_id DESC LIMIT 1"""),
+            {"person_id": person_id, "request_id": request["request_id"]}).scalar_one()
+    assert row["employer_name"] == "Example" and event["section"] == "employment_biography"
 
 
 @pytest.mark.skipif(not ppr_db_available(), reason="PostgreSQL not available")
 def test_self_foreign_languages_can_reload_cas_version_and_save_again(
     client: TestClient, linked_self_user: dict[str, int]
 ) -> None:
-    """A current version returned by the ID-free GET must be accepted by the next PUT."""
+    """Approved records accept the current version and reject stale proposals."""
     _authenticate_as(linked_self_user["user_id"])
-    first = client.put("/api/ppr/me/foreign-languages", json={
-        "command_id": f"language-first-{uuid4().hex}",
-        "foreign_languages": [{"language": "English", "proficiency": "Со словарём"}],
+    first = client.post("/api/ppr/me/card-change-requests", json={
+        "section": "languages", "request_kind": "addition",
+        "proposed": {"language": "English", "proficiency": "Со словарём"},
     })
-    assert first.status_code == 200
+    assert first.status_code == 201
+    assert client.get("/api/ppr/me/foreign-languages").json()["foreign_languages"] == []
+    _approve_request(client, linked_self_user, first)
     version_one = client.get("/api/ppr/me/foreign-languages").json()["updated_at"]
-    second = client.put("/api/ppr/me/foreign-languages", json={
-        "command_id": f"language-second-{uuid4().hex}",
+    second = client.post("/api/ppr/me/card-change-requests", json={
+        "section": "languages", "request_kind": "correction", "record_id": 1,
         "expected_updated_at": version_one,
-        "foreign_languages": [{"language": "English", "proficiency": "Читает и может объясняться"}],
+        "proposed": {"language": "English", "proficiency": "Читает и может объясняться"},
     })
-    assert second.status_code == 200
+    assert second.status_code == 201
+    _approve_request(client, linked_self_user, second)
     reloaded = client.get("/api/ppr/me/foreign-languages").json()
     assert reloaded["foreign_languages"] == [{"language": "English", "proficiency": "Читает и может объясняться"}]
-    third = client.put("/api/ppr/me/foreign-languages", json={
-        "command_id": f"language-third-{uuid4().hex}",
+    third = client.post("/api/ppr/me/card-change-requests", json={
+        "section": "languages", "request_kind": "correction", "record_id": 1,
         "expected_updated_at": reloaded["updated_at"],
-        "foreign_languages": [{"language": "English", "proficiency": "Владеет свободно"}],
+        "proposed": {"language": "English", "proficiency": "Владеет свободно"},
     })
-    assert third.status_code == 200
-    assert client.put("/api/ppr/me/foreign-languages", json={
-        "command_id": f"language-stale-{uuid4().hex}",
+    assert third.status_code == 201
+    _approve_request(client, linked_self_user, third)
+    assert client.post("/api/ppr/me/card-change-requests", json={
+        "section": "languages", "request_kind": "correction", "record_id": 1,
         "expected_updated_at": version_one,
-        "foreign_languages": [{"language": "English", "proficiency": "Со словарём"}],
+        "proposed": {"language": "English", "proficiency": "Со словарём"},
     }).status_code == 409
 
 
@@ -376,7 +431,7 @@ def test_self_employment_supersede_is_versioned_cas_id_free_and_audited(
 ) -> None:
     _authenticate_as(linked_self_user["user_id"])
     person_id = linked_self_user["person_id"]
-    _ensure_employment_policy(user_id=linked_self_user["user_id"])
+    _ensure_employment_policy(user_id=linked_self_user["admin_user_id"])
     lifecycle = PprLifecycleApplicationService(authorization=AllowAllAuthorizationPort())
     lifecycle.materialize_ppr(PprCommandEnvelope(
         command_id=f"materialize-{uuid4().hex}", command_type=COMMAND_TYPE_MATERIALIZE_PPR,
@@ -388,6 +443,7 @@ def test_self_employment_supersede_is_versioned_cas_id_free_and_audited(
         "record": {"record_kind": "episode", "employer_name": "Before", "position_title": "Engineer", "started_at": "2020-01-01"},
     })
     assert created.status_code == 200
+    _approve_request(client, linked_self_user, created)
     with engine.connect() as conn:
         original = conn.execute(text("""
             SELECT employment_id, updated_at, employer_name, lifecycle_status
@@ -403,40 +459,59 @@ def test_self_employment_supersede_is_versioned_cas_id_free_and_audited(
     route = f"/api/ppr/me/employment-biography/records/{original['employment_id']}/supersede"
     first = client.post(route, json=body)
     assert first.status_code == 200
-    assert client.post(route, json=body).status_code == 200
     assert client.post(route, json={**body, "person_id": 999999}).status_code == 422
-    stale = client.post(route, json={**body, "command_id": f"stale-{uuid4().hex}", "expected_updated_at": "2000-01-01T00:00:00+00:00"})
+    stale = client.post(route, json={**body, "command_id": f"stale-{uuid4().hex}",
+        "expected_updated_at": "2000-01-01T00:00:00+00:00"})
     assert stale.status_code == 409
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM person_external_employment WHERE person_id=:id AND employer_name='After'"),
+                           {"id": person_id}) == 0
+    request = _approve_request(client, linked_self_user, first)
+    assert client.post(route, json={**body, "command_id": f"obsolete-{uuid4().hex}"}).status_code == 404
 
     with engine.connect() as conn:
         rows = conn.execute(text("""
             SELECT employment_id, employer_name, lifecycle_status
             FROM person_external_employment WHERE person_id=:person_id ORDER BY employment_id
         """), {"person_id": person_id}).mappings().all()
-        event = conn.execute(text("""
-            SELECT event_payload FROM personnel_record_events
-            WHERE person_id=:person_id AND event_payload->>'command_id'=:command_id
-            ORDER BY event_id DESC LIMIT 1
-        """), {"person_id": person_id, "command_id": body["command_id"]}).scalar_one()
+        event = conn.execute(text("""SELECT event_payload FROM personnel_record_events
+            WHERE person_id=:person_id AND event_type='PPR_SELF_CARD_REQUEST_APPROVED'
+              AND event_payload->>'request_id'=:request_id ORDER BY event_id DESC LIMIT 1"""),
+            {"person_id": person_id, "request_id": request["request_id"]}).scalar_one()
 
-    assert any(row["employment_id"] == original["employment_id"] and row["employer_name"] == "Before" and row["lifecycle_status"] == "active" for row in rows)
-    assert any(row["employment_id"] != original["employment_id"] and row["employer_name"] == "After" for row in rows)
-    assert event["source"] == "EMPLOYEE_SELF_SERVICE"
+    assert any(row["employment_id"] == original["employment_id"] and row["employer_name"] == "Before" for row in rows)
+    assert any(row["employment_id"] != original["employment_id"] and row["employer_name"] == "After" and row["lifecycle_status"] == "active" for row in rows)
+    assert event["section"] == "employment_biography"
 
 
 @pytest.mark.skipif(not ppr_db_available(), reason="PostgreSQL not available")
 def test_self_edit_sequence_contacts_education_languages_then_reload(client: TestClient, linked_self_user: dict[str, int]) -> None:
-    """HTTP integration regression: each write survives the next self-card reload."""
+    """Employee proposals leave current data intact until personnel approval."""
     _authenticate_as(linked_self_user["user_id"])
     person_id = linked_self_user["person_id"]
     PprLifecycleApplicationService(authorization=AllowAllAuthorizationPort()).materialize_ppr(PprCommandEnvelope(command_id=f"materialize-{uuid4().hex}", command_type=COMMAND_TYPE_MATERIALIZE_PPR, actor_id=str(linked_self_user["user_id"]), requested_at=datetime.now(UTC), payload=MaterializePprPayload(), person_id=person_id))
-    assert client.put("/api/ppr/me/contacts", json={"command_id": f"contacts-{uuid4().hex}", "expected_version": 0, "mobile_phone": "+77001234567", "email": "self@example.test"}).status_code == 200
-    assert client.post("/api/ppr/me/education/records", json={"command_id": f"education-{uuid4().hex}", "record": {"education_kind": "masters", "institution_name": "University"}}).status_code == 200
-    assert client.put("/api/ppr/me/foreign-languages", json={"command_id": f"language-{uuid4().hex}", "foreign_languages": [{"language": "Турецкий", "proficiency": "Владеет свободно"}]}).status_code == 200
+    contacts = client.put("/api/ppr/me/contacts", json={"command_id": f"contacts-{uuid4().hex}", "expected_version": 0,
+        "mobile_phone": "+77001234567", "email": "self@example.test"})
+    assert contacts.status_code == 200
+    assert client.get("/api/ppr/me/contacts").json()["canonical"] is None
+    _approve_request(client, linked_self_user, contacts)
+    education = client.post("/api/ppr/me/education/records", json={"command_id": f"education-{uuid4().hex}",
+        "record": {"education_kind": "masters", "institution_name": "University"}})
+    assert education.status_code == 200
+    assert client.get("/api/ppr/me").json()["card"]["sections"]["PPR-EDUCATION"]["active"] == []
+    _approve_request(client, linked_self_user, education)
+    version = client.get("/api/ppr/me/foreign-languages").json()["updated_at"]
+    languages = client.post("/api/ppr/me/card-change-requests", json={"section": "languages",
+        "request_kind": "addition", "expected_updated_at": version,
+        "proposed": {"language": "Турецкий", "proficiency": "Владеет свободно"}})
+    assert languages.status_code == 201
+    _approve_request(client, linked_self_user, languages)
     assert client.get("/api/ppr/me/contacts").json()["canonical"]["mobile_phone"] == "+77001234567"
     card = client.get("/api/ppr/me").json()["card"]
     assert card["sections"]["PPR-EDUCATION"]["active"][0]["institution_name"] == "University"
     assert card["additional"]["foreign_languages"] == [{"language": "Турецкий", "proficiency": "Владеет свободно"}]
     with engine.connect() as conn:
-        sources = conn.execute(text("SELECT event_payload->>'source' FROM personnel_record_events WHERE person_id=:person_id AND event_payload ? 'command_id'"), {"person_id": person_id}).scalars().all()
-    assert "EMPLOYEE_SELF_SERVICE" in sources
+        approved = conn.execute(text("""SELECT event_payload->>'section' FROM personnel_record_events
+            WHERE person_id=:person_id AND event_type='PPR_SELF_CARD_REQUEST_APPROVED'"""),
+            {"person_id": person_id}).scalars().all()
+    assert set(approved) >= {"contacts", "education", "languages"}
