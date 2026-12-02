@@ -830,13 +830,14 @@ export async function markPersonnelOrderReadyForSignature(
 
 export async function registerPersonnelOrder(
   orderId: number,
-  targetStatus: "REGISTERED" | "SIGNED" = "REGISTERED",
+  targetStatus: "REGISTERED" | "SIGNED",
+  requisites: { orderNumber: string; orderDate: string },
 ): Promise<PersonnelOrderDetailResponse> {
   return requestJson<PersonnelOrderDetailResponse>(
     "POST",
     `/directory/personnel-orders/${orderId}/register`,
     {
-      body: { target_status: targetStatus },
+      body: { target_status: targetStatus, order_number: requisites.orderNumber, order_date: requisites.orderDate },
       fallback: "Не удалось зарегистрировать приказ.",
     },
   );

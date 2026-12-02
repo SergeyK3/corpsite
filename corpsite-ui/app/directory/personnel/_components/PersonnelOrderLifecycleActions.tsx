@@ -48,6 +48,8 @@ export default function PersonnelOrderLifecycleActions({
   const [me, setMe] = React.useState<MeInfo | null>(null);
   const [confirmApply, setConfirmApply] = React.useState(false);
   const [confirmRegister, setConfirmRegister] = React.useState(false);
+  const [registrationNumber, setRegistrationNumber] = React.useState("");
+  const [registrationDate, setRegistrationDate] = React.useState("");
   const applyInFlightRef = React.useRef(false);
 
   const hasRegistrationFields = Boolean(String(order.order_number || "").trim() && order.order_date);
@@ -63,6 +65,14 @@ export default function PersonnelOrderLifecycleActions({
   const canRestore =
     me?.has_personnel_orders_restore === true && canRestorePersonnelOrder(order.is_archived);
   const editable = isEditablePersonnelOrderStatus(order.status);
+  const technicalProjectNumber = /^ПРОЕКТ-ЗАЯВЛЕНИЕ-/i.test(String(order.order_number || "").trim());
+
+  function openRegistration() {
+    setRegistrationNumber(technicalProjectNumber ? "" : String(order.order_number || ""));
+    setRegistrationDate(technicalProjectNumber ? "" : String(order.order_date || ""));
+    setError(null);
+    setConfirmRegister(true);
+  }
 
   React.useEffect(() => {
     let cancelled = false;
@@ -95,8 +105,10 @@ export default function PersonnelOrderLifecycleActions({
     }
     setBusy(key);
     setError(null);
+    let succeeded = false;
     try {
       const detail = await action();
+      succeeded = true;
       onChanged(detail);
       onToast?.(successMessage, "success");
     } catch (err) {
@@ -109,7 +121,7 @@ export default function PersonnelOrderLifecycleActions({
       }
       setBusy(null);
       setConfirmApply(false);
-      setConfirmRegister(false);
+      if (succeeded) setConfirmRegister(false);
     }
   }
 
@@ -144,15 +156,13 @@ export default function PersonnelOrderLifecycleActions({
         {canRegister ? (
           <button
             type="button"
-            disabled={busy != null || itemCount < 1 || !hasRegistrationFields}
+            disabled={busy != null || itemCount < 1}
             title={
-              !hasRegistrationFields
-                ? "Сначала заполните № и дату приказа"
-                : itemCount < 1
+              itemCount < 1
                   ? "Добавьте хотя бы один пункт"
                   : undefined
             }
-            onClick={() => setConfirmRegister(true)}
+            onClick={openRegistration}
             className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-900 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
           >
             Зарегистрировать приказ
@@ -222,16 +232,39 @@ export default function PersonnelOrderLifecycleActions({
       {confirmRegister ? (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm dark:border-emerald-900/50 dark:bg-emerald-950/30">
           <p className="text-emerald-950 dark:text-emerald-100">
-            Зарегистрировать приказ {order.order_number ? `№${order.order_number}` : ""} как REGISTERED?
+            Укажите реквизиты из книги кадровых приказов для регистрации.
           </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="block text-sm text-emerald-950 dark:text-emerald-100">
+              Номер из книги кадровых приказов
+              <input
+                aria-label="Номер из книги кадровых приказов"
+                value={registrationNumber}
+                onChange={(event) => setRegistrationNumber(event.target.value)}
+                disabled={busy != null}
+                className="mt-1 w-full rounded border border-emerald-300 bg-white px-3 py-2 text-zinc-900"
+              />
+            </label>
+            <label className="block text-sm text-emerald-950 dark:text-emerald-100">
+              Дата приказа
+              <input
+                aria-label="Дата приказа из книги кадровых приказов"
+                type="date"
+                value={registrationDate}
+                onChange={(event) => setRegistrationDate(event.target.value)}
+                disabled={busy != null}
+                className="mt-1 w-full rounded border border-emerald-300 bg-white px-3 py-2 text-zinc-900"
+              />
+            </label>
+          </div>
           <div className="mt-2 flex gap-2">
             <button
               type="button"
-              disabled={busy != null}
+              disabled={busy != null || !registrationNumber.trim() || !registrationDate || /^ПРОЕКТ-ЗАЯВЛЕНИЕ-/i.test(registrationNumber.trim())}
               onClick={() =>
                 void runAction(
                   "register",
-                  () => registerPersonnelOrder(order.order_id, "REGISTERED"),
+                  () => registerPersonnelOrder(order.order_id, "REGISTERED", { orderNumber: registrationNumber.trim(), orderDate: registrationDate }),
                   "Приказ зарегистрирован.",
                 )
               }

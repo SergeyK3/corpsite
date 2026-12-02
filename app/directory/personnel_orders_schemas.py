@@ -257,6 +257,8 @@ class PersonnelOrderLocalizedTextUpsertIn(BaseModel):
 
 class PersonnelOrderRegisterIn(BaseModel):
     target_status: str = Field(..., min_length=1, max_length=40)
+    order_number: str = Field(..., min_length=1, max_length=200)
+    order_date: date
 
 
 class PersonnelOrderVoidIn(BaseModel):

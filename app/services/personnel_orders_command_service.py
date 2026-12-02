@@ -255,7 +255,7 @@ def _normalize_register_target(target_status: str) -> str:
     return normalized
 
 
-def _fetch_order_row(conn, order_id: int) -> Dict[str, Any]:
+def _fetch_order_row(conn, order_id: int, *, lock: bool = False) -> Dict[str, Any]:
     row = conn.execute(
         text(
             """
@@ -272,6 +272,7 @@ def _fetch_order_row(conn, order_id: int) -> Dict[str, Any]:
                 created_by
             FROM public.personnel_orders
             WHERE order_id = :order_id
+            """ + (" FOR UPDATE" if lock else "") + """
             """
         ),
         {"order_id": int(order_id)},
@@ -418,9 +419,9 @@ def _validate_registerable_order(conn, order: Dict[str, Any]) -> None:
 
 
 def _require_journal_number(order: Dict[str, Any]) -> None:
-    if str(order.get("order_number") or "").strip().startswith("ПРОЕКТ-ЗАЯВЛЕНИЕ-"):
+    if str(order.get("order_number") or "").strip().upper().startswith("ПРОЕКТ-ЗАЯВЛЕНИЕ-"):
         raise PersonnelOrderValidationError(
-            "Replace the application project number with the paper journal number before registration."
+            "Укажите номер из книги кадровых приказов вместо технического номера проекта."
         )
 
 
@@ -687,29 +688,62 @@ def create_personnel_order_item_tx(
     return int(item_id)
 
 
-def register_personnel_order_tx(conn, *, order_id: int, target_status: str) -> None:
-    """Register a valid draft without leaving the caller's transaction."""
+def register_personnel_order_tx(
+    conn, *, order_id: int, target_status: str,
+    order_number: Optional[str] = None, order_date: Optional[date] = None,
+) -> None:
+    """Validate and register within the caller's transaction."""
     normalized_target = _normalize_register_target(target_status)
     scope_tokens = lock_personnel_order_evidence_scopes_tx(conn, order_ids=[int(order_id)])
-    order = _fetch_order_row(conn, int(order_id))
+    order = _fetch_order_row(conn, int(order_id), lock=True)
     assert_order_not_archived(order)
     if str(order["status"]) not in REGISTERABLE_FROM_STATUSES:
         raise PersonnelOrderConflictError(
-            f"Personnel order {order_id} cannot be registered from status {order['status']}."
+            f"Приказ №{order_id} нельзя зарегистрировать из статуса {order['status']}. Обновите карточку."
         )
+    if order_number is not None or order_date is not None:
+        number = str(order_number or "").strip()
+        if not number:
+            raise PersonnelOrderValidationError("Укажите номер из книги кадровых приказов.")
+        if order_date is None:
+            raise PersonnelOrderValidationError("Укажите дату приказа из книги кадровых приказов.")
+        order["order_number"] = number
+        order["order_date"] = order_date
+    if not str(order.get("order_number") or "").strip():
+        raise PersonnelOrderValidationError("Укажите номер из книги кадровых приказов.")
+    if order.get("order_date") is None:
+        raise PersonnelOrderValidationError("Укажите дату приказа из книги кадровых приказов.")
+    _require_journal_number(order)
+    from app.services.personnel_order_document_header_service import (
+        PersonnelOrderDuplicateError, duplicate_preview,
+    )
+    duplicate = duplicate_preview(
+        order_number=str(order["order_number"]), order_date=order["order_date"],
+        order_id=int(order_id), conn=conn,
+    )
+    if duplicate["blocking"]:
+        raise PersonnelOrderDuplicateError(duplicate)
     _require_hire_approval_for_order(conn, order_id)
     _validate_registerable_order(conn, order)
-    _require_journal_number(order)
     resolved_type = _resolve_header_type_from_items(conn, int(order_id), str(order["order_type_code"]))
     conn.execute(
         text(
             """
             UPDATE public.personnel_orders
-            SET status = :status, order_type_code = :order_type_code, updated_at = now()
+            SET status = :status,
+                order_number = :order_number,
+                order_date = :order_date,
+                order_type_code = :order_type_code,
+                document_revision = document_revision + CASE
+                    WHEN order_number IS DISTINCT FROM :order_number
+                      OR order_date IS DISTINCT FROM :order_date THEN 1 ELSE 0 END,
+                updated_at = now()
             WHERE order_id = :order_id
             """
         ),
-        {"order_id": int(order_id), "status": normalized_target, "order_type_code": resolved_type},
+        {"order_id": int(order_id), "status": normalized_target,
+         "order_number": str(order["order_number"]), "order_date": order["order_date"],
+         "order_type_code": resolved_type},
     )
     advance_personnel_order_evidence_scopes_tx(conn, tokens=scope_tokens)
 
@@ -1521,49 +1555,14 @@ def register_personnel_order(
     *,
     order_id: int,
     target_status: str,
+    order_number: Optional[str] = None,
+    order_date: Optional[date] = None,
 ) -> Dict[str, Any]:
     _require_available()
-    normalized_target = _normalize_register_target(target_status)
-
     with engine.begin() as conn:
-        scope_tokens = lock_personnel_order_evidence_scopes_tx(conn, order_ids=[order_id])
-        order = _fetch_order_row(conn, order_id)
-        assert_order_not_archived(order)
-        current_status = str(order["status"])
-        if current_status in LOCKED_ORDER_STATUSES:
-            raise PersonnelOrderConflictError(
-                f"Personnel order {order_id} is already locked in status {current_status}."
-            )
-        if current_status not in REGISTERABLE_FROM_STATUSES:
-            raise PersonnelOrderConflictError(
-                f"Personnel order {order_id} cannot be registered from status {current_status}."
-            )
-
-        _require_hire_approval_for_order(conn, order_id)
-        _validate_registerable_order(conn, order)
-        _require_journal_number(order)
-        resolved_type = _resolve_header_type_from_items(
-            conn,
-            int(order_id),
-            str(order["order_type_code"]),
+        register_personnel_order_tx(
+            conn, order_id=order_id, target_status=target_status,
+            order_number=order_number, order_date=order_date,
         )
-
-        conn.execute(
-            text(
-                """
-                UPDATE public.personnel_orders
-                SET status = :status,
-                    order_type_code = :order_type_code,
-                    updated_at = now()
-                WHERE order_id = :order_id
-                """
-            ),
-            {
-                "order_id": int(order_id),
-                "status": normalized_target,
-                "order_type_code": resolved_type,
-            },
-        )
-        advance_personnel_order_evidence_scopes_tx(conn, tokens=scope_tokens)
 
     return get_personnel_order(int(order_id))

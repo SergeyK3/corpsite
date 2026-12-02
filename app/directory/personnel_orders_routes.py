@@ -7,8 +7,10 @@ from typing import Annotated, Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from app.auth import get_current_user
+from app.db.personnel_order_header_uniqueness import INDEX_NAME
 from app.directory.common import as_http500, call_service
 from app.directory.personnel_orders_schemas import (
     EditorialBlockPatchIn,
@@ -980,6 +982,8 @@ def register_personnel_order_route(
             register_personnel_order,
             order_id=order_id,
             target_status=payload.target_status,
+            order_number=payload.order_number,
+            order_date=payload.order_date,
         )
     except PersonnelOrderNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -988,7 +992,15 @@ def register_personnel_order_route(
     except PersonnelOrderValidationError as exc:
         raise validation_error_to_http422(exc)
     except PersonnelOrderConflictError as exc:
-        raise _conflict_http409(exc)
+        raise _conflict_http409(exc, user)
+    except IntegrityError as exc:
+        if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == INDEX_NAME:
+            duplicate = call_service(
+                duplicate_preview, order_number=payload.order_number,
+                order_date=payload.order_date, order_id=order_id,
+            )
+            raise _conflict_http409(PersonnelOrderDuplicateError(duplicate), user) from None
+        raise as_http500(exc)
     except HTTPException:
         raise
     except Exception as exc:

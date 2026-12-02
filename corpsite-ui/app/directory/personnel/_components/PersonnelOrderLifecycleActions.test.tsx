@@ -1,8 +1,14 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import PersonnelOrderLifecycleActions from "./PersonnelOrderLifecycleActions";
 import type { PersonnelOrderDetailResponse, PersonnelOrderHeader } from "../_lib/personnelOrdersApi.client";
+import { registerPersonnelOrder } from "../_lib/personnelOrdersApi.client";
+
+vi.mock("../_lib/personnelOrdersApi.client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../_lib/personnelOrdersApi.client")>()),
+  registerPersonnelOrder: vi.fn(),
+}));
 
 vi.mock("@/lib/api", () => ({
   apiAuthMe: vi.fn(async () => ({
@@ -29,6 +35,30 @@ afterEach(() => {
 });
 
 describe("PersonnelOrderLifecycleActions archive buttons", () => {
+  it("requires book requisites for an application project and retains them after a conflict", async () => {
+    vi.mocked(registerPersonnelOrder).mockRejectedValueOnce(new Error("Уже существует приказ с такими же номером и датой."));
+    render(<PersonnelOrderLifecycleActions
+      order={{...baseOrder, order_id: 100, status: "READY_FOR_SIGNATURE", order_number: "ПРОЕКТ-ЗАЯВЛЕНИЕ-3", order_date: "2026-12-01"}}
+      itemCount={1} linkedEventCount={0} onChanged={vi.fn()}
+    />);
+    fireEvent.click(screen.getByRole("button", {name: "Зарегистрировать приказ"}));
+    const number = screen.getByRole("textbox", {name: "Номер из книги кадровых приказов"});
+    const date = screen.getByLabelText("Дата приказа из книги кадровых приказов");
+    const confirm = screen.getByRole("button", {name: "Подтвердить"});
+    expect(number).toHaveValue("");
+    expect(date).toHaveValue("");
+    expect(confirm).toBeDisabled();
+    fireEvent.change(number, {target: {value: "123-к"}});
+    expect(confirm).toBeDisabled();
+    fireEvent.change(date, {target: {value: "2026-12-02"}});
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(screen.getByText("Уже существует приказ с такими же номером и датой.")).toBeInTheDocument());
+    expect(number).toHaveValue("123-к");
+    expect(date).toHaveValue("2026-12-02");
+    expect(confirm).toBeEnabled();
+    expect(registerPersonnelOrder).toHaveBeenCalledWith(100, "REGISTERED", {orderNumber: "123-к", orderDate: "2026-12-02"});
+  });
   it("allows assistant application without exposing void or administrator capabilities", async () => {
     const { apiAuthMe } = await import("@/lib/api");
     vi.mocked(apiAuthMe).mockResolvedValueOnce({user_id:970001,is_sysadmin_assistant:true,
