@@ -20,11 +20,13 @@ export default function MyOrderProjectsPageClient() {
   const [canCreate, setCanCreate] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
 
-  const reload = useCallback(() => setRetry(value => value + 1), []);
-  useEffect(() => {
-    let live = true;
+  const reload = useCallback(() => {
     setLoading(true);
     setError("");
+    setRetry(value => value + 1);
+  }, []);
+  useEffect(() => {
+    let live = true;
     loadWithTimeout(getMyPreparedMemoOrderProjects(), "Не удалось загрузить мои проекты приказов")
       .then(result => { if (live) { setItems(result.items); setCanCreate(result.can_create); } })
       .catch(cause => { if (live) setError(cause instanceof Error ? cause.message : "Не удалось загрузить мои проекты приказов."); })
@@ -45,7 +47,7 @@ export default function MyOrderProjectsPageClient() {
       <p className="text-sm text-zinc-600 dark:text-zinc-400">Проекты, которые вы создали или за подготовку которых отвечаете.</p>
       {canCreate && <button type="button" className="rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white"
         onClick={() => setShowCreate(true)}>Создать проект приказа</button>}
-      {showCreate && <DirectOrderProjectForm onCancel={() => setShowCreate(false)} />}
+      {canCreate && showCreate && <DirectOrderProjectForm onCancel={() => setShowCreate(false)} />}
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-red-700">
         <span>{error}</span><button type="button" className="underline" onClick={reload}>Повторить</button>
       </div>}

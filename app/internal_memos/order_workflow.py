@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -464,6 +465,7 @@ def direct_preparer_options(response: Response, unit_id: int = Query(...),
 @router.post("/my/projects", status_code=201)
 async def create_direct_project(response: Response,
                                 title: str = Form(...), unit_id: int = Form(...),
+                                request_id: str = Form(...),
                                 preparer_user_id: int | None = Form(default=None),
                                 basis_kind: str = Form(default="none"), basis_id: int | None = Form(default=None),
                                 order_file: UploadFile | None = File(default=None),
@@ -476,6 +478,10 @@ async def create_direct_project(response: Response,
     title = title.strip()
     if not title or len(title) > 300:
         raise HTTPException(422, "Укажите название проекта до 300 символов")
+    try:
+        request_id = str(uuid.UUID(request_id))
+    except ValueError as exc:
+        raise HTTPException(422, "Некорректный ключ создания проекта") from exc
     _assert_create_unit(user, unit_id)
     files: dict[str, tuple[str, bytes, str]] = {}
     for kind, file in (("order", order_file), ("regulation", regulation_file),
@@ -490,7 +496,28 @@ async def create_direct_project(response: Response,
     order_text = _kazakh_docx_text(files["order"][1]) if "order" in files else None
     kk_text = _kazakh_docx_text(files["kk_order"][1]) if "kk_order" in files else None
     preparer = preparer_user_id or actor
+    fingerprint = hashlib.sha256(json.dumps({
+        "actor": actor, "title": title, "unit_id": unit_id, "preparer": preparer,
+        "basis_kind": basis_kind, "basis_id": basis_id,
+        "files": {kind: [item[0], item[2]] for kind, item in sorted(files.items())},
+    }, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     with engine.begin() as conn:
+        lock_key = int.from_bytes(hashlib.sha256(request_id.encode()).digest()[:8], "big", signed=True)
+        conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+        existing = conn.execute(text("""
+            SELECT p.workspace_id,p.created_by_user_id,p.creation_fingerprint,w.stage
+            FROM public.operational_order_memo_projects p
+            JOIN public.operational_order_draft_workspaces w ON w.workspace_id=p.workspace_id
+            WHERE p.creation_request_id=CAST(:request_id AS uuid)
+        """), {"request_id": request_id}).mappings().first()
+        if existing:
+            if existing["created_by_user_id"] != actor:
+                raise HTTPException(403, "Ключ создания принадлежит другому сотруднику")
+            if existing["creation_fingerprint"] != fingerprint:
+                raise HTTPException(409, "Ключ создания уже использован для других данных")
+            return {"workspace_id": int(existing["workspace_id"]), "stage": existing["stage"],
+                    "material_version_no": _current_material(conn, existing["workspace_id"])["version_no"],
+                    "created": False}
         assignments = _active_assignments(conn, actor)
         if not assignments:
             raise HTTPException(403, "Требуется действующее назначение сотрудника")
@@ -532,10 +559,12 @@ async def create_direct_project(response: Response,
                "title": title}).scalar_one()
         conn.execute(text("""
             INSERT INTO public.operational_order_memo_projects
-              (workspace_id,memo_id,task_id,preparer_user_id,created_by_user_id)
-            VALUES (:workspace,:memo,:task,:preparer,:actor)
+              (workspace_id,memo_id,task_id,preparer_user_id,created_by_user_id,
+               creation_request_id,creation_fingerprint)
+            VALUES (:workspace,:memo,:task,:preparer,:actor,CAST(:request_id AS uuid),:fingerprint)
         """), {"workspace": workspace_id, "memo": memo_id, "task": task_id,
-               "preparer": preparer, "actor": actor})
+               "preparer": preparer, "actor": actor, "request_id": request_id,
+               "fingerprint": fingerprint})
         params = {"workspace": workspace_id, "actor": actor}
         for key, prefix in (("order", "order"), ("regulation", "reg"),
                             ("kk_order", "kk"), ("kk_regulation", "kk_reg")):
@@ -563,7 +592,8 @@ async def create_direct_project(response: Response,
                   (workspace_id,locale,block_type,submitted_text,sequence,source_type)
                 VALUES (:workspace,:locale,:kind,:value,1,'SUBMITTED')
             """), {"workspace": workspace_id, "locale": locale, "kind": kind, "value": value})
-        return {"workspace_id": int(workspace_id), "stage": "DRAFT", "material_version_no": 1}
+        return {"workspace_id": int(workspace_id), "stage": "DRAFT", "material_version_no": 1,
+                "created": True}
 
 
 @router.get("/{workspace_id}/employees")

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   createDirectProject, getDirectProjectOptions, searchDirectProjectPreparers,
@@ -21,6 +21,19 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
   const [files, setFiles] = useState<Record<string, File | undefined>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const requestId = useRef<string | null>(null);
+  const submitLock = useRef(false);
+
+  useEffect(() => {
+    const oldOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !submitLock.current) onCancel();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => { document.body.style.overflow = oldOverflow; document.removeEventListener("keydown", onKeyDown); };
+  }, [onCancel]);
 
   useEffect(() => {
     let live = true;
@@ -34,7 +47,7 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
 
   useEffect(() => {
     let live = true;
-    if (!unitId || query.trim().length < 2) { setMatches([]); return; }
+    if (!unitId || query.trim().length < 2) return;
     const timer = window.setTimeout(() => {
       searchDirectProjectPreparers(Number(unitId), query).then(result => {
         if (live) setMatches(result.items);
@@ -43,13 +56,18 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
     return () => { live = false; window.clearTimeout(timer); };
   }, [unitId, query]);
 
+  const visibleMatches = unitId && query.trim().length >= 2 ? matches : [];
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (submitLock.current || success) return;
+    submitLock.current = true;
     setError("");
     setBusy(true);
     try {
       const form = new FormData();
+      if (!requestId.current) requestId.current = window.crypto.randomUUID();
+      form.append("request_id", requestId.current);
       form.append("title", title.trim());
       form.append("unit_id", unitId);
       if (preparer) form.append("preparer_user_id", String(preparer.user_id));
@@ -58,16 +76,28 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
       if (id) form.append("basis_id", id);
       for (const [key, file] of Object.entries(files)) if (file) form.append(key, file);
       const result = await createDirectProject(form);
+      setSuccess(`Черновик № ${result.workspace_id} сохранён. Открываем карточку…`);
+      await new Promise<void>(resolve => window.setTimeout(resolve, 900));
       router.push(`/directory/operational-orders/workspaces/${result.workspace_id}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Не удалось сохранить черновик");
       setBusy(false);
+      submitLock.current = false;
     }
   }
 
-  return <form onSubmit={event => void save(event)} className="space-y-4 rounded-xl border border-blue-300 bg-blue-50/40 p-4 text-sm dark:border-blue-800 dark:bg-blue-950/20">
-    <h3 className="text-lg font-semibold">Новый проект приказа</h3>
+  return <div className="fixed inset-0 z-50 flex justify-end bg-black/50"
+    onMouseDown={event => { if (event.target === event.currentTarget && !submitLock.current) onCancel(); }}>
+    <aside role="dialog" aria-modal="true" aria-label="Создать проект приказа"
+      className="flex h-full w-full max-w-4xl flex-col overflow-y-auto bg-white p-5 shadow-xl dark:bg-zinc-950">
+    <div className="flex items-start justify-between gap-4">
+      <h2 className="text-xl font-semibold">Создать проект приказа</h2>
+      <button type="button" onClick={onCancel} disabled={busy}
+        className="rounded border px-3 py-1 text-sm disabled:opacity-50 dark:border-zinc-700">Закрыть</button>
+    </div>
+    <form onSubmit={event => void save(event)} className="mt-5 space-y-4 text-sm">
     {error && <p role="alert" className="rounded border border-red-300 bg-red-50 p-2 text-red-800">{error}</p>}
+    {success && <p role="status" className="rounded border border-green-300 bg-green-50 p-2 text-green-900">{success}</p>}
     {!options ? <p>Загрузка формы…</p> : <>
       <label className="block">Название проекта
         <input required maxLength={300} value={title} onChange={event => setTitle(event.target.value)}
@@ -87,8 +117,8 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
           <input value={query} onChange={event => setQuery(event.target.value)} disabled={!unitId}
             className="mt-1 w-full rounded border p-2 dark:bg-zinc-900" />
         </label>
-        {matches.length > 0 && <div className="mt-1 max-h-40 overflow-y-auto rounded border bg-white dark:bg-zinc-900">
-          {matches.map(person => <button type="button" key={person.user_id}
+        {visibleMatches.length > 0 && <div className="mt-1 max-h-40 overflow-y-auto rounded border bg-white dark:bg-zinc-900">
+          {visibleMatches.map(person => <button type="button" key={person.user_id}
             className="block w-full border-b p-2 text-left hover:bg-blue-50 dark:hover:bg-zinc-800"
             onClick={() => { setPreparer(person); setQuery(""); setMatches([]); }}>
             {person.name}{person.position_name ? ` · ${person.position_name}` : ""}
@@ -114,10 +144,12 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
       </fieldset>
       <p className="text-zinc-600 dark:text-zinc-300">Согласование запускается отдельно в карточке после сохранения комплекта.</p>
       <div className="flex gap-2">
-        <button type="submit" disabled={busy || !title.trim() || !unitId}
+        <button type="submit" disabled={busy || !!success || !title.trim() || !unitId}
           className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50">{busy ? "Сохранение…" : "Сохранить черновик"}</button>
-        <button type="button" onClick={onCancel} className="rounded border px-4 py-2">Отмена</button>
+        <button type="button" onClick={onCancel} disabled={busy} className="rounded border px-4 py-2 disabled:opacity-50">Отмена</button>
       </div>
     </>}
-  </form>;
+    </form>
+    </aside>
+  </div>;
 }

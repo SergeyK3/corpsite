@@ -1,12 +1,12 @@
 """Add a separate Kazakh regulation DOCX to memo order material versions.
 
 Revision ID: testkkannex001
-Revises: testleaveorder001
+Revises: testmemowf001
 """
 from alembic import op
 
 revision = "testkkannex001"
-down_revision = "testleaveorder001"
+down_revision = "testmemowf001"
 branch_labels = None
 depends_on = None
 
