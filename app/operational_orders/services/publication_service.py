@@ -152,6 +152,20 @@ def get_publication_state(*, document_id: int) -> dict[str, Any]:
                 "audience": audience}
 
 
+def _signed_kk_annex(conn, doc: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve the Kazakh annex from the approval bound to this official order."""
+    row = conn.execute(text("""
+        SELECT m.id,m.kk_regulation_file_name,m.kk_regulation_sha256,m.kk_regulation_content
+        FROM public.operational_order_memo_approval_rounds a
+        JOIN public.operational_order_memo_material_versions m ON m.id=a.material_version_id
+        JOIN public.operational_order_document_versions v ON v.id=a.document_version_id
+        WHERE v.document_id=:document AND a.workspace_id=:workspace AND a.status='APPROVED'
+          AND m.kk_regulation_file_name IS NOT NULL AND m.kk_regulation_content IS NOT NULL
+        ORDER BY a.id DESC LIMIT 1
+    """), {"document": doc["id"], "workspace": doc["workspace_id"]}).mappings().first()
+    return dict(row) if row else None
+
+
 def _attachments(conn, doc: dict[str, Any]) -> list[dict[str, Any]]:
     """Only immutable files explicitly linked to this order workspace."""
     rows = conn.execute(text("""
@@ -169,12 +183,30 @@ def _attachments(conn, doc: dict[str, Any]) -> list[dict[str, Any]]:
         WHERE link.workspace_id=:workspace AND r.kind='REGULATION_DRAFT'
         ORDER BY r.id
     """), {"workspace": doc["workspace_id"]}).mappings().all()
-    return [{"id": int(row["id"]), "name": row["file_name"],
-             "content_type": row["content_type"], "byte_size": row["byte_size"],
-             "sha256": row["sha256"]} for row in rows]
+    attachments = [{"id": int(row["id"]), "name": row["file_name"],
+                    "content_type": row["content_type"], "byte_size": row["byte_size"],
+                    "sha256": row["sha256"]} for row in rows]
+    kk_annex = _signed_kk_annex(conn, doc)
+    if kk_annex:
+        # Negative IDs reserve a separate namespace from task-result IDs.
+        attachments.append({
+            "id": -int(kk_annex["id"]), "name": kk_annex["kk_regulation_file_name"],
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "byte_size": len(kk_annex["kk_regulation_content"]),
+            "sha256": kk_annex["kk_regulation_sha256"],
+        })
+    return attachments
 
 
 def _attachment_bytes(conn, doc: dict[str, Any], result_id: int) -> bytes:
+    if result_id < 0:
+        kk_annex = _signed_kk_annex(conn, doc)
+        if kk_annex is None or int(kk_annex["id"]) != -result_id:
+            raise OperationalOrderDocumentNotFoundError("Order attachment not found.")
+        raw = bytes(kk_annex["kk_regulation_content"])
+        if hashlib.sha256(raw).hexdigest() != kk_annex["kk_regulation_sha256"]:
+            raise OperationalOrderValidationError("Order attachment integrity check failed.")
+        return raw
     row = conn.execute(text("""
         SELECT COALESCE(v.regulation_content,r.file_content) AS file_content,
                COALESCE(v.regulation_sha256,r.sha256) AS sha256,r.content_type
