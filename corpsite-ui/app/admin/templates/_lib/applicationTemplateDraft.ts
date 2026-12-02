@@ -28,6 +28,14 @@ export const INITIAL_TRANSFER_APPLICATION_TEMPLATE: ApplicationTemplateDraft = {
   body_kk: "Мені {{transfer_date}} бастап «{{target_org_unit}}» бөлімшесіне «{{target_position}}» лауазымына {{transfer_rate}} мөлшерлемемен ауыстыруыңызды сұраймын.",
 };
 
+export const INITIAL_CONCURRENT_APPLICATION_TEMPLATE: ApplicationTemplateDraft = {
+  ...INITIAL_APPLICATION_TEMPLATE,
+  title_ru: "Заявление о совмещении",
+  title_kk: "Қоса атқару туралы өтініш",
+  body_ru: "Прошу разрешить мне с {{concurrent_start_date}} совмещение по должности «{{concurrent_position}}» в подразделении «{{concurrent_org_unit}}» на {{additional_rate}} ставки. Общая ставка с учётом совмещения — {{total_rate}}.",
+  body_kk: "{{concurrent_start_date}} бастап «{{concurrent_org_unit}}» бөлімшесінде «{{concurrent_position}}» лауазымын {{additional_rate}} мөлшерлеме көлемінде қоса атқаруға рұқсат беруіңізді сұраймын. Қоса атқаруды ескергендегі жалпы мөлшерлеме — {{total_rate}}.",
+};
+
 const FIELDS = ["header_ru", "header_kk", "title_ru", "title_kk", "body_ru", "body_kk", "signature_ru", "signature_kk"] as const;
 const LEGACY_HEADER_LINE = /^\s*(От|Должность|Подразделение|Кімнен|Лауазымы|Бөлімшесі)\s*:.*\{\{employee_(full_name|position|department)\}\}/u;
 

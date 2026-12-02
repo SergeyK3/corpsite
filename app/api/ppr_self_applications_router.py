@@ -17,6 +17,7 @@ from app.services.personnel_employee_application_service import (
     list_drafts,
     published_templates,
     transfer_options,
+    concurrent_options,
     update_draft,
 )
 from app.services.leave_application_visa_service import (
@@ -44,6 +45,9 @@ class ApplicationCreate(BaseModel):
     target_org_unit_id: int | None = Field(default=None, ge=1)
     target_position_id: int | None = Field(default=None, ge=1)
     transfer_rate: Decimal | None = None
+    concurrent_start_date: date | None = None
+    base_assignment_id: int | None = Field(default=None, ge=1)
+    additional_rate: Decimal | None = None
 
 
 class ApplicationUpdate(BaseModel):
@@ -56,6 +60,9 @@ class ApplicationUpdate(BaseModel):
     target_org_unit_id: int | None = Field(default=None, ge=1)
     target_position_id: int | None = Field(default=None, ge=1)
     transfer_rate: Decimal | None = None
+    concurrent_start_date: date | None = None
+    base_assignment_id: int | None = Field(default=None, ge=1)
+    additional_rate: Decimal | None = None
     refresh_context: bool = False
     explanation: str | None = Field(default=None, max_length=2000)
     substitute_employee_id: int | None = Field(default=None, ge=1)
@@ -94,6 +101,14 @@ def my_application_templates(_user: dict[str, Any] = Depends(get_current_user)) 
 @router.get("/transfer-options")
 def my_transfer_application_options(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     return transfer_options()
+
+
+@router.get("/concurrent-options")
+def my_concurrent_application_options(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    try:
+        return concurrent_options(user)
+    except EmployeeApplicationError as exc:
+        raise _error(exc) from exc
 
 
 @router.get("")

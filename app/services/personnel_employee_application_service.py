@@ -12,7 +12,7 @@ from sqlalchemy import text
 from app.api.ppr_self_orders_router import _employee_for_user
 from app.db.engine import engine
 from app.services.directory_service import get_employee
-from app.services.personnel_application_template_service import TYPE_CODES, TRANSFER_TYPE_CODE
+from app.services.personnel_application_template_service import TYPE_CODES, TRANSFER_TYPE_CODE, CONCURRENT_TYPE_CODE
 
 
 class EmployeeApplicationError(ValueError):
@@ -132,7 +132,7 @@ def published_templates() -> list[dict[str, Any]]:
                    v.body_ru, v.body_kk, v.signature_ru, v.signature_kk
             FROM public.personnel_application_templates t
             JOIN public.personnel_application_template_versions v ON v.template_id=t.template_id
-            WHERE v.status='PUBLISHED' AND t.type_code IN ('LEAVE.ANNUAL.GRANT','LEAVE.UNPAID.REQUEST','TRANSFER.REQUEST')
+            WHERE v.status='PUBLISHED' AND t.type_code IN ('LEAVE.ANNUAL.GRANT','LEAVE.UNPAID.REQUEST','TRANSFER.REQUEST','CONCURRENT_DUTY.REQUEST')
             ORDER BY t.template_id
         """)).mappings().all()
         return [dict(row) for row in rows]
@@ -163,6 +163,25 @@ def transfer_options() -> dict[str, list[dict[str, Any]]]:
     return {"units": [dict(row) for row in units], "positions": [dict(row) for row in positions]}
 
 
+def concurrent_options(user: dict[str, Any]) -> dict[str, Any]:
+    """Offer only this employee's active assignments as the base rate."""
+    employee_id = _require_link(user)
+    record = get_employee(employee_id=str(employee_id), include_assignments=True)
+    assignments = []
+    for item in record.get("assignments") or []:
+        if item.get("rate") is None:
+            continue
+        position, unit = item.get("position") or {}, item.get("org_unit") or {}
+        assignments.append({
+            "assignment_id": int(item["assignment_id"]),
+            "rate": format(Decimal(str(item["rate"])).normalize(), "f"),
+            "is_primary": bool(item.get("is_primary")),
+            "position_ru": _text(position.get("name")), "position_kk": _text(position.get("name_kk")),
+            "org_unit_ru": _text(unit.get("name")), "org_unit_kk": _text(unit.get("name_kk")),
+        })
+    return {**transfer_options(), "assignments": assignments}
+
+
 def _transfer_details(conn, *, org_unit_id: int | None, position_id: int | None,
                       rate: Decimal | None) -> dict[str, Any]:
     if org_unit_id is None or position_id is None or rate is None:
@@ -186,11 +205,46 @@ def _transfer_details(conn, *, org_unit_id: int | None, position_id: int | None,
             "rate": format(normalized_rate.normalize(), "f")}
 
 
+def _concurrent_details(conn, employee_id: int, *, assignment_id: int | None,
+                        org_unit_id: int | None, position_id: int | None,
+                        additional_rate: Decimal | None) -> dict[str, Any]:
+    assignments = concurrent_options_for_employee(employee_id)
+    if assignment_id is None and len(assignments) == 1:
+        assignment_id = assignments[0]["assignment_id"]
+    base = next((item for item in assignments if item["assignment_id"] == assignment_id), None)
+    if base is None:
+        raise EmployeeApplicationError("BASE_ASSIGNMENT_REQUIRED", "Выберите действующее назначение для расчёта общей ставки.", status=422)
+    try:
+        extra = Decimal(str(additional_rate).replace(",", "."))
+    except (InvalidOperation, ValueError):
+        raise EmployeeApplicationError("CONCURRENT_RATE_INVALID", "Дополнительная ставка должна быть положительным числом с точностью до сотых.", status=422) from None
+    if not extra.is_finite() or extra <= 0 or extra.as_tuple().exponent < -2:
+        raise EmployeeApplicationError("CONCURRENT_RATE_INVALID", "Дополнительная ставка должна быть положительным числом с точностью до сотых.", status=422)
+    target = _transfer_details(conn, org_unit_id=org_unit_id, position_id=position_id, rate=additional_rate)
+    target.pop("rate")
+    base_rate = Decimal(base["rate"])
+    if not base_rate.is_finite() or base_rate <= 0:
+        raise EmployeeApplicationError("BASE_RATE_INVALID", "У выбранного назначения нет действующей положительной ставки.", status=422)
+    return {**target, "base_assignment_id": assignment_id, "base_rate": format(base_rate.normalize(), "f"),
+            "additional_rate": format(extra.normalize(), "f"),
+            "total_rate": format((base_rate + extra).normalize(), "f")}
+
+
+def concurrent_options_for_employee(employee_id: int) -> list[dict[str, Any]]:
+    record = get_employee(employee_id=str(employee_id), include_assignments=True)
+    result = []
+    for item in record.get("assignments") or []:
+        if item.get("rate") is None:
+            continue
+        result.append({"assignment_id": int(item["assignment_id"]), "rate": str(item["rate"])})
+    return result
+
+
 def list_drafts(user: dict[str, Any]) -> list[dict[str, Any]]:
     employee_id = _require_link(user)
     with engine.connect() as conn:
         rows = conn.execute(text("""
-            SELECT a.application_id,a.type_code,a.language,a.leave_start_date,a.leave_end_date,a.transfer_details,
+            SELECT a.application_id,a.type_code,a.language,a.leave_start_date,a.leave_end_date,a.transfer_details,a.concurrent_details,
                    a.template_version_id,v.version_number,a.revision,a.status,a.submitted_at,
                    a.visa_decided_at,a.return_reason,a.substitute_consent_status,
                    a.substitute_employee_id,a.created_at,a.updated_at,t.name_ru,t.name_kk
@@ -236,7 +290,9 @@ def get_draft(user: dict[str, Any], application_id: int) -> dict[str, Any]:
 def create_draft(user: dict[str, Any], *, type_code: str, template_version_id: int,
                  language: str, leave_start_date: date | None = None, leave_end_date: date | None = None,
                  transfer_date: date | None = None, target_org_unit_id: int | None = None,
-                 target_position_id: int | None = None, transfer_rate: Decimal | None = None) -> dict[str, Any]:
+                  target_position_id: int | None = None, transfer_rate: Decimal | None = None,
+                  concurrent_start_date: date | None = None, base_assignment_id: int | None = None,
+                  additional_rate: Decimal | None = None) -> dict[str, Any]:
     employee_id = _require_link(user)
     if type_code not in TYPE_CODES or language not in {"ru", "kk"}:
         raise EmployeeApplicationError("APPLICATION_FIELDS_INVALID", "Выберите опубликованный тип и язык заявления.", status=422)
@@ -244,6 +300,10 @@ def create_draft(user: dict[str, Any], *, type_code: str, template_version_id: i
         if transfer_date is None:
             raise EmployeeApplicationError("TRANSFER_DATE_REQUIRED", "Укажите дату перевода.", status=422)
         leave_start_date = leave_end_date = transfer_date
+    elif type_code == CONCURRENT_TYPE_CODE:
+        if concurrent_start_date is None:
+            raise EmployeeApplicationError("CONCURRENT_DATE_REQUIRED", "Укажите дату начала совмещения.", status=422)
+        leave_start_date = leave_end_date = concurrent_start_date
     else:
         if leave_start_date is None or leave_end_date is None:
             raise EmployeeApplicationError("APPLICATION_DATES_REQUIRED", "Укажите даты отпуска.", status=422)
@@ -259,16 +319,21 @@ def create_draft(user: dict[str, Any], *, type_code: str, template_version_id: i
             raise EmployeeApplicationError("TEMPLATE_VERSION_CHANGED", "Опубликованная версия шаблона изменилась. Обновите форму.", status=409)
         transfer = (_transfer_details(conn, org_unit_id=target_org_unit_id,
             position_id=target_position_id, rate=transfer_rate) if type_code == TRANSFER_TYPE_CODE else None)
+        concurrent = (_concurrent_details(conn, employee_id, assignment_id=base_assignment_id,
+            org_unit_id=target_org_unit_id, position_id=target_position_id,
+            additional_rate=additional_rate) if type_code == CONCURRENT_TYPE_CODE else None)
         application_id = conn.execute(text("""
             INSERT INTO public.personnel_employee_application_drafts
               (owner_user_id,employee_id,template_version_id,type_code,language,
-               leave_start_date,leave_end_date,context_snapshot,transfer_details)
-            VALUES (:user,:employee,:version,:type,:language,:start,:end,CAST(:snapshot AS jsonb),CAST(:transfer AS jsonb))
+                leave_start_date,leave_end_date,context_snapshot,transfer_details,concurrent_details)
+            VALUES (:user,:employee,:version,:type,:language,:start,:end,CAST(:snapshot AS jsonb),
+                    CAST(:transfer AS jsonb),CAST(:concurrent AS jsonb))
             RETURNING application_id
         """), {"user": int(user["user_id"]), "employee": employee_id, "version": template_version_id,
                "type": type_code, "language": language, "start": leave_start_date, "end": leave_end_date,
                "snapshot": json.dumps(snapshot, ensure_ascii=False),
-               "transfer": json.dumps(transfer, ensure_ascii=False) if transfer else None}).scalar_one()
+                "transfer": json.dumps(transfer, ensure_ascii=False) if transfer else None,
+                "concurrent": json.dumps(concurrent, ensure_ascii=False) if concurrent else None}).scalar_one()
         return _detail(conn, application_id, int(user["user_id"]), employee_id)
 
 
@@ -276,6 +341,8 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
                  language: str, leave_start_date: date | None = None, leave_end_date: date | None = None,
                  transfer_date: date | None = None, target_org_unit_id: int | None = None,
                  target_position_id: int | None = None, transfer_rate: Decimal | None = None,
+                  concurrent_start_date: date | None = None, base_assignment_id: int | None = None,
+                  additional_rate: Decimal | None = None,
                  refresh_context: bool = False, explanation: str | None = None,
                  substitute_employee_id: int | None = None) -> dict[str, Any]:
     employee_id = _require_link(user)
@@ -301,11 +368,31 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
                 transfer = previous
             else:
                 transfer = _transfer_details(conn, org_unit_id=unit_id, position_id=position_id, rate=rate)
+            concurrent = None
+        elif current["type_code"] == CONCURRENT_TYPE_CODE:
+            concurrent_start_date = concurrent_start_date or current["leave_start_date"]
+            leave_start_date = leave_end_date = concurrent_start_date
+            if substitute_employee_id is not None:
+                raise EmployeeApplicationError("CONCURRENT_SUBSTITUTE_UNSUPPORTED", "Замещающий не указывается в заявлении о совмещении.", status=422)
+            previous = current.get("concurrent_details") or {}
+            assignment_id = base_assignment_id or previous.get("base_assignment_id")
+            unit_id = target_org_unit_id or previous.get("org_unit_id")
+            position_id = target_position_id or previous.get("position_id")
+            rate = additional_rate if additional_rate is not None else previous.get("additional_rate")
+            if (not refresh_context and previous and assignment_id == previous.get("base_assignment_id")
+                    and unit_id == previous.get("org_unit_id") and position_id == previous.get("position_id")
+                    and Decimal(str(rate)) == Decimal(str(previous.get("additional_rate")))):
+                concurrent = previous
+            else:
+                concurrent = _concurrent_details(conn, employee_id, assignment_id=assignment_id,
+                    org_unit_id=unit_id, position_id=position_id, additional_rate=rate)
+            transfer = None
         else:
             if leave_start_date is None or leave_end_date is None:
                 raise EmployeeApplicationError("APPLICATION_DATES_REQUIRED", "Укажите даты отпуска.", status=422)
             _validate_dates(leave_start_date, leave_end_date)
             transfer = None
+            concurrent = None
         new_snapshot = _snapshot(employee_id) if refresh_context else None
         if substitute_employee_id == employee_id:
             raise EmployeeApplicationError("SUBSTITUTE_SELF", "Нельзя выбрать себя замещающим.", status=422)
@@ -319,6 +406,7 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
             UPDATE public.personnel_employee_application_drafts
             SET language=:language,leave_start_date=:start,leave_end_date=:end,
                 transfer_details=CAST(:transfer AS jsonb),
+                 concurrent_details=CAST(:concurrent AS jsonb),
                 explanation=:explanation,substitute_employee_id=:substitute,
                 substitute_user_id=CASE WHEN :changed THEN NULL ELSE substitute_user_id END,
                 substitute_consent_status=CASE WHEN :changed THEN NULL ELSE substitute_consent_status END,
@@ -331,6 +419,7 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
                "explanation": _text(explanation) or None, "substitute": substitute_employee_id,
                "changed": consent_changed,
                "transfer": json.dumps(transfer, ensure_ascii=False) if transfer else None,
+               "concurrent": json.dumps(concurrent, ensure_ascii=False) if concurrent else None,
                "snapshot": json.dumps(new_snapshot, ensure_ascii=False) if new_snapshot is not None else None,
                "id": application_id})
         if refresh_context:

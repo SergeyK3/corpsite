@@ -3,13 +3,14 @@
 import { useEffect, useState } from "react";
 import { useCurrentUser } from "@/lib/currentUser";
 import { usePersonnelSectionLanguage } from "@/app/directory/personnel/_lib/personnelSectionLanguage";
-import { INITIAL_APPLICATION_TEMPLATE, INITIAL_TRANSFER_APPLICATION_TEMPLATE, parseApplicationTemplateDraft, type ApplicationTemplateDraft } from "../_lib/applicationTemplateDraft";
+import { INITIAL_APPLICATION_TEMPLATE, INITIAL_TRANSFER_APPLICATION_TEMPLATE, INITIAL_CONCURRENT_APPLICATION_TEMPLATE, parseApplicationTemplateDraft, type ApplicationTemplateDraft } from "../_lib/applicationTemplateDraft";
 import { loadApplicationPreviewContext, type ApplicationPreviewContext } from "../_lib/applicationTemplatePreviewContext.client";
 import ApplicationTemplateCopyDialog from "./ApplicationTemplateCopyDialog";
 import {
   APPLICATION_TYPE_CODE,
   UNPAID_APPLICATION_TYPE_CODE,
   TRANSFER_APPLICATION_TYPE_CODE,
+  CONCURRENT_APPLICATION_TYPE_CODE,
   getApplicationTemplate,
   listApplicationTemplates,
   publishApplicationTemplateDraft,
@@ -39,6 +40,11 @@ const VARIABLES = [
   ["target_org_unit", "Новое подразделение / Жаңа бөлімше"],
   ["target_position", "Новая должность / Жаңа лауазым"],
   ["transfer_rate", "Ставка после перевода / Ауыстырудан кейінгі мөлшерлеме"],
+  ["concurrent_start_date", "Дата начала совмещения / Қоса атқарудың басталу күні"],
+  ["concurrent_org_unit", "Подразделение по совмещению / Қосымша бөлімше"],
+  ["concurrent_position", "Должность по совмещению / Қосымша лауазым"],
+  ["additional_rate", "Дополнительная ставка / Қосымша мөлшерлеме"],
+  ["total_rate", "Общая ставка / Жалпы мөлшерлеме"],
 ] as const;
 
 function substitute(source: string, locale: Locale, context: ApplicationPreviewContext) {
@@ -126,7 +132,7 @@ export default function ApplicationTemplatesCatalog() {
           else if (active) setLocalConflict(true);
         }
         if (!active) return;
-        const baseline = editableText(state.draft ?? state.published ?? (selectedType === TRANSFER_APPLICATION_TYPE_CODE ? INITIAL_TRANSFER_APPLICATION_TEMPLATE : INITIAL_APPLICATION_TEMPLATE));
+        const baseline = editableText(state.draft ?? state.published ?? (selectedType === TRANSFER_APPLICATION_TYPE_CODE ? INITIAL_TRANSFER_APPLICATION_TEMPLATE : selectedType === CONCURRENT_APPLICATION_TYPE_CODE ? INITIAL_CONCURRENT_APPLICATION_TEMPLATE : INITIAL_APPLICATION_TEMPLATE));
         setServer(state);
         setSaved(baseline);
         setValues(baseline);
@@ -155,17 +161,18 @@ export default function ApplicationTemplatesCatalog() {
   const previewDayWord = previewDays === null ? "" : new Intl.PluralRules("ru").select(previewDays) === "one" ? "день"
     : new Intl.PluralRules("ru").select(previewDays) === "few" ? "дня" : "дней";
   const formatPreviewDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value.slice(8, 10)}.${value.slice(5, 7)}.${value.slice(0, 4)}` : value;
-  const previewValid = selectedType === TRANSFER_APPLICATION_TYPE_CODE ? Number.isFinite(dateStart) : previewDays !== null;
+  const previewValid = selectedType === TRANSFER_APPLICATION_TYPE_CODE || selectedType === CONCURRENT_APPLICATION_TYPE_CODE ? Number.isFinite(dateStart) : previewDays !== null;
   const previewContext = context && previewValid ? {
     ...context,
     values: {
-      ru: { ...context.values.ru, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart) },
-      kk: { ...context.values.kk, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart) },
+      ru: { ...context.values.ru, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart), concurrent_start_date: formatPreviewDate(previewStart) },
+      kk: { ...context.values.kk, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart), concurrent_start_date: formatPreviewDate(previewStart) },
     },
   } : context;
   const annualCatalog = catalog.find(item => item.type_code === APPLICATION_TYPE_CODE);
   const unpaidCatalog = catalog.find(item => item.type_code === UNPAID_APPLICATION_TYPE_CODE);
   const transferCatalog = catalog.find(item => item.type_code === TRANSFER_APPLICATION_TYPE_CODE);
+  const concurrentCatalog = catalog.find(item => item.type_code === CONCURRENT_APPLICATION_TYPE_CODE);
   const status = server?.published ? server.draft ? "Опубликовано · есть черновик" : "Опубликовано" : server?.draft ? "Черновик" : "Нет сохранённой версии";
   const publishDisabledReason = loading ? "Загрузка шаблона…"
     : busy ? "Дождитесь завершения операции."
@@ -177,7 +184,7 @@ export default function ApplicationTemplatesCatalog() {
   function openEditor(typeCode: ApplicationTypeCode) {
     if (selectedType !== typeCode) {
       if (open && isDirty && !window.confirm("Несохранённые правки будут потеряны. Открыть другой тип?")) return;
-      const initial = typeCode === TRANSFER_APPLICATION_TYPE_CODE ? INITIAL_TRANSFER_APPLICATION_TEMPLATE : INITIAL_APPLICATION_TEMPLATE;
+      const initial = typeCode === TRANSFER_APPLICATION_TYPE_CODE ? INITIAL_TRANSFER_APPLICATION_TEMPLATE : typeCode === CONCURRENT_APPLICATION_TYPE_CODE ? INITIAL_CONCURRENT_APPLICATION_TEMPLATE : INITIAL_APPLICATION_TEMPLATE;
       setLoading(true); setServer(null); setSaved(initial); setValues(initial);
       setLocalConflict(false); setSelectedType(typeCode);
     } else if (!open) setValues(saved);
@@ -262,6 +269,11 @@ export default function ApplicationTemplatesCatalog() {
         <span className="mt-1 block text-xs font-normal">{language === "kk" ? transferCatalog.name_kk : transferCatalog.name_ru}</span>
         {transferCatalog.has_draft ? <span className="mt-1 block text-xs font-semibold">Черновик</span> : null}
       </button> : null}
+      {concurrentCatalog ? <button type="button" onClick={() => openEditor(CONCURRENT_APPLICATION_TYPE_CODE)} aria-pressed={open && selectedType === CONCURRENT_APPLICATION_TYPE_CODE} className={`rounded border px-3 py-2 text-left text-sm font-medium transition hover:bg-blue-100 dark:hover:bg-blue-900/60 ${open && selectedType === CONCURRENT_APPLICATION_TYPE_CODE ? "border-blue-600 bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-100" : "border-blue-300 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-100"}`}>
+        <span className="block">Совмещение</span>
+        <span className="mt-1 block text-xs font-normal">{language === "kk" ? concurrentCatalog.name_kk : concurrentCatalog.name_ru}</span>
+        {concurrentCatalog.has_draft ? <span className="mt-1 block text-xs font-semibold">Черновик</span> : null}
+      </button> : null}
     </div>
     {open ? <div className="space-y-5 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40" data-testid="application-template-editor">
       <div>
@@ -304,8 +316,8 @@ export default function ApplicationTemplatesCatalog() {
         <h4 id="application-preview-heading" className="text-lg font-semibold">Предварительный просмотр</h4>
         <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">Пример с подставленными данными. Предпросмотр обновляется при редактировании.</p>
         <div className="mt-3 flex flex-wrap items-end gap-3 text-sm" data-testid="application-preview-dates">
-          <label>{selectedType === TRANSFER_APPLICATION_TYPE_CODE ? "Дата перевода (пример)" : "Начало (пример)"}<input type="date" className={INPUT} value={previewStart} onChange={event => setPreviewStart(event.target.value)} /></label>
-          {selectedType !== TRANSFER_APPLICATION_TYPE_CODE ? <>
+          <label>{selectedType === TRANSFER_APPLICATION_TYPE_CODE ? "Дата перевода (пример)" : selectedType === CONCURRENT_APPLICATION_TYPE_CODE ? "Дата начала совмещения (пример)" : "Начало (пример)"}<input type="date" className={INPUT} value={previewStart} onChange={event => setPreviewStart(event.target.value)} /></label>
+          {selectedType !== TRANSFER_APPLICATION_TYPE_CODE && selectedType !== CONCURRENT_APPLICATION_TYPE_CODE ? <>
             <label>Конец (пример, включительно)<input type="date" className={INPUT} value={previewEnd} min={previewStart} onChange={event => setPreviewEnd(event.target.value)} /></label>
             <span className="pb-2 text-zinc-600 dark:text-zinc-400">{previewDays ? `${previewDays} ${previewDayWord} (конечная дата включена)` : "Укажите конечную дату не раньше начальной."}</span>
           </> : null}

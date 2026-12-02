@@ -11,13 +11,15 @@ from app.db.engine import engine
 ANNUAL_TYPE_CODE = "LEAVE.ANNUAL.GRANT"
 UNPAID_TYPE_CODE = "LEAVE.UNPAID.REQUEST"
 TRANSFER_TYPE_CODE = "TRANSFER.REQUEST"
-TYPE_CODES = frozenset({ANNUAL_TYPE_CODE, UNPAID_TYPE_CODE, TRANSFER_TYPE_CODE})
+CONCURRENT_TYPE_CODE = "CONCURRENT_DUTY.REQUEST"
+TYPE_CODES = frozenset({ANNUAL_TYPE_CODE, UNPAID_TYPE_CODE, TRANSFER_TYPE_CODE, CONCURRENT_TYPE_CODE})
 FIELDS = ("header_ru", "header_kk", "title_ru", "title_kk", "body_ru", "body_kk", "signature_ru", "signature_kk")
 TOKENS = frozenset({
     "recipient_position", "organization_name", "recipient_full_name",
     "employee_full_name", "employee_position", "employee_department",
     "leave_start_date", "leave_end_date", "transfer_date", "target_org_unit",
-    "target_position", "transfer_rate",
+    "target_position", "transfer_rate", "concurrent_start_date", "concurrent_org_unit",
+    "concurrent_position", "additional_rate", "total_rate",
 })
 HEADER_TOKENS = frozenset({
     "recipient_position", "organization_name", "recipient_full_name",
@@ -27,6 +29,7 @@ BODY_TOKENS = {
     ANNUAL_TYPE_CODE: frozenset({"leave_start_date", "leave_end_date"}),
     UNPAID_TYPE_CODE: frozenset({"leave_start_date", "leave_end_date"}),
     TRANSFER_TYPE_CODE: frozenset({"transfer_date", "target_org_unit", "target_position", "transfer_rate"}),
+    CONCURRENT_TYPE_CODE: frozenset({"concurrent_start_date", "concurrent_org_unit", "concurrent_position", "additional_rate", "total_rate"}),
 }
 TOKEN_RE = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 

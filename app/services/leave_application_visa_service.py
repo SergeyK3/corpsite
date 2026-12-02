@@ -203,6 +203,8 @@ def submit(user: dict[str, Any], application_id: int, expected_revision: int) ->
     user_id = int(user["user_id"])
     with engine.begin() as conn:
         row = _detail(conn, application_id, user_id, employee_id, lock=True)
+        if row["type_code"] == "CONCURRENT_DUTY.REQUEST":
+            raise EmployeeApplicationError("CONCURRENT_ROUTE_NOT_READY", "Маршрут согласования заявления о совмещении будет добавлен следующим этапом.", status=409)
         if row["status"] not in {"DRAFT", "RETURNED"}:
             raise EmployeeApplicationError("ALREADY_SUBMITTED", "Заявление уже отправлено на визирование.", status=409)
         if row["revision"] != expected_revision:
