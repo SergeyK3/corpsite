@@ -60,7 +60,6 @@ type Filters = {
   archiveSection: string;
   onlyMissingRequisites: boolean;
   onlyDuplicateSha: boolean;
-  onlyOrder298: boolean;
 };
 
 const EMPTY_FILTERS: Filters = {
@@ -70,7 +69,6 @@ const EMPTY_FILTERS: Filters = {
   archiveSection: "",
   onlyMissingRequisites: false,
   onlyDuplicateSha: false,
-  onlyOrder298: false,
 };
 
 export default function ArchiveReviewPanel({
@@ -108,11 +106,11 @@ export default function ArchiveReviewPanel({
       initial_review_state: filters.initialReviewState || undefined,
       review_outcome: filters.reviewOutcome || undefined, archive_section: filters.archiveSection || undefined,
       only_missing_requisites: filters.onlyMissingRequisites || undefined,
-      only_duplicate_sha: filters.onlyDuplicateSha || undefined, only_order_298: filters.onlyOrder298 || undefined, ...page,
+      only_duplicate_sha: filters.onlyDuplicateSha || undefined, ...page,
     }), PAGE_SIZE);
     return {
-      headers: ["Excel-строка", "Раздел архива", "Имя файла", "Исходный статус", "Исходное состояние", "Результат проверки", "Номер", "Дата", "Предмет/заголовок", "Относительный путь", "Проблема", "Официальный документ"],
-      rows: rows.map((item) => [item.excel_row, item.archive_section, item.file_name, item.source_status, REVIEW_STATE_LABELS[item.initial_review_state], item.review_outcome ? REVIEW_OUTCOME_LABELS[item.review_outcome] : "Не проверено", item.order_number || "—", formatOrderDate(item.order_date), item.subject || "—", item.relative_path || "—", [item.duplicate_sha ? "⚠ Дубликат файла" : "", item.repeated_298 ? "⚠ Повтор № 298-ө" : ""].filter(Boolean).join("; ") || "—", item.official_document_id ? `Документ #${item.official_document_id}` : "Не связан"]),
+      headers: ["Excel-строка", "Раздел архива", "Имя файла", "Исходный статус", "Исходное состояние", "Результат проверки", "Номер (Excel)", "Дата (Excel)", "Уточнённый номер", "Уточнённая дата", "Предмет/заголовок", "Относительный путь", "Проблема", "Официальный документ"],
+      rows: rows.map((item) => [item.excel_row, item.archive_section, item.file_name, item.source_status, REVIEW_STATE_LABELS[item.initial_review_state], item.review_outcome ? REVIEW_OUTCOME_LABELS[item.review_outcome] : "Не проверено", item.order_number || "—", formatOrderDate(item.order_date), item.clarified_order_number || "—", formatOrderDate(item.clarified_order_date ?? null), item.subject || "—", item.relative_path || "—", [item.duplicate_sha ? "⚠ Дубликат файла" : "", item.repeated_298 ? "⚠ Повтор № 298-ө" : ""].filter(Boolean).join("; ") || "—", item.official_document_id ? `Документ #${item.official_document_id}` : "Не связан"]),
     };
   }
 
@@ -127,7 +125,6 @@ export default function ArchiveReviewPanel({
       archive_section: filters.archiveSection || undefined,
       only_missing_requisites: filters.onlyMissingRequisites || undefined,
       only_duplicate_sha: filters.onlyDuplicateSha || undefined,
-      only_order_298: filters.onlyOrder298 || undefined,
       limit: PAGE_SIZE,
       offset: page * PAGE_SIZE,
       })
@@ -195,7 +192,7 @@ export default function ArchiveReviewPanel({
         <p><span className="font-medium">Рабочая очередь:</span> {data.stats.work_queue.pending_review} не проверено · {data.stats.work_queue.needs_clarification} требуют уточнения · {data.stats.work_queue.completed_review} завершено</p>
       </div>
 
-      <div className="space-y-1 text-sm" data-testid="archive-review-problems">
+      <div className="space-y-1 text-sm text-amber-700 dark:text-amber-300" data-testid="archive-review-problems">
         {duplicateRows ? <p>⚠ Одинаковый файл: Excel-строки {duplicateRows}</p> : null}
         {repeated298Rows ? <p>⚠ Повтор номера 298-ө: Excel-строки {repeated298Rows}</p> : null}
       </div>
@@ -262,11 +259,6 @@ export default function ArchiveReviewPanel({
           checked={filters.onlyDuplicateSha}
           onChange={(checked) => updateFilters({ onlyDuplicateSha: checked })}
         />
-        <FilterCheckbox
-          label="Номер 298-ө"
-          checked={filters.onlyOrder298}
-          onChange={(checked) => updateFilters({ onlyOrder298: checked })}
-        />
         <button
           type="button"
           className="rounded-md border px-3 py-1.5 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
@@ -322,6 +314,8 @@ export default function ArchiveReviewPanel({
               items: current.items.map((item) => item.row_id === saved.row_id ? {
                 ...item,
                 review_outcome: saved.review_outcome,
+                clarified_order_number: saved.clarified_order_number,
+                clarified_order_date: saved.clarified_order_date,
                 reviewer_display_name: saved.reviewer_display_name,
                 reviewed_at: saved.reviewed_at,
                 version: saved.version,
@@ -387,11 +381,11 @@ function ArchiveRowsTable({ items, canReview, onReview }: { items: ArchiveReview
                   <span className="mt-1 block text-xs text-zinc-500">Проверил: {item.reviewer_display_name}, {formatReviewedAt(item.reviewed_at)}</span>
                 ) : null}
               </td>
-              <td className="whitespace-nowrap px-3 py-2">{item.order_number || "—"}</td>
-              <td className="whitespace-nowrap px-3 py-2">{formatOrderDate(item.order_date)}</td>
+              <td className="whitespace-nowrap px-3 py-2">{item.clarified_order_number || item.order_number || "—"}{item.clarified_order_number ? <span className="block text-xs text-zinc-500">уточнённый</span> : null}</td>
+              <td className="whitespace-nowrap px-3 py-2">{formatOrderDate(item.clarified_order_date ?? item.order_date)}{item.clarified_order_date ? <span className="block text-xs text-zinc-500">уточнённая</span> : null}</td>
               <td className="max-w-[320px] px-3 py-2">{item.subject || "—"}</td>
               <td className="max-w-[420px] break-all px-3 py-2 font-mono text-xs">{item.relative_path || "—"}</td>
-              <td className="px-3 py-2">
+              <td className="px-3 py-2 text-amber-700 dark:text-amber-300">
                 <div className="space-y-1 whitespace-nowrap">
                   {item.duplicate_sha ? <span className="block">⚠ Дубликат файла</span> : null}
                   {item.repeated_298 ? <span className="block">⚠ Повтор № 298-ө</span> : null}

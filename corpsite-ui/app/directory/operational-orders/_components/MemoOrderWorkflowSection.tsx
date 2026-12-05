@@ -3,15 +3,17 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { acceptWorkspace, downloadMemoOrderSource, mapOperationalOrdersApiError } from "../_lib/api";
+import { acceptWorkspace, downloadMemoOrderSource, getMemoOrderSources, mapOperationalOrdersApiError } from "../_lib/api";
 import type { MemoOrderSources } from "../_lib/api";
 import {
   addMemoOrderControl, assignMemoOrderPreparer, confirmMemoOrderControlClause, decideMemoOrderApproval,
   decideMemoOrderControlResult, downloadMemoOrderFile, getMemoOrderWorkflow,
+  getDirectProjectOptions, updateMemoOrderBasis,
   removeMemoOrderControl, reviseMemoOrderMaterials, searchMemoOrderEmployees, startMemoOrderApproval,
   submitMemoOrderControlResult,
 } from "../_lib/memoOrderApi";
 import type { MemoOrderClause, MemoOrderWorkflow } from "../_lib/memoOrderApi";
+import { SERVICE_DOCUMENT_BASES } from "@/lib/serviceDocumentBases";
 
 type Person = { user_id: number; name: string; position_name: string | null; org_unit_id: number };
 type Props = {
@@ -99,6 +101,12 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
   const searchParams = useSearchParams();
   const requestedRoundId = searchParams.get("round");
   const [workflow, setWorkflow] = React.useState<MemoOrderWorkflow | null>(null);
+  const [loadedSources, setLoadedSources] = React.useState<MemoOrderSources | null>(null);
+  const [incomingOptions, setIncomingOptions] = React.useState<Array<{ incoming_document_id: number; registration_number: string; summary: string }>>([]);
+  const [basisType, setBasisType] = React.useState("");
+  const [basisMode, setBasisMode] = React.useState<"none" | "incoming" | "manual">("none");
+  const [basisIncoming, setBasisIncoming] = React.useState("");
+  const [basisManual, setBasisManual] = React.useState("");
   const [unavailable, setUnavailable] = React.useState(false);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -127,10 +135,33 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
   const [checkDate, setCheckDate] = React.useState("");
 
   const reload = React.useCallback(async () => {
-    try { setWorkflow(await getMemoOrderWorkflow(workspaceId)); setUnavailable(false); }
+    try {
+      const next = await getMemoOrderWorkflow(workspaceId);
+      setWorkflow(next);
+      setBasisType(next.basis_type_code || "");
+      setBasisMode(next.basis_incoming_document_id ? "incoming" : next.basis_manual_requisites ? "manual" : "none");
+      setBasisIncoming(next.basis_incoming_document_id ? String(next.basis_incoming_document_id) : "");
+      setBasisManual(next.basis_manual_requisites || "");
+      setUnavailable(false);
+    }
     catch { setWorkflow(null); setUnavailable(true); }
   }, [workspaceId]);
   React.useEffect(() => { void reload(); }, [reload]);
+  React.useEffect(() => {
+    if (!workflow?.basis_editable) return;
+    let active = true;
+    getDirectProjectOptions().then(value => {
+      if (active) setIncomingOptions(value.incoming_documents || []);
+    }).catch(() => { if (active) setIncomingOptions([]); });
+    return () => { active = false; };
+  }, [workflow?.basis_editable]);
+  React.useEffect(() => {
+    if (sources !== undefined) return;
+    let active = true;
+    getMemoOrderSources(workspaceId).then(value => { if (active) setLoadedSources(value); })
+      .catch(() => { if (active) setLoadedSources(null); });
+    return () => { active = false; };
+  }, [workspaceId, sources]);
 
   async function run(action: () => Promise<unknown>, notifyParent = true) {
     setBusy(true); setError("");
@@ -161,6 +192,9 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
   const canApproveSetup = workflow.can_prepare && !workflow.document_id
     && (workflow.approval?.status !== "PENDING" || !workflow.approval.is_current);
   const selectedFiles = Boolean(orderFile || kkOrderFile || regulationFile || kkRegulationFile);
+  const effectiveSources = sources === undefined ? loadedSources : sources;
+  const incomingSource = workflow.source_incoming_document ?? effectiveSources?.source_incoming_document;
+  const basisTypeLabel = SERVICE_DOCUMENT_BASES.find(item => item.code === workflow.basis_type_code)?.title || workflow.basis_type_code;
   const kitRows = [
     { key: "order", label: "Приказ RU", name: workflow.material.order_file_name, file: orderFile, ref: orderInputRef, set: setOrderFile },
     { key: "kk-order", label: "Приказ KK", name: workflow.material.kk_order_file_name, file: kkOrderFile, ref: kkOrderInputRef, set: setKkOrderFile },
@@ -226,6 +260,51 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
     </section>
 
     <section id="order-materials" className="rounded-xl border p-4 text-sm dark:border-zinc-800" aria-label="Комплект RU/KK">
+      <div className="mb-4 space-y-1 rounded-lg border p-3 dark:border-zinc-700">
+        <h3 className="font-semibold">Материалы и основание</h3>
+        {workflow.basis_editable ? <div className="space-y-2">
+          <label className="block">Вид основания
+            <select aria-label="Вид основания" value={basisType} onChange={event => setBasisType(event.target.value)}
+              className="mt-1 w-full rounded border p-2 dark:bg-zinc-900">
+              <option value="">Не выбран</option>
+              {SERVICE_DOCUMENT_BASES.map(item => <option key={item.code} value={item.code}>{item.title}</option>)}
+            </select>
+          </label>
+          <label className="block">Конкретное основание
+            <select value={basisMode} onChange={event => setBasisMode(event.target.value as "none" | "incoming" | "manual")}
+              className="mt-1 w-full rounded border p-2 dark:bg-zinc-900">
+              <option value="none">Не указано</option>
+              <option value="incoming">Документ из «Входящей информации»</option>
+              <option value="manual">Указать реквизиты вручную</option>
+            </select>
+          </label>
+          {basisMode === "incoming" && <label className="block">Входящий документ
+            <select value={basisIncoming} onChange={event => setBasisIncoming(event.target.value)}
+              className="mt-1 w-full rounded border p-2 dark:bg-zinc-900">
+              <option value="">Выберите документ</option>
+              {incomingOptions.map(item => <option key={item.incoming_document_id} value={item.incoming_document_id}>
+                {item.registration_number} · {item.summary}
+              </option>)}
+            </select>
+          </label>}
+          {basisMode === "manual" && <label className="block">Реквизиты основания
+            <textarea value={basisManual} onChange={event => setBasisManual(event.target.value)} maxLength={2000}
+              className="mt-1 w-full rounded border p-2 dark:bg-zinc-900" />
+          </label>}
+          <button type="button" disabled={busy || (basisType ? (basisMode === "none" || (basisMode === "incoming" && !basisIncoming) || (basisMode === "manual" && !basisManual.trim())) : basisMode !== "none")}
+            className="rounded border px-3 py-1.5 disabled:opacity-50" onClick={() => void run(async () => {
+              await updateMemoOrderBasis(workspaceId, {
+                basis_type_code: basisType || null,
+                basis_incoming_document_id: basisMode === "incoming" ? Number(basisIncoming) : null,
+                basis_manual_requisites: basisMode === "manual" ? basisManual.trim() : null,
+              });
+              if (sources === undefined) setLoadedSources(await getMemoOrderSources(workspaceId).catch(() => null));
+            })}>Сохранить основание</button>
+        </div> : <p>Вид основания: {basisTypeLabel || "Не указан"}</p>}
+        {workflow.basis_manual_requisites && <p className="whitespace-pre-wrap">Реквизиты: {workflow.basis_manual_requisites}</p>}
+        {incomingSource && <Link href={`/directory/incoming-information/documents/${incomingSource.incoming_document_id}`}
+          className="text-blue-700 underline">Входящий документ {incomingSource.registration_number}</Link>}
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">Комплект RU/KK</h3>
         <span className="text-xs text-zinc-500">Версия материалов {workflow.material.version_no}</span>
@@ -250,15 +329,15 @@ export default function MemoOrderWorkflowSection({ workspaceId, workspaceStage, 
       {workflow.can_prepare && !workflow.document_id && <button type="button" disabled={busy || !selectedFiles}
         className="mt-3 rounded bg-blue-700 px-3 py-2 text-white disabled:opacity-50"
         onClick={() => void saveKit()}>Сохранить комплект RU/KK</button>}
-      {sources && <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-        {sources.source_memo_id && <Link href={`/profile/documents/memos/${sources.source_memo_id}`} className="text-blue-700 underline">Исходная записка № {sources.source_memo_id}</Link>}
-        {sources.memo_id && <Link href={`/profile/documents/memos/${sources.memo_id}`} className="text-blue-700 underline">Записка директору № {sources.memo_id}</Link>}
-        {sources.task_id && <Link href={`/profile/documents/memos/tasks/${sources.task_id}`} className="text-blue-700 underline">Поручение № 2</Link>}
+      {effectiveSources && <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        {effectiveSources.source_memo_id && <Link href={`/profile/documents/memos/${effectiveSources.source_memo_id}`} className="text-blue-700 underline">Исходная записка № {effectiveSources.source_memo_id}</Link>}
+        {effectiveSources.memo_id && <Link href={`/profile/documents/memos/${effectiveSources.memo_id}`} className="text-blue-700 underline">Записка директору № {effectiveSources.memo_id}</Link>}
+        {effectiveSources.task_id && <Link href={`/profile/documents/memos/tasks/${effectiveSources.task_id}`} className="text-blue-700 underline">Поручение № {effectiveSources.task_id}</Link>}
       </div>}
-      {sources && <details className="mt-2 text-xs"><summary className="cursor-pointer text-blue-700">Исходные файлы из поручения</summary>
+      {effectiveSources && (effectiveSources.order_file_name || effectiveSources.regulation_file_name) && <details className="mt-2 text-xs"><summary className="cursor-pointer text-blue-700">Исходные файлы из поручения</summary>
         <div className="mt-1 flex flex-wrap gap-4">
-          <button type="button" className="underline" onClick={() => void downloadMemoOrderSource(workspaceId, "order", sources.order_file_name).catch(fileError)}>Скачать исходный приказ</button>
-          <button type="button" className="underline" onClick={() => void downloadMemoOrderSource(workspaceId, "regulation", sources.regulation_file_name).catch(fileError)}>Скачать исходное приложение</button>
+          <button type="button" className="underline" onClick={() => void downloadMemoOrderSource(workspaceId, "order", effectiveSources.order_file_name).catch(fileError)}>Скачать исходный приказ</button>
+          <button type="button" className="underline" onClick={() => void downloadMemoOrderSource(workspaceId, "regulation", effectiveSources.regulation_file_name).catch(fileError)}>Скачать исходное приложение</button>
         </div>
       </details>}
     </section>

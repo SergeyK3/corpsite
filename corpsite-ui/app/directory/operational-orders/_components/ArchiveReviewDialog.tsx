@@ -49,6 +49,8 @@ type FormState = {
   documentType: string;
   orderNumber: string;
   orderDate: string;
+  clarifiedNumber: string;
+  clarifiedDate: string;
   subject: string;
   comment: string;
 };
@@ -94,10 +96,12 @@ export default function ArchiveReviewDialog({
       .then((value) => {
         if (!active) return;
         const next: FormState = {
-          outcome: value.review_outcome === "NEEDS_CLARIFICATION" ? "" : value.review_outcome ?? "",
+          outcome: value.review_outcome ?? "",
           documentType: value.confirmed_document_type ?? "",
           orderNumber: value.confirmed_order_number ?? "",
           orderDate: value.confirmed_order_date ?? "",
+          clarifiedNumber: value.clarified_order_number ?? "",
+          clarifiedDate: value.clarified_order_date ?? "",
           subject: value.confirmed_subject ?? "",
           comment: value.review_comment ?? "",
         };
@@ -118,10 +122,9 @@ export default function ArchiveReviewDialog({
   const returnDirty = returnOpen && Boolean(returnReason.trim());
   const completed = detail?.review_outcome != null && detail.review_outcome !== "NEEDS_CLARIFICATION";
   const editable = canReview && detail != null && !completed;
-  const availableOutcomes = detail?.review_outcome === "NEEDS_CLARIFICATION"
-    ? OUTCOMES.filter((item) => item.value !== "NEEDS_CLARIFICATION")
-    : OUTCOMES;
+  const availableOutcomes = OUTCOMES;
   const showConfirmedFields = form?.outcome === "CONFIRMED";
+  const showClarifiedFields = form?.outcome === "NEEDS_CLARIFICATION";
   const showComment = Boolean(form?.outcome);
 
   React.useEffect(() => {
@@ -156,6 +159,10 @@ export default function ArchiveReviewDialog({
       setValidation("Дата приказа должна быть корректной и находиться в пределах 1900–2100 годов.");
       return;
     }
+    if (showClarifiedFields && form.clarifiedDate && !validConfirmedOrderDate(form.clarifiedDate)) {
+      setValidation("Уточнённая дата должна быть корректной и находиться в пределах 1900–2100 годов.");
+      return;
+    }
     if (form.outcome !== "CONFIRMED" && !form.comment.trim()) {
       setValidation("Для выбранного решения обязателен комментарий проверяющего.");
       return;
@@ -170,6 +177,8 @@ export default function ArchiveReviewDialog({
         confirmed_document_type: showConfirmedFields ? form.documentType.trim() || null : null,
         confirmed_order_number: showConfirmedFields ? form.orderNumber.trim() || null : null,
         confirmed_order_date: showConfirmedFields ? form.orderDate || null : null,
+        clarified_order_number: showClarifiedFields ? form.clarifiedNumber.trim() || null : null,
+        clarified_order_date: showClarifiedFields ? form.clarifiedDate || null : null,
         confirmed_subject: showConfirmedFields ? form.subject.trim() || null : null,
         review_comment: form.comment.trim() || null,
       });
@@ -235,6 +244,45 @@ export default function ArchiveReviewDialog({
               <ReadOnly label="Официальный документ" value={detail.official_document_id ? `Документ #${detail.official_document_id}` : "Не связан"} />
             </fieldset>
 
+            <section className="space-y-3 rounded-lg border p-4" aria-label="Исторические сведения архива">
+              <h3 className="font-medium">Исторические сведения архива</h3>
+              {detail.source_file_id != null && detail.source_excel_order_id != null ? (
+                <p className="text-sm text-zinc-600 dark:text-zinc-400">Источник #{detail.source_file_id} · приказ Excel #{detail.source_excel_order_id}</p>
+              ) : null}
+              <div className="space-y-2">
+                <h4 className="text-sm font-semibold">Подразделения ({detail.unit_links?.length ?? 0})</h4>
+                {(detail.unit_links ?? []).map((link) => (
+                  <div key={`${link.archive_code}-${link.origin}`} className="rounded-md bg-zinc-50 p-2 text-sm dark:bg-zinc-900">
+                    <span>{link.archive_code}: {link.system_name || link.archive_name}</span>
+                    {link.system_code ? <span className="text-zinc-500"> · {link.system_code}</span> : <span className="text-amber-700"> · без привязки</span>}
+                    {link.comment ? <p className="text-xs text-zinc-500">{link.comment}</p> : null}
+                  </div>
+                ))}
+              </div>
+              <div className="space-y-2">
+                <h4 className="text-sm font-semibold">Ознакомление — сведения из архива ({detail.acknowledgements?.length ?? 0})</h4>
+                <p className="text-xs text-zinc-500">Архивные строки не подтверждают действующее ознакомление.</p>
+                {(detail.acknowledgements ?? []).map((entry) => (
+                  <div key={entry.source_record_id} className="rounded-md bg-zinc-50 p-2 text-sm dark:bg-zinc-900">
+                    <p>{entry.person_name || "ФИО не указано"} · {entry.role_name || entry.position_name || "Роль не указана"}</p>
+                    <p>Факт: {entry.fact_text || "нет данных"}{entry.acknowledged_on ? ` · ${entry.acknowledged_on}` : ""}</p>
+                    {entry.note ? <p className="text-xs text-zinc-500">{entry.note}</p> : null}
+                  </div>
+                ))}
+              </div>
+              <div className="space-y-2">
+                <h4 className="text-sm font-semibold">Контроль — сведения из архива ({detail.controls?.length ?? 0})</h4>
+                <p className="text-xs text-zinc-500">Архивная запись не создаёт действующий контрольный пункт.</p>
+                {(detail.controls ?? []).map((entry) => (
+                  <div key={entry.source_record_id} className="rounded-md bg-zinc-50 p-2 text-sm dark:bg-zinc-900">
+                    <p>{entry.controller_name || entry.controller_position || "Контролирующий не указан"}</p>
+                    <p>Периодичность: {entry.periodicity_text || "нет данных"} · результат: {entry.last_result || "нет данных"}</p>
+                    {entry.note ? <p className="text-xs text-zinc-500">{entry.note}</p> : null}
+                  </div>
+                ))}
+              </div>
+            </section>
+
             {editable ? (
             <fieldset className="grid gap-3 rounded-lg border p-4 sm:grid-cols-2" disabled={saving}>
               <legend className="px-1 font-medium">Результат проверки</legend>
@@ -259,6 +307,15 @@ export default function ArchiveReviewDialog({
                   <TextField label="Подтверждённое название приказа" value={form.subject} maxLength={1000} onChange={(subject) => setForm({ ...form, subject })} />
                 </>
               ) : null}
+              {showClarifiedFields ? (
+                <>
+                  <p className="sm:col-span-2 text-sm text-zinc-500">Можно указать только номер, только дату или оба реквизита. Исходные данные Excel сохраняются отдельно.</p>
+                  <TextField label="Уточнённый номер" value={form.clarifiedNumber} maxLength={100} onChange={(clarifiedNumber) => setForm({ ...form, clarifiedNumber })} />
+                  <label className="flex flex-col gap-1 text-sm">Уточнённая дата
+                    <input aria-label="Уточнённая дата" type="date" min={MIN_ORDER_DATE} max={MAX_ORDER_DATE} className="rounded-md border px-2 py-2 dark:bg-zinc-900" value={form.clarifiedDate} onChange={(e) => { setForm({ ...form, clarifiedDate: e.target.value }); setValidation(null); }} />
+                  </label>
+                </>
+              ) : null}
               {showComment ? (
                 <label className="sm:col-span-2 flex flex-col gap-1 text-sm">Комментарий проверяющего
                   <textarea aria-label="Комментарий проверяющего" aria-required={form.outcome !== "CONFIRMED"} className="min-h-24 rounded-md border px-2 py-2 dark:bg-zinc-900" maxLength={2000} value={form.comment} onChange={(e) => { const comment = e.target.value; setForm({ ...form, comment }); if (comment.trim()) setValidation(null); }} />
@@ -280,6 +337,12 @@ export default function ArchiveReviewDialog({
                     <ReadOnly label="Подтверждённый номер" value={detail.confirmed_order_number} />
                     <ReadOnly label="Подтверждённая дата" value={detail.confirmed_order_date} />
                     <ReadOnly label="Подтверждённое название приказа" value={detail.confirmed_subject} />
+                  </>
+                ) : null}
+                {detail.review_outcome === "NEEDS_CLARIFICATION" ? (
+                  <>
+                    <ReadOnly label="Уточнённый номер" value={detail.clarified_order_number ?? null} />
+                    <ReadOnly label="Уточнённая дата" value={detail.clarified_order_date ?? null} />
                   </>
                 ) : null}
                 {detail.review_comment ? <ReadOnly label="Комментарий проверяющего" value={detail.review_comment} /> : null}
@@ -375,6 +438,8 @@ function hasUnsavedReviewChanges(current: FormState | null, initial: FormState |
     current.documentType !== initial.documentType ||
     current.orderNumber !== initial.orderNumber ||
     current.orderDate !== initial.orderDate ||
+    current.clarifiedNumber !== initial.clarifiedNumber ||
+    current.clarifiedDate !== initial.clarifiedDate ||
     current.subject !== initial.subject ||
     current.comment !== initial.comment
   );

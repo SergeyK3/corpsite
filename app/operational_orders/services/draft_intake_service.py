@@ -371,6 +371,7 @@ def create_submission(
     source_language: str | None = None,
     required_locales: Sequence[str] | None = None,
     document_operator_user_id: int | None = None,
+    test_record: bool = False,
 ) -> dict[str, Any]:
     _require_available()
     if not blocks:
@@ -401,6 +402,9 @@ def create_submission(
     locales_required = list(required_locales or [LOCALE_RU, LOCALE_KK])
 
     with engine.begin() as conn:
+        if test_record:
+            from app.services.test_operational_workspace_cleanup_service import assert_actor
+            assert_actor(conn, int(record_creator_user_id))
         workspace_row = conn.execute(
             text(
                 """
@@ -471,6 +475,10 @@ def create_submission(
             },
         ).fetchone()
         workspace_id = int(workspace_row[0])
+        if test_record:
+            conn.execute(text("""UPDATE public.operational_order_draft_workspaces
+                SET test_origin_created_by=:actor,test_origin_at=now()
+                WHERE workspace_id=:id"""), {"actor": int(record_creator_user_id), "id": workspace_id})
 
         for block in blocks:
             locale = _normalize_locale(str(block["locale"]))
@@ -824,6 +832,7 @@ def get_workspace(*, workspace_id: int) -> dict[str, Any]:
 
 def list_workspaces(
     *,
+    q: str | None = None,
     stage: str | None = None,
     submitting_org_unit_id: int | None = None,
     record_creator_user_id: int | None = None,
@@ -835,19 +844,23 @@ def list_workspaces(
 ) -> dict[str, Any]:
     _require_available()
     if stage:
-        clauses = ["w.stage = :stage"]
+        clauses = ["w.deleted_at IS NULL", "w.stage = :stage"]
         params: dict[str, Any] = {"stage": str(stage).strip().upper()}
     elif promoted is True:
-        clauses = ["w.stage = :promoted_stage"]
+        clauses = ["w.deleted_at IS NULL", "w.stage = :promoted_stage"]
         params = {"promoted_stage": WORKSPACE_STAGE_DOCUMENT_PROMOTED}
     elif promoted is False:
-        clauses = ["w.stage <> :promoted_stage"]
+        clauses = ["w.deleted_at IS NULL", "w.stage <> :promoted_stage"]
         params = {"promoted_stage": WORKSPACE_STAGE_DOCUMENT_PROMOTED}
     else:
-        clauses = ["w.stage = ANY(:all_stages)"]
+        clauses = ["w.deleted_at IS NULL", "w.stage = ANY(:all_stages)"]
         params = {"all_stages": list(WORKSPACE_STAGES)}
     params["limit"] = max(1, min(int(limit), 200))
     params["offset"] = max(0, int(offset))
+    if q and q.strip():
+        clauses.append("(w.proposed_title ILIKE :search OR CAST(w.workspace_id AS text) = :exact_id)")
+        params["search"] = f"%{q.strip()}%"
+        params["exact_id"] = q.strip()
     if submitting_org_unit_id is not None:
         clauses.append("w.submitting_org_unit_id = :submitting_org_unit_id")
         params["submitting_org_unit_id"] = int(submitting_org_unit_id)

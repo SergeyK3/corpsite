@@ -79,6 +79,9 @@ export default function MemoDetailClient() {
         </section>
         {memo.parent && <p className="text-sm">Основание: <Link href={`/profile/documents/memos/${memo.parent.id}`}
           className="text-blue-700 underline">{memo.parent.subject}</Link></p>}
+        {memo.incoming_document_id && <p className="text-sm">Входящее письмо: <Link
+          href={`/directory/incoming-information/documents/${memo.incoming_document_id}`}
+          className="text-blue-700 underline">{memo.incoming_registration_number || `№ ${memo.incoming_document_id}`}</Link></p>}
         <div className="flex flex-wrap gap-3">
           {memo.can_submit && <button type="button" disabled={busy} onClick={() => void submit()}
             className="rounded-lg bg-blue-700 px-4 py-2 text-sm text-white disabled:opacity-50">Отправить</button>}

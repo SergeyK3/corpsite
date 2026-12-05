@@ -27,6 +27,11 @@ export type MemoOrderControl = {
 export type MemoOrderClause = { number: string; text: string };
 export type MemoOrderWorkflow = {
   workspace_id: number; current_user_id: number; document_id: number | null; document_status: string | null;
+  basis_type_code?: string | null;
+  basis_incoming_document_id?: number | null;
+  basis_manual_requisites?: string | null;
+  basis_editable?: boolean;
+  source_incoming_document?: { incoming_document_id: number; registration_number: string; document_type_label: string; summary: string } | null;
   preparer_user_id: number; preparer_name: string; can_prepare: boolean; can_assign_preparer: boolean;
   can_review: boolean;
   material: { id: number; version_no: number; order_file_name: string | null; regulation_file_name: string | null;
@@ -56,6 +61,7 @@ export type DirectProjectOptions = {
   default_unit_id: number | null;
   memos: Array<{ id: number; subject: string; status: string }>;
   tasks: Array<{ id: number; instruction: string; memo_id: number }>;
+  incoming_documents: Array<{ incoming_document_id: number; registration_number: string; document_type_label: string; summary: string }>;
 };
 
 async function api<T>(path: string, method = "GET", body?: object | FormData): Promise<T> {
@@ -75,6 +81,11 @@ async function api<T>(path: string, method = "GET", body?: object | FormData): P
 
 export const getMemoOrderWorkflow = (workspaceId: number) =>
   api<MemoOrderWorkflow>(`/${workspaceId}`);
+export const updateMemoOrderBasis = (workspaceId: number, body: {
+  basis_type_code: string | null;
+  basis_incoming_document_id: number | null;
+  basis_manual_requisites: string | null;
+}) => api(`/${workspaceId}/basis`, "PUT", body);
 export const getPendingMemoOrderApprovals = () =>
   api<{ items: PendingMemoOrderApproval[] }>("/my/pending-approvals");
 export const getMyPreparedMemoOrderProjects = () =>

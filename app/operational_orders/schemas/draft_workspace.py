@@ -40,6 +40,7 @@ class DraftWorkspaceCreateIn(BaseModel):
     proposed_signer: PartyReferenceIn | None = None
     source_language: Literal["ru", "kk"] | None = None
     required_locales: list[Literal["ru", "kk"]] | None = None
+    test_record: bool = False
 
 
 class DraftBlockAddIn(DraftBlockIn):

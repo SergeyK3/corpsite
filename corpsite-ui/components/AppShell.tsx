@@ -52,6 +52,7 @@ import { resolveCabinetTitle } from "@/lib/userCabinetTitle";
 
 import PositionCabinetLibraryLinks from "./PositionCabinetLibraryLinks";
 import PositionCabinetNav from "./PositionCabinetNav";
+import SidebarServiceDocumentBasesGroup from "./sidebar/SidebarServiceDocumentBasesGroup";
 
 function isPersonnelOrderPrintRoute(pathname: string): boolean {
   return /\/directory\/personnel\/orders\/\d+\/print(?:\/|$)/.test(pathname);
@@ -511,6 +512,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   <SidebarNav pathname={pathname} items={sidebarNavItems} />
                   <EducationSidebarGroup pathname={pathname} />
                   <SidebarNav pathname={pathname} items={DIRECTORY_REFERENCE_NAV} />
+                  <SidebarServiceDocumentBasesGroup />
                   <SidebarNav pathname={pathname} items={[ORG_UNITS_NAV_ITEM]} />
                 </div>
               </div>

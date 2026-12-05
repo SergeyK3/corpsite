@@ -69,12 +69,16 @@ class ArchiveReviewStatsOut(BaseModel):
 class ArchiveReviewRowOut(BaseModel):
     row_id: int
     excel_row: int
+    source_file_id: int | None = None
+    source_excel_order_id: int | None = None
     archive_section: str
     file_name: str
     source_status: str
     initial_review_state: ArchiveInitialReviewState
     order_number: str | None
     order_date: date | None
+    clarified_order_number: str | None = None
+    clarified_order_date: date | None = None
     subject: str
     relative_path: str
     duplicate_sha: bool
@@ -94,6 +98,44 @@ class ArchiveReviewDetailOut(ArchiveReviewRowOut):
     confirmed_subject: str | None
     review_comment: str | None
     return_history: list["ArchiveReviewReturnOut"] = Field(default_factory=list)
+    unit_links: list["ArchiveUnitLinkOut"] = Field(default_factory=list)
+    acknowledgements: list["ArchiveAcknowledgementOut"] = Field(default_factory=list)
+    controls: list["ArchiveControlOut"] = Field(default_factory=list)
+
+
+class ArchiveUnitLinkOut(BaseModel):
+    archive_code: str
+    archive_name: str
+    unit_id: int | None
+    system_code: str | None
+    system_name: str | None
+    origin: str
+    comment: str | None
+
+
+class ArchiveAcknowledgementOut(BaseModel):
+    source_record_id: int
+    person_name: str | None
+    position_name: str | None
+    role_name: str | None
+    fact_text: str | None
+    acknowledged_on: date | None
+    source_text: str | None
+    archive_code: str | None
+    needs_review: str | None
+    note: str | None
+
+
+class ArchiveControlOut(BaseModel):
+    source_record_id: int
+    controller_position: str | None
+    controller_name: str | None
+    periodicity_text: str | None
+    next_due_on: date | None
+    reporting_form: str | None
+    last_checked_on: date | None
+    last_result: str | None
+    note: str | None
 
 
 class ArchiveReviewReturnOut(BaseModel):
@@ -139,10 +181,12 @@ class ArchiveReviewUpdateIn(BaseModel):
     confirmed_document_type: str | None = Field(default=None, max_length=200)
     confirmed_order_number: str | None = Field(default=None, max_length=100)
     confirmed_order_date: date | None = None
+    clarified_order_number: str | None = Field(default=None, max_length=100)
+    clarified_order_date: date | None = None
     confirmed_subject: str | None = Field(default=None, max_length=1000)
     review_comment: str | None = Field(default=None, max_length=2000)
 
-    @field_validator("confirmed_order_date")
+    @field_validator("confirmed_order_date", "clarified_order_date")
     @classmethod
     def validate_confirmed_order_date(cls, value: date | None) -> date | None:
         if value is not None and not 1900 <= value.year <= 2100:
@@ -152,6 +196,7 @@ class ArchiveReviewUpdateIn(BaseModel):
     @field_validator(
         "confirmed_document_type",
         "confirmed_order_number",
+        "clarified_order_number",
         "confirmed_subject",
         "review_comment",
         mode="before",
@@ -172,3 +217,6 @@ class ArchiveReviewListOut(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+ArchiveReviewDetailOut.model_rebuild()

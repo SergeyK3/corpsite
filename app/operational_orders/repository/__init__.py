@@ -90,7 +90,7 @@ def fetch_workspace_row(conn, workspace_id: int) -> dict[str, Any] | None:
                 """
                 SELECT *
                 FROM public.operational_order_draft_workspaces
-                WHERE workspace_id = :workspace_id
+                WHERE workspace_id = :workspace_id AND deleted_at IS NULL
                 """
             ),
             {"workspace_id": int(workspace_id)},

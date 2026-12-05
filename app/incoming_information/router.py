@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
+from sqlalchemy import text
 
 from app.auth import get_current_user
 from app.db.engine import engine
@@ -32,6 +33,8 @@ from app.incoming_information.application.query_service import (
     list_incoming_documents,
 )
 from app.incoming_information.application.registration_service import register_incoming_document
+from app.incoming_information.permissions import can_register
+from app.incoming_information.scope import resolve_user_scope_unit_ids
 from app.incoming_information.application.workflow_service import (
     assign_incoming_document,
     cancel_incoming_document,
@@ -85,6 +88,28 @@ from app.incoming_information.schemas import (
 )
 
 router = APIRouter(prefix="/api/incoming-information", tags=["incoming-information"])
+
+
+@router.get("/reference-options")
+def get_registration_reference_options(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    """Active registration choices, limited to the caller's registration scope."""
+    if not can_register(user):
+        raise HTTPException(status_code=403, detail="Incoming registration permission required")
+    scope = resolve_user_scope_unit_ids(user)
+    with engine.connect() as conn:
+        types = [dict(row) for row in conn.execute(text("""
+            SELECT document_type_id AS id, code, label FROM public.incoming_document_types
+            WHERE is_active ORDER BY CASE WHEN code='LETTER' THEN 0 ELSE 1 END, sort_order, label
+        """)).mappings()]
+        channels = [dict(row) for row in conn.execute(text("""
+            SELECT receipt_channel_id AS id, code, label FROM public.incoming_receipt_channels
+            WHERE is_active ORDER BY sort_order, label
+        """)).mappings()]
+        units = [dict(row) for row in conn.execute(text("""
+            SELECT unit_id AS id, name AS label FROM public.org_units
+            WHERE is_active ORDER BY name, unit_id
+        """)).mappings() if scope is None or int(row["id"]) in scope]
+    return {"document_types": types, "receipt_channels": channels, "org_units": units}
 
 
 def _map_error(exc: IncomingInformationError) -> HTTPException:

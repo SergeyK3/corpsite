@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import PositionCabinetSectionShell from "@/components/PositionCabinetSectionShell";
 import DocumentsSubnav from "../../_components/DocumentsSubnav";
+import { getIncomingDocument } from "@/app/directory/incoming-information/_lib/api.client";
 import { createMemo, createMemoWithAttachment, getMemo, listMemoRecipients, submitMemo, type MemoRecipient } from "../_lib/memoApi.client";
 
 export default function MemoFormClient() {
@@ -18,6 +19,8 @@ export default function MemoFormClient() {
   const [body, setBody] = useState("");
   const [parentId, setParentId] = useState<number | null>(null);
   const [parentSubject, setParentSubject] = useState("");
+  const [incomingId, setIncomingId] = useState<number | null>(null);
+  const [incomingNumber, setIncomingNumber] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -43,16 +46,29 @@ export default function MemoFormClient() {
       .catch(() => setError("Связанная записка недоступна."));
   }, []);
 
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("incoming_document_id");
+    const id = Number(raw);
+    if (!raw || !Number.isSafeInteger(id) || id < 1) return;
+    setIncomingId(id);
+    getIncomingDocument(id).then(source => {
+      if (source.document_type_code !== "LETTER") throw new Error("Source is not a letter");
+      setIncomingNumber(source.registration_number);
+    }).catch(() => setError("Входящее письмо недоступно."));
+  }, []);
+
   async function save(send: boolean) {
     if (!recipientId) { setError("Выберите адресата."); recipientInput.current?.focus(); return; }
     if (!subject.trim()) { setError("Заполните поле «Тема»."); return; }
     if (!body.trim()) { setError("Заполните поле «Текст»."); return; }
     if (parentId && !parentSubject) { setError("Связанная записка недоступна."); return; }
+    if (incomingId && !incomingNumber) { setError("Входящее письмо недоступно."); return; }
     setBusy(true);
     setError("");
     try {
       const payload = { recipient_user_id: Number(recipientId), subject: subject.trim(),
-        body: body.trim(), ...(parentId ? { parent_memo_id: parentId } : {}) };
+        body: body.trim(), ...(parentId ? { parent_memo_id: parentId } : {}),
+        ...(incomingId ? { incoming_document_id: incomingId } : {}) };
       const draft = file ? await createMemoWithAttachment(payload, file) : await createMemo(payload);
       if (send) await submitMemo(draft.id);
       router.push(`/profile/documents/memos/${draft.id}`);
@@ -70,6 +86,9 @@ export default function MemoFormClient() {
       <h2 className="text-xl font-semibold">Новая докладная записка</h2>
       {parentId && <p className="rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-900">
         Связана с запиской № {parentId}: {parentSubject || "Загрузка…"}
+      </p>}
+      {incomingId && <p className="rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-900">
+        Основание: входящее письмо {incomingNumber || "Загрузка…"}
       </p>}
       <div className="space-y-2">
         <label htmlFor="memo-recipient-query" className="block text-sm font-medium">Адресат</label>

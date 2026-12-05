@@ -15,6 +15,10 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import text
 
 from app.auth import get_current_user
+from app.incoming_information.application.query_service import (
+    get_incoming_document_detail, list_incoming_documents,
+)
+from app.incoming_information.domain.errors import IncomingInformationError
 from app.db.engine import engine
 from app.internal_memos.order_clauses import binding_state, extract_clauses
 from app.internal_memos.results import DOCX_CONTENT_TYPE, MAX_BYTES, _docx_text
@@ -33,6 +37,12 @@ from app.db.models.operational_orders import (
 
 router = APIRouter(prefix="/api/memo-order-workspaces", tags=["memo-order-workflow"])
 
+BASIS_TYPE_CODES = {
+    "SERVICE_MEMO", "INCOMING_DOCUMENT", "PRESENTATION", "INSPECTION_ACT",
+    "COMMISSION_PROTOCOL", "APPLICATION", "WRITTEN_INSTRUCTION",
+    "APPROVED_PLAN_EVENT", "OTHER_DOCUMENTED",
+}
+
 
 def _project(conn, workspace_id: int) -> dict[str, Any]:
     row = conn.execute(text("""
@@ -40,10 +50,13 @@ def _project(conn, workspace_id: int) -> dict[str, Any]:
                w.submitting_org_unit_id,w.record_creator_user_id,
                d.id AS document_id,d.status AS document_status,d.signed_at,d.registered_at,
                d.published_at,d.version AS document_version,m.recipient_user_id AS director_user_id,
+               COALESCE(parent_memo.incoming_document_id,m.incoming_document_id)
+                   AS memo_incoming_document_id,
                COALESCE(pe.full_name,pu.full_name) AS preparer_name
         FROM public.operational_order_memo_projects p
         JOIN public.operational_order_draft_workspaces w ON w.workspace_id=p.workspace_id
         LEFT JOIN public.internal_memos m ON m.id=p.memo_id
+        LEFT JOIN public.internal_memos parent_memo ON parent_memo.id=m.parent_memo_id
         JOIN public.users pu ON pu.user_id=p.preparer_user_id
         LEFT JOIN public.employees pe ON pe.employee_id=pu.employee_id
         LEFT JOIN public.operational_order_documents d ON d.workspace_id=p.workspace_id
@@ -410,6 +423,32 @@ def _assert_create_unit(user: dict, unit_id: int) -> None:
         raise HTTPException(403, str(exc)) from exc
 
 
+def _readable_incoming(conn, user: dict, document_id: int):
+    try:
+        return get_incoming_document_detail(
+            conn, user=user, incoming_document_id=document_id,
+        )
+    except IncomingInformationError as exc:
+        raise HTTPException(403, "Incoming document is unavailable") from exc
+
+
+def _incoming_link(conn, user: dict, document_id: int | None) -> dict | None:
+    if document_id is None:
+        return None
+    try:
+        document = get_incoming_document_detail(
+            conn, user=user, incoming_document_id=int(document_id),
+        )
+    except IncomingInformationError:
+        return None
+    return {"incoming_document_id": document.incoming_document_id,
+            "href": f"/directory/incoming-information/documents/{document.incoming_document_id}",
+            "registration_number": document.registration_number,
+            "document_type_code": document.document_type_code,
+            "document_type_label": document.document_type_label,
+            "summary": document.summary}
+
+
 @router.get("/my/create-options")
 def direct_project_options(response: Response, user: dict = Depends(get_current_user)):
     _no_store(response)
@@ -434,9 +473,20 @@ def direct_project_options(response: Response, user: dict = Depends(get_current_
             WHERE t.responsible_user_id=:actor OR t.collaborator_user_id=:actor
             ORDER BY t.id DESC LIMIT 100
         """), {"actor": actor}).mappings()]
+        try:
+            incoming_rows, _ = list_incoming_documents(conn, user=user, limit=100)
+        except IncomingInformationError:
+            incoming_rows = []
+        incoming_documents = [
+            {"incoming_document_id": row.incoming_document_id,
+             "registration_number": row.registration_number,
+             "document_type_label": row.document_type_label,
+             "summary": row.summary}
+            for row in incoming_rows
+        ]
         return {"initiator_user_id": actor, "initiator_name": assignments[0]["full_name"],
                 "units": units, "default_unit_id": next(iter(own_units)) if len(own_units) == 1 else None,
-                "memos": memos, "tasks": tasks}
+                "memos": memos, "tasks": tasks, "incoming_documents": incoming_documents}
 
 
 @router.get("/my/preparer-options")
@@ -468,6 +518,9 @@ async def create_direct_project(response: Response,
                                 request_id: str = Form(...),
                                 preparer_user_id: int | None = Form(default=None),
                                 basis_kind: str = Form(default="none"), basis_id: int | None = Form(default=None),
+                                basis_type_code: str | None = Form(default=None),
+                                basis_incoming_document_id: int | None = Form(default=None),
+                                basis_manual_requisites: str | None = Form(default=None),
                                 order_file: UploadFile | None = File(default=None),
                                 regulation_file: UploadFile | None = File(default=None),
                                 kk_order_file: UploadFile | None = File(default=None),
@@ -483,6 +536,37 @@ async def create_direct_project(response: Response,
     except ValueError as exc:
         raise HTTPException(422, "Некорректный ключ создания проекта") from exc
     _assert_create_unit(user, unit_id)
+    basis_kind = basis_kind.strip().lower()
+    basis_type_code = (basis_type_code or "").strip().upper() or None
+    basis_manual_requisites = (basis_manual_requisites or "").strip() or None
+    if basis_kind == "none" and basis_id is None:
+        if basis_incoming_document_id is not None and basis_manual_requisites:
+            raise HTTPException(422, "Select one basis source")
+        if basis_incoming_document_id is not None:
+            basis_kind = "incoming"
+        elif basis_manual_requisites:
+            basis_kind = "manual"
+    if basis_type_code and basis_type_code not in BASIS_TYPE_CODES:
+        raise HTTPException(422, "Invalid basis type code")
+    if basis_manual_requisites and len(basis_manual_requisites) > 2000:
+        raise HTTPException(422, "Basis requisites are too long")
+    if basis_kind not in {"none", "memo", "task", "incoming", "manual"}:
+        raise HTTPException(422, "Invalid basis kind")
+    if basis_kind in {"none", "memo", "task"} and (basis_incoming_document_id is not None or basis_manual_requisites):
+        raise HTTPException(422, "Basis sources cannot be combined")
+    if basis_kind == "incoming" and (basis_id is not None or basis_incoming_document_id is None or basis_manual_requisites):
+        raise HTTPException(422, "Select one incoming document")
+    if basis_kind == "manual" and (basis_id is not None or basis_incoming_document_id is not None or not basis_manual_requisites):
+        raise HTTPException(422, "Enter manual basis requisites")
+    derived_type = {"memo": "SERVICE_MEMO", "task": "WRITTEN_INSTRUCTION"}.get(basis_kind)
+    if derived_type and basis_type_code not in {None, derived_type}:
+        raise HTTPException(422, "Memo and task basis types are derived")
+    if basis_kind == "none" and basis_type_code:
+        raise HTTPException(422, "Basis type requires a source")
+    if basis_kind in {"incoming", "manual"} and not basis_type_code:
+        raise HTTPException(422, "Basis type code is required")
+    if derived_type:
+        basis_type_code = derived_type
     files: dict[str, tuple[str, bytes, str]] = {}
     for kind, file in (("order", order_file), ("regulation", regulation_file),
                        ("kk_order", kk_order_file), ("kk_regulation", kk_regulation_file)):
@@ -496,12 +580,23 @@ async def create_direct_project(response: Response,
     order_text = _kazakh_docx_text(files["order"][1]) if "order" in files else None
     kk_text = _kazakh_docx_text(files["kk_order"][1]) if "kk_order" in files else None
     preparer = preparer_user_id or actor
-    fingerprint = hashlib.sha256(json.dumps({
+    fingerprint_payload = {
         "actor": actor, "title": title, "unit_id": unit_id, "preparer": preparer,
         "basis_kind": basis_kind, "basis_id": basis_id,
         "files": {kind: [item[0], item[2]] for kind, item in sorted(files.items())},
-    }, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    }
+    if basis_kind in {"incoming", "manual"}:
+        fingerprint_payload.update({
+            "basis_type_code": basis_type_code,
+            "basis_incoming_document_id": basis_incoming_document_id,
+            "basis_manual_requisites": basis_manual_requisites,
+        })
+    fingerprint = hashlib.sha256(json.dumps(
+        fingerprint_payload, ensure_ascii=False, sort_keys=True,
+    ).encode()).hexdigest()
     with engine.begin() as conn:
+        if basis_kind == "incoming":
+            _readable_incoming(conn, user, basis_incoming_document_id)
         lock_key = int.from_bytes(hashlib.sha256(request_id.encode()).digest()[:8], "big", signed=True)
         conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
         existing = conn.execute(text("""
@@ -527,25 +622,43 @@ async def create_direct_project(response: Response,
         if not any(row["org_unit_id"] == unit_id for row in _active_assignments(conn, preparer)):
             raise HTTPException(403, "Ответственный должен работать в выбранном подразделении")
         memo_id = task_id = None
+        linked_memo_incoming_id = None
         if basis_kind == "memo" and basis_id is not None:
             memo = conn.execute(text("""
-                SELECT id FROM public.internal_memos WHERE id=:id AND
-                  (author_user_id=:actor OR (recipient_user_id=:actor AND status='SUBMITTED'))
+                SELECT m.id,COALESCE(parent.incoming_document_id,m.incoming_document_id)
+                    AS incoming_document_id
+                FROM public.internal_memos m
+                LEFT JOIN public.internal_memos parent ON parent.id=m.parent_memo_id
+                WHERE m.id=:id AND
+                  (m.author_user_id=:actor OR (m.recipient_user_id=:actor AND m.status='SUBMITTED'))
             """), {"id": basis_id, "actor": actor}).mappings().first()
             if not memo:
                 raise HTTPException(403, "Записка недоступна")
             memo_id = memo["id"]
+            linked_memo_incoming_id = memo["incoming_document_id"]
         elif basis_kind == "task" and basis_id is not None:
             task = conn.execute(text("""
-                SELECT t.id,r.memo_id FROM public.internal_memo_resolution_tasks t
+                SELECT t.id,r.memo_id,
+                       COALESCE(parent.incoming_document_id,m.incoming_document_id)
+                           AS incoming_document_id
+                FROM public.internal_memo_resolution_tasks t
                 JOIN public.internal_memo_resolutions r ON r.id=t.resolution_id
+                JOIN public.internal_memos m ON m.id=r.memo_id
+                LEFT JOIN public.internal_memos parent ON parent.id=m.parent_memo_id
                 WHERE t.id=:id AND (t.responsible_user_id=:actor OR t.collaborator_user_id=:actor)
             """), {"id": basis_id, "actor": actor}).mappings().first()
             if not task:
                 raise HTTPException(403, "Поручение недоступно")
             task_id, memo_id = task["id"], task["memo_id"]
+            linked_memo_incoming_id = task["incoming_document_id"]
+        elif basis_kind == "incoming":
+            pass
+        elif basis_kind == "manual":
+            pass
         elif basis_kind != "none" or basis_id is not None:
             raise HTTPException(422, "Выберите доступное основание или оставьте поле пустым")
+        if linked_memo_incoming_id is not None:
+            _readable_incoming(conn, user, int(linked_memo_incoming_id))
         workspace_id = conn.execute(text("""
             INSERT INTO public.operational_order_draft_workspaces
               (organization_id,drafting_path,stage,initiator_type,initiator_reference,
@@ -560,11 +673,15 @@ async def create_direct_project(response: Response,
         conn.execute(text("""
             INSERT INTO public.operational_order_memo_projects
               (workspace_id,memo_id,task_id,preparer_user_id,created_by_user_id,
-               creation_request_id,creation_fingerprint)
-            VALUES (:workspace,:memo,:task,:preparer,:actor,CAST(:request_id AS uuid),:fingerprint)
+               creation_request_id,creation_fingerprint,basis_type_code,
+               basis_incoming_document_id,basis_manual_requisites)
+            VALUES (:workspace,:memo,:task,:preparer,:actor,CAST(:request_id AS uuid),:fingerprint,
+                    :basis_type_code,:basis_incoming_document_id,:basis_manual_requisites)
         """), {"workspace": workspace_id, "memo": memo_id, "task": task_id,
                "preparer": preparer, "actor": actor, "request_id": request_id,
-               "fingerprint": fingerprint})
+               "fingerprint": fingerprint, "basis_type_code": basis_type_code,
+               "basis_incoming_document_id": basis_incoming_document_id,
+               "basis_manual_requisites": basis_manual_requisites})
         params = {"workspace": workspace_id, "actor": actor}
         for key, prefix in (("order", "order"), ("regulation", "reg"),
                             ("kk_order", "kk"), ("kk_regulation", "kk_reg")):
@@ -646,6 +763,9 @@ def get_workflow(workspace_id: int, response: Response,
                 and round_row["content_sha256"] == _content_hash(conn, workspace_id, material)
                 and (project["document_id"] is None or round_row["document_version_id"] is not None)
             )
+        source_incoming_id = (project["basis_incoming_document_id"]
+                              or project["memo_incoming_document_id"])
+        source_incoming = _incoming_link(conn, user, source_incoming_id)
         return {
             "workspace_id": workspace_id,
             "current_user_id": actor,
@@ -653,6 +773,16 @@ def get_workflow(workspace_id: int, response: Response,
             "document_status": project["document_status"],
             "preparer_user_id": project["preparer_user_id"],
             "preparer_name": project["preparer_name"],
+            "basis_type_code": project["basis_type_code"] or (
+                "WRITTEN_INSTRUCTION" if project["task_id"] is not None else
+                "SERVICE_MEMO" if project["memo_id"] is not None else None),
+            "basis_incoming_document_id": (project["basis_incoming_document_id"]
+                                            if source_incoming else None),
+            "basis_manual_requisites": project["basis_manual_requisites"],
+            "source_incoming_document": source_incoming,
+            "basis_editable": (project["memo_id"] is None and project["task_id"] is None
+                               and project["preparer_user_id"] == actor
+                               and project["document_status"] not in {"SIGNED", "REGISTERED", "PUBLISHED", "VOIDED"}),
             "material": {key: material[key] for key in ("id", "version_no", "order_file_name",
                         "order_sha256", "regulation_file_name", "regulation_sha256", "created_at",
                         "kk_order_file_name", "kk_order_sha256",
@@ -669,6 +799,51 @@ def get_workflow(workspace_id: int, response: Response,
                                and round_row.get("is_current")
                                and any(v["reviewer_user_id"] == actor and v["status"] == "PENDING" for v in visas)),
         }
+
+
+class BasisIn(BaseModel):
+    basis_type_code: str | None = None
+    basis_incoming_document_id: int | None = Field(default=None, ge=1)
+    basis_manual_requisites: str | None = Field(default=None, max_length=2000)
+
+
+@router.put("/{workspace_id}/basis")
+def update_project_basis(workspace_id: int, body: BasisIn, response: Response,
+                         user: dict = Depends(get_current_user)):
+    _no_store(response)
+    actor = _uid(user)
+    code = (body.basis_type_code or "").strip().upper() or None
+    manual = (body.basis_manual_requisites or "").strip() or None
+    incoming_id = body.basis_incoming_document_id
+    if code is not None and code not in BASIS_TYPE_CODES:
+        raise HTTPException(422, "Выберите вид основания из справочника")
+    if bool(incoming_id) and bool(manual):
+        raise HTTPException(422, "Выберите один документ основания")
+    if bool(code) != bool(incoming_id or manual):
+        raise HTTPException(422, "Укажите вид и документ основания либо очистите оба поля")
+    with engine.begin() as conn:
+        project = _readable_project(conn, workspace_id, user)
+        _require_preparer(project, actor)
+        _require_editable(project)
+        if project["memo_id"] is not None or project["task_id"] is not None:
+            raise HTTPException(409, "Основание связанного поручения задаётся источником")
+        approval = _latest_round(conn, workspace_id)
+        if approval and approval["status"] in {"PENDING", "APPROVED"}:
+            raise HTTPException(409, "Изменение основания требует новой версии проекта")
+        if incoming_id is not None:
+            try:
+                get_incoming_document_detail(conn, user=user, incoming_document_id=incoming_id)
+            except IncomingInformationError as exc:
+                raise HTTPException(403, "Входящий документ недоступен") from exc
+        conn.execute(text("""
+            UPDATE public.operational_order_memo_projects
+            SET basis_type_code=:code,basis_incoming_document_id=:incoming,
+                basis_manual_requisites=:manual
+            WHERE workspace_id=:workspace
+        """), {"code": code, "incoming": incoming_id, "manual": manual,
+               "workspace": workspace_id})
+    return {"workspace_id": workspace_id, "basis_type_code": code,
+            "basis_incoming_document_id": incoming_id, "basis_manual_requisites": manual}
 
 
 @router.post("/{workspace_id}/preparer")

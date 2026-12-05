@@ -20,7 +20,6 @@ def list_journal(
     status: str | None = None,
     submitting_org_unit_id: int | None = None,
     scope_unit_ids: list[int] | None = None,
-    viewer_user_id: int | None = None,
     include_documents: bool = True,
     limit: int = 50,
     offset: int = 0,
@@ -49,7 +48,6 @@ def list_journal(
         "offset": safe_offset,
         "date_from": date_from,
         "date_to": date_to,
-        "viewer_user_id": viewer_user_id,
     }
     if scope_unit_ids is not None:
         params["scope_unit_ids"] = [int(value) for value in scope_unit_ids]
@@ -57,40 +55,17 @@ def list_journal(
         params["submitting_org_unit_id"] = int(submitting_org_unit_id)
 
     branches: list[str] = []
-    with engine.connect() as conn:
-        audience_available = bool(conn.execute(text(
-            "SELECT to_regclass('public.operational_order_audience_entries') IS NOT NULL"
-        )).scalar())
-    hidden = "FALSE"
-    if audience_available:
-        hidden = """
-            EXISTS (SELECT 1 FROM public.operational_order_audience_entries ae
-                    WHERE ae.document_id=d.id AND ae.audience_type IN ('UNIT_HEADS','NAMED')
-                      AND ae.revoked_at IS NULL AND (ae.expires_at IS NULL OR ae.expires_at>now()))
-            AND NOT EXISTS (SELECT 1 FROM public.operational_order_audience_entries ae
-                            WHERE ae.document_id=d.id AND ae.audience_type IN ('ALL_ORG','UNIT_EMPLOYEES')
-                              AND ae.revoked_at IS NULL AND (ae.expires_at IS NULL OR ae.expires_at>now()))
-            AND NOT EXISTS (
-                SELECT 1 FROM public.access_grants g JOIN public.access_roles ar
-                  ON ar.access_role_id=g.access_role_id
-                WHERE g.target_type='USER' AND g.target_id=:viewer_user_id
-                  AND ar.code='OPERATIONAL_ORDERS_OFFICIAL_CONTENT_SERVICE_READ' AND ar.is_active
-                  AND g.resource_key='operational-orders/workspace/' || d.workspace_id || '/official-content'
-                  AND g.scope_type='ORG_UNIT' AND g.scope_id=w.submitting_org_unit_id
-                  AND g.include_subtree=FALSE AND g.active_flag=TRUE AND g.revoked_at IS NULL
-                  AND g.starts_at<=now() AND (g.ends_at IS NULL OR g.ends_at>now()))
-        """
     if include_documents and normalized_source != "ARCHIVE" and normalized_status != "CONFIRMED":
-        document_where = ["d.document_kind = 'OPERATIONAL_ORDER'"]
+        document_where = ["d.document_kind = 'OPERATIONAL_ORDER'", "d.deleted_at IS NULL"]
         if scope_unit_ids is not None:
             document_where.append("w.submitting_org_unit_id = ANY(:scope_unit_ids)")
         if submitting_org_unit_id is not None:
             document_where.append("w.submitting_org_unit_id = :submitting_org_unit_id")
         branches.append(f"""
             SELECT 'SYSTEM'::text AS source, d.id AS record_id,
-                   CASE WHEN {hidden} THEN NULL ELSE d.registration_number END AS order_number,
-                   CASE WHEN {hidden} THEN NULL ELSE d.registration_date END AS order_date,
-                   CASE WHEN {hidden} THEN NULL ELSE title.official_text END AS title,
+                   d.registration_number AS order_number,
+                   d.registration_date AS order_date,
+                   title.official_text AS title,
                    d.status, w.submitting_org_unit_id, d.created_at
             FROM public.operational_order_documents d
             JOIN public.operational_order_draft_workspaces w ON w.workspace_id = d.workspace_id

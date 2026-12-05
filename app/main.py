@@ -39,6 +39,7 @@ from app.directory.employee_onboarding_internal_routes import router as onboardi
 from app.services.regular_tasks_public_router import router as regular_tasks_public_router
 from app.api.regular_tasks import router as regular_tasks_router  # /regular-task-runs, /regular-task-runs/{run_id}/items, /import-xlsx
 from app.api.admin_router import router as admin_router
+from app.api.manual_batch_delete_routes import router as manual_batch_delete_router
 from app.api.personnel_admin_router import router as personnel_admin_router
 from app.api.personnel_settings_router import router as personnel_settings_router
 from app.api.personnel_migration_router import router as personnel_migration_router
@@ -147,6 +148,7 @@ app.include_router(regular_tasks_router)  # /regular-task-runs, /import-xlsx
 
 # ADR-042 Phase B4 — sysadmin API (privileged guard, no enforcement)
 app.include_router(admin_router)
+app.include_router(manual_batch_delete_router)
 # ADR-043 Phase C4.1 — personnel lifecycle API
 app.include_router(personnel_admin_router)
 app.include_router(personnel_settings_router)
@@ -194,6 +196,18 @@ app.include_router(internal_memo_diagnostics_router)
 # -----------------------
 app.include_router(internal_regular_tasks_router)
 app.include_router(onboarding_internal_router)
+
+
+@app.on_event("startup")
+def _start_manual_batch_delete_worker() -> None:
+    from app.services.manual_batch_delete_service import start_worker
+    start_worker()
+
+
+@app.on_event("shutdown")
+def _stop_manual_batch_delete_worker() -> None:
+    from app.services.manual_batch_delete_service import stop_worker
+    stop_worker()
 
 
 # -----------------------

@@ -6,6 +6,7 @@ import {
   createDirectProject, getDirectProjectOptions, searchDirectProjectPreparers,
   type DirectProjectOptions,
 } from "@/app/directory/operational-orders/_lib/memoOrderApi";
+import { SERVICE_DOCUMENT_BASES } from "@/lib/serviceDocumentBases";
 
 type Person = { user_id: number; name: string; position_name: string };
 
@@ -15,6 +16,8 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
   const [title, setTitle] = useState("");
   const [unitId, setUnitId] = useState("");
   const [basis, setBasis] = useState("none");
+  const [basisTypeCode, setBasisTypeCode] = useState("");
+  const [manualRequisites, setManualRequisites] = useState("");
   const [preparer, setPreparer] = useState<Person | null>(null);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Person[]>([]);
@@ -72,8 +75,11 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
       form.append("unit_id", unitId);
       if (preparer) form.append("preparer_user_id", String(preparer.user_id));
       const [kind, id] = basis.split(":");
+      if (basisTypeCode) form.append("basis_type_code", basisTypeCode);
       form.append("basis_kind", kind);
-      if (id) form.append("basis_id", id);
+      if (id && (kind === "memo" || kind === "task")) form.append("basis_id", id);
+      if (id && kind === "incoming") form.append("basis_incoming_document_id", id);
+      if (kind === "manual") form.append("basis_manual_requisites", manualRequisites.trim());
       for (const [key, file] of Object.entries(files)) if (file) form.append(key, file);
       const result = await createDirectProject(form);
       setSuccess(`Черновик № ${result.workspace_id} сохранён. Открываем карточку…`);
@@ -126,13 +132,43 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
         </div>}
         {preparer && <button type="button" className="mt-1 text-blue-700 underline" onClick={() => setPreparer(null)}>Назначить себя</button>}
       </div>
-      <label className="block">Основание · необязательно
-        <select value={basis} onChange={event => setBasis(event.target.value)} className="mt-1 w-full rounded border p-2 dark:bg-zinc-900">
-          <option value="none">Без записки и поручения</option>
-          {options.memos.map(memo => <option key={`memo-${memo.id}`} value={`memo:${memo.id}`}>Записка № {memo.id} · {memo.subject}</option>)}
-          {options.tasks.map(task => <option key={`task-${task.id}`} value={`task:${task.id}`}>Поручение № {task.id} · {task.instruction}</option>)}
-        </select>
-      </label>
+      <fieldset className="space-y-3 rounded border p-3 dark:border-zinc-700">
+        <legend className="px-1 font-semibold">Материалы и основание</legend>
+        <label className="block">Вид основания
+          <select value={basisTypeCode} onChange={event => {
+            const code = event.target.value;
+            setBasisTypeCode(code);
+            if (!code || (basis.startsWith("memo:") && code !== "SERVICE_MEMO") ||
+                (basis.startsWith("task:") && code !== "WRITTEN_INSTRUCTION")) setBasis("none");
+          }} className="mt-1 w-full rounded border p-2 dark:bg-zinc-900">
+            <option value="">Не выбрано</option>
+            {SERVICE_DOCUMENT_BASES.map(item => <option key={item.code} value={item.code}>{item.title}</option>)}
+          </select>
+        </label>
+        <label className="block">Документ основания
+          <select value={basis} onChange={event => {
+            const value = event.target.value;
+            setBasis(value);
+            if (value.startsWith("memo:")) setBasisTypeCode("SERVICE_MEMO");
+            if (value.startsWith("task:")) setBasisTypeCode("WRITTEN_INSTRUCTION");
+            if (value.startsWith("incoming:") && !basisTypeCode) setBasisTypeCode("INCOMING_DOCUMENT");
+            if (value === "none") setBasisTypeCode("");
+          }} className="mt-1 w-full rounded border p-2 dark:bg-zinc-900">
+            <option value="none">Выберите документ или укажите реквизиты вручную</option>
+            {options.memos.map(memo => <option key={`memo-${memo.id}`} value={`memo:${memo.id}`}>Записка № {memo.id} · {memo.subject}</option>)}
+            {options.tasks.map(task => <option key={`task-${task.id}`} value={`task:${task.id}`}>Поручение № {task.id} · {task.instruction}</option>)}
+            {(options.incoming_documents ?? []).map(item => <option key={`incoming-${item.incoming_document_id}`} value={`incoming:${item.incoming_document_id}`}>
+              Входящий документ {item.registration_number}{item.summary ? ` · ${item.summary}` : ""}
+            </option>)}
+            <option value="manual">Указать реквизиты вручную</option>
+          </select>
+        </label>
+        {basis === "manual" && <label className="block">Реквизиты основания
+          <textarea required maxLength={2000} value={manualRequisites} onChange={event => setManualRequisites(event.target.value)}
+            placeholder="Номер, дата и наименование документа" className="mt-1 w-full rounded border p-2 dark:bg-zinc-900" />
+        </label>}
+        {basisTypeCode && basis === "none" && <p className="text-amber-800">Выберите документ основания или укажите реквизиты.</p>}
+      </fieldset>
       <fieldset className="rounded border p-3 dark:border-zinc-700">
         <legend className="px-1 font-semibold">Комплект RU/KK · можно добавить позже</legend>
         {([ ["order_file", "Приказ RU"], ["kk_order_file", "Приказ KK"],
@@ -144,7 +180,7 @@ export default function DirectOrderProjectForm({ onCancel }: { onCancel: () => v
       </fieldset>
       <p className="text-zinc-600 dark:text-zinc-300">Согласование запускается отдельно в карточке после сохранения комплекта.</p>
       <div className="flex gap-2">
-        <button type="submit" disabled={busy || !!success || !title.trim() || !unitId}
+        <button type="submit" disabled={busy || !!success || !title.trim() || !unitId || (!!basisTypeCode !== (basis !== "none")) || (basis === "manual" && !manualRequisites.trim())}
           className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50">{busy ? "Сохранение…" : "Сохранить черновик"}</button>
         <button type="button" onClick={onCancel} disabled={busy} className="rounded border px-4 py-2 disabled:opacity-50">Отмена</button>
       </div>

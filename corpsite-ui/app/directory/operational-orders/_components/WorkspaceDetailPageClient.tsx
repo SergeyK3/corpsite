@@ -22,6 +22,8 @@ import {
   validateEditorialPackage,
   validateWorkspace,
   patchBlockEffectiveText,
+  previewWorkspaceDeletion,
+  type WorkspaceDeletePreview,
 } from "../_lib/api";
 import type { MemoOrderSources } from "../_lib/api";
 import { downloadMemoOrderFile, getMemoOrderWorkflow, reviseMemoOrderMaterials } from "../_lib/memoOrderApi";
@@ -44,6 +46,7 @@ import TranslationAssignmentsSection from "./TranslationAssignmentsSection";
 import ValidationPanel from "./ValidationPanel";
 import WorkspaceProgressTimeline from "./WorkspaceProgressTimeline";
 import WorkspaceStageBadge from "./WorkspaceStageBadge";
+import WorkspaceTestOriginControl from "./WorkspaceTestOriginControl";
 import MemoOrderWorkflowSection from "./MemoOrderWorkflowSection";
 
 type Props = { workspaceId: number };
@@ -96,6 +99,7 @@ export default function WorkspaceDetailPageClient({ workspaceId }: Props) {
     replay: boolean;
     revisionRecommended: boolean;
   } | null>(null);
+  const [cleanupPreview, setCleanupPreview] = React.useState<WorkspaceDeletePreview | null>(null);
 
   const reload = React.useCallback(async () => {
     setLoading(true);
@@ -139,6 +143,15 @@ export default function WorkspaceDetailPageClient({ workspaceId }: Props) {
   React.useEffect(() => {
     void reload();
   }, [reload]);
+
+  React.useEffect(() => {
+    if (me?.role_id !== 2) return;
+    let active = true;
+    void previewWorkspaceDeletion(workspaceId).then((preview) => {
+      if (active) setCleanupPreview(preview);
+    }).catch(() => { if (active) setCleanupPreview(null); });
+    return () => { active = false; };
+  }, [me?.role_id, workspaceId]);
 
   const frozen = detail ? isWorkspaceFrozen(detail.workspace.stage) : false;
   const canOperate = detail ? canOperateWorkspace(me, detail.workspace.record_creator_user_id) : false;
@@ -259,6 +272,15 @@ export default function WorkspaceDetailPageClient({ workspaceId }: Props) {
 
       <ErrorBanner message={error} />
       <SuccessBanner message={toast} />
+
+      {me?.role_id === 2 && cleanupPreview ? <section className="rounded-xl border p-4 text-sm dark:border-zinc-800" data-testid="oo-workspace-test-origin-section">
+        <h3 className="font-semibold">Тестовое происхождение</h3>
+        {cleanupPreview.blockers.length ? <ul className="mt-2 list-disc pl-5 text-amber-700">
+          {cleanupPreview.blockers.map((blocker) => <li key={blocker.code}>{blocker.message}</li>)}
+        </ul> : <p className="mt-2">Проект готов к пакетному удалению.</p>}
+        <WorkspaceTestOriginControl workspaceId={workspaceId} title={cleanupPreview.title || ws.proposed_title || `Проект ID ${workspaceId}`}
+          preview={cleanupPreview} onMarked={(updated) => setCleanupPreview(updated)} />
+      </section> : null}
 
       <WorkspaceProgressTimeline steps={timeline} />
 

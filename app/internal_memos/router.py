@@ -11,6 +11,8 @@ from sqlalchemy import text
 
 from app.auth import get_current_user
 from app.db.engine import engine
+from app.incoming_information.application.query_service import get_incoming_document_detail
+from app.incoming_information.domain.errors import IncomingDocumentForbiddenError, IncomingDocumentNotFoundError
 from app.internal_memos.attachments import DOCX_CONTENT_TYPE, file_bytes, metadata as attachment_metadata, read_docx, store as store_attachment
 
 router = APIRouter(prefix="/api/internal-memos", tags=["internal-memos"])
@@ -22,6 +24,7 @@ class MemoCreateIn(BaseModel):
     body: str = Field(min_length=1, max_length=20000)
     parent_memo_id: int | None = Field(default=None, ge=1)
     author_assignment_id: int | None = Field(default=None, ge=1)
+    incoming_document_id: int | None = Field(default=None, ge=1)
 
     @field_validator("subject", "body")
     @classmethod
@@ -99,7 +102,14 @@ def _can_read(conn, memo: dict[str, Any], user_id: int) -> bool:
     """), {"id": memo["id"], "user": user_id}).first())
 
 
-def _detail(conn, memo: dict[str, Any], user_id: int) -> dict[str, Any]:
+def _readable_incoming(conn, incoming_document_id: int, user: dict[str, Any]):
+    try:
+        return get_incoming_document_detail(conn, user=user, incoming_document_id=incoming_document_id)
+    except (IncomingDocumentForbiddenError, IncomingDocumentNotFoundError):
+        return None
+
+
+def _detail(conn, memo: dict[str, Any], user_id: int, user: dict[str, Any] | None = None) -> dict[str, Any]:
     if not _can_read(conn, memo, user_id):
         raise HTTPException(403, "Memo is outside your route")
     result = {
@@ -113,10 +123,16 @@ def _detail(conn, memo: dict[str, Any], user_id: int) -> dict[str, Any]:
         "recipient_position": memo["recipient_position_snapshot"],
         "created_at": memo["created_at"], "submitted_at": memo["submitted_at"],
         "parent_memo_id": memo["parent_memo_id"], "version": memo["version"],
+        "incoming_document_id": None,
         "can_submit": memo["status"] == "DRAFT" and memo["author_user_id"] == user_id,
         "can_link": memo["status"] == "SUBMITTED" and user_id in (memo["author_user_id"], memo["recipient_user_id"]),
         "attachment": attachment_metadata(conn, int(memo["id"])),
     }
+    if memo.get("incoming_document_id") is not None and user is not None:
+        source = _readable_incoming(conn, int(memo["incoming_document_id"]), user)
+        if source is not None:
+            result["incoming_document_id"] = source.incoming_document_id
+            result["incoming_registration_number"] = source.registration_number
     if memo["parent_memo_id"] is not None:
         parent = _memo(conn, memo["parent_memo_id"])
         if _can_read(conn, parent, user_id):
@@ -179,29 +195,41 @@ def create_memo(body: MemoCreateIn, response: Response,
     if actor == body.recipient_user_id:
         raise HTTPException(422, "Author and recipient must differ")
     with engine.begin() as conn:
-        memo_id = _create_memo(conn, body, actor)
-        return _detail(conn, _memo(conn, memo_id), actor)
+        memo_id = _create_memo(conn, body, actor, user)
+        return _detail(conn, _memo(conn, memo_id), actor, user)
 
 
 def _create_memo(conn, body: MemoCreateIn, actor: int,
+                 user: dict[str, Any],
                  attachment: tuple[str, bytes, str] | None = None) -> int:
     if actor == body.recipient_user_id:
         raise HTTPException(422, "Author and recipient must differ")
     author = _author_assignment(conn, actor, body.author_assignment_id)
     recipient = _recipient(conn, body.recipient_user_id)
+    incoming_document_id = body.incoming_document_id
     if body.parent_memo_id is not None:
         parent = _memo(conn, body.parent_memo_id)
         if parent["status"] != "SUBMITTED" or actor not in (parent["author_user_id"], parent["recipient_user_id"]):
             raise HTTPException(403, "Linked memo must be a submitted memo in your route")
+        parent_source_id = parent.get("incoming_document_id")
+        if incoming_document_id is not None and parent_source_id is not None and incoming_document_id != parent_source_id:
+            raise HTTPException(422, "Linked memo must keep its parent's incoming letter")
+        incoming_document_id = incoming_document_id or parent_source_id
+    if incoming_document_id is not None:
+        source = _readable_incoming(conn, int(incoming_document_id), user)
+        if source is None:
+            raise HTTPException(403, "Incoming letter is unavailable")
+        if source.document_type_code != "LETTER":
+            raise HTTPException(422, "Source must be an incoming letter")
     memo_id = int(conn.execute(text("""
         INSERT INTO public.internal_memos
           (author_user_id,author_employee_id,author_person_id,author_assignment_id,
            author_name_snapshot,author_position_snapshot,author_unit_snapshot,
            recipient_user_id,recipient_name_snapshot,recipient_position_snapshot,
-           subject,body,parent_memo_id)
+           subject,body,parent_memo_id,incoming_document_id)
         VALUES (:author_user,:employee,:person,:assignment,:author_name,:author_position,
                 :author_unit,:recipient_user,:recipient_name,:recipient_position,
-                :subject,:body,:parent)
+                :subject,:body,:parent,:incoming_document_id)
         RETURNING id
     """), {
         "author_user": actor, "employee": author["employee_id"],
@@ -210,6 +238,7 @@ def _create_memo(conn, body: MemoCreateIn, actor: int,
         "author_unit": author["unit_name"], "recipient_user": body.recipient_user_id,
         "recipient_name": recipient["full_name"], "recipient_position": recipient["position_name"],
         "subject": body.subject, "body": body.body, "parent": body.parent_memo_id,
+        "incoming_document_id": incoming_document_id,
     }).scalar_one())
     if attachment is not None:
         store_attachment(conn, memo_id, attachment)
@@ -218,6 +247,7 @@ def _create_memo(conn, body: MemoCreateIn, actor: int,
         VALUES (:id,'CREATED',:actor,CAST(:details AS jsonb))
     """), {"id": memo_id, "actor": actor,
            "details": json.dumps({"parent_memo_id": body.parent_memo_id,
+                                  "incoming_document_id": incoming_document_id,
                                   "attachment_sha256": attachment[2] if attachment else None})})
     return memo_id
 
@@ -227,17 +257,19 @@ async def create_memo_with_attachment(response: Response,
                                       recipient_user_id: int = Form(...),
                                       subject: str = Form(...), body: str = Form(...),
                                       parent_memo_id: int | None = Form(default=None),
+                                      incoming_document_id: int | None = Form(default=None),
                                       author_assignment_id: int | None = Form(default=None),
                                       file: UploadFile = File(...),
                                       user: dict[str, Any] = Depends(get_current_user)):
     _no_store(response)
     memo = MemoCreateIn(recipient_user_id=recipient_user_id, subject=subject, body=body,
-                        parent_memo_id=parent_memo_id, author_assignment_id=author_assignment_id)
+                        parent_memo_id=parent_memo_id, author_assignment_id=author_assignment_id,
+                        incoming_document_id=incoming_document_id)
     attachment = await read_docx(file)
     actor = _uid(user)
     with engine.begin() as conn:
-        memo_id = _create_memo(conn, memo, actor, attachment)
-        return _detail(conn, _memo(conn, memo_id), actor)
+        memo_id = _create_memo(conn, memo, actor, user, attachment)
+        return _detail(conn, _memo(conn, memo_id), actor, user)
 
 
 @router.get("/{memo_id}")
@@ -245,7 +277,24 @@ def get_memo(memo_id: int, response: Response,
              user: dict[str, Any] = Depends(get_current_user)):
     _no_store(response)
     with engine.connect() as conn:
-        return _detail(conn, _memo(conn, memo_id), _uid(user))
+        return _detail(conn, _memo(conn, memo_id), _uid(user), user)
+
+
+@router.get("/by-incoming/{incoming_document_id}")
+def list_memos_for_incoming(incoming_document_id: int, response: Response,
+                            user: dict[str, Any] = Depends(get_current_user)):
+    _no_store(response)
+    with engine.connect() as conn:
+        if _readable_incoming(conn, incoming_document_id, user) is None:
+            raise HTTPException(403, "Incoming letter is unavailable")
+        rows = conn.execute(text("""
+            SELECT id, subject, status, author_user_id, recipient_user_id,
+                   author_name_snapshot AS author_name,
+                   recipient_name_snapshot AS recipient_name, created_at
+            FROM public.internal_memos WHERE incoming_document_id=:id
+            ORDER BY created_at DESC, id DESC
+        """), {"id": incoming_document_id}).mappings()
+        return {"items": [dict(row) for row in rows if _can_read(conn, dict(row), _uid(user))]}
 
 
 @router.put("/{memo_id}/attachment")
@@ -262,7 +311,7 @@ async def replace_memo_attachment(memo_id: int, response: Response,
         store_attachment(conn, memo_id, attachment)
         conn.execute(text("UPDATE public.internal_memos SET version=version+1,updated_at=now() WHERE id=:id"),
                      {"id": memo_id})
-        return _detail(conn, _memo(conn, memo_id), actor)
+        return _detail(conn, _memo(conn, memo_id), actor, user)
 
 
 @router.delete("/{memo_id}/attachment")
@@ -279,7 +328,7 @@ def remove_memo_attachment(memo_id: int, response: Response,
         if deleted:
             conn.execute(text("UPDATE public.internal_memos SET version=version+1,updated_at=now() WHERE id=:id"),
                          {"id": memo_id})
-        return _detail(conn, _memo(conn, memo_id), actor)
+        return _detail(conn, _memo(conn, memo_id), actor, user)
 
 
 @router.get("/{memo_id}/attachment/file")
@@ -307,7 +356,7 @@ def submit_memo(memo_id: int, response: Response,
         if memo["author_user_id"] != actor:
             raise HTTPException(403, "Only the author may submit this memo")
         if memo["status"] == "SUBMITTED":
-            return _detail(conn, memo, actor)
+            return _detail(conn, memo, actor, user)
         # Recheck the recipient at send time. A draft cannot enter an inactive inbox.
         _recipient(conn, memo["recipient_user_id"])
         conn.execute(text("""
@@ -326,4 +375,4 @@ def submit_memo(memo_id: int, response: Response,
             """), {"parent": memo["parent_memo_id"], "actor": actor,
                    "details": json.dumps({"successor_id": memo_id,
                                           "recipient_user_id": memo["recipient_user_id"]})})
-        return _detail(conn, _memo(conn, memo_id), actor)
+        return _detail(conn, _memo(conn, memo_id), actor, user)

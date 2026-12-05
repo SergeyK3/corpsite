@@ -363,12 +363,16 @@ export type ArchiveReviewStats = {
 export type ArchiveReviewRow = {
   row_id: number;
   excel_row: number;
+  source_file_id?: number | null;
+  source_excel_order_id?: number | null;
   archive_section: string;
   file_name: string;
   source_status: string;
   initial_review_state: ArchiveInitialReviewState;
   order_number: string | null;
   order_date: string | null;
+  clarified_order_number?: string | null;
+  clarified_order_date?: string | null;
   subject: string;
   relative_path: string;
   duplicate_sha: boolean;
@@ -388,6 +392,44 @@ export type ArchiveReviewDetail = ArchiveReviewRow & {
   confirmed_subject: string | null;
   review_comment: string | null;
   return_history: ArchiveReviewReturnHistory[];
+  unit_links?: ArchiveUnitLink[];
+  acknowledgements?: ArchiveAcknowledgement[];
+  controls?: ArchiveControl[];
+};
+
+export type ArchiveUnitLink = {
+  archive_code: string;
+  archive_name: string;
+  unit_id: number | null;
+  system_code: string | null;
+  system_name: string | null;
+  origin: string;
+  comment: string | null;
+};
+
+export type ArchiveAcknowledgement = {
+  source_record_id: number;
+  person_name: string | null;
+  position_name: string | null;
+  role_name: string | null;
+  fact_text: string | null;
+  acknowledged_on: string | null;
+  source_text: string | null;
+  archive_code: string | null;
+  needs_review: string | null;
+  note: string | null;
+};
+
+export type ArchiveControl = {
+  source_record_id: number;
+  controller_position: string | null;
+  controller_name: string | null;
+  periodicity_text: string | null;
+  next_due_on: string | null;
+  reporting_form: string | null;
+  last_checked_on: string | null;
+  last_result: string | null;
+  note: string | null;
 };
 
 export type ArchiveReviewReturnHistory = {
@@ -414,6 +456,8 @@ export type ArchiveReviewUpdate = {
   confirmed_document_type?: string | null;
   confirmed_order_number?: string | null;
   confirmed_order_date?: string | null;
+  clarified_order_number?: string | null;
+  clarified_order_date?: string | null;
   confirmed_subject?: string | null;
   review_comment?: string | null;
 };

@@ -57,6 +57,37 @@ def _excel_row_expression(alias: str = "r") -> str:
     )
 
 
+def _duplicate_file_predicate() -> str:
+    return (
+        "(r.review_outcome IS DISTINCT FROM 'DUPLICATE' AND "
+        "EXISTS (SELECT 1 FROM public.operational_order_import_rows duplicate "
+        "WHERE duplicate.batch_id = r.batch_id "
+        "AND duplicate.file_sha256 = r.file_sha256 AND duplicate.id <> r.id "
+        "AND duplicate.review_outcome IS DISTINCT FROM 'DUPLICATE' "
+        "AND (r.source_file_id IS NULL OR duplicate.source_file_id IS DISTINCT FROM r.source_file_id "
+        "OR duplicate.relative_path <> r.relative_path)))"
+    )
+
+
+def _repeated_298_predicate() -> str:
+    return (
+        "(r.source_order_number = '298-ө' "
+        "AND r.review_outcome IS DISTINCT FROM 'DUPLICATE' "
+        "AND EXISTS (SELECT 1 FROM public.operational_order_import_rows duplicate "
+        "WHERE duplicate.batch_id = r.batch_id AND duplicate.id <> r.id "
+        "AND duplicate.source_order_number = r.source_order_number "
+        "AND duplicate.review_outcome IS DISTINCT FROM 'DUPLICATE'))"
+    )
+
+
+def _effective_initial_review_state(alias: str = "r") -> str:
+    return (
+        f"CASE WHEN {alias}.initial_review_state = 'REQUISITES_PRECONFIRMED' "
+        f"AND ({alias}.source_order_number IS NULL OR {alias}.source_order_date IS NULL) "
+        f"THEN 'NEEDS_REQUISITES' ELSE {alias}.initial_review_state END"
+    )
+
+
 def list_latest_archive_review(
     *,
     search: str | None = None,
@@ -100,11 +131,11 @@ def list_latest_archive_review(
         batch_id = int(batch["batch_id"])
         state_rows = conn.execute(
             text(
-                """
-                SELECT initial_review_state, COUNT(1) AS count
-                FROM public.operational_order_import_rows
-                WHERE batch_id = :batch_id
-                GROUP BY initial_review_state
+                f"""
+                SELECT {_effective_initial_review_state()} AS initial_review_state, COUNT(1) AS count
+                FROM public.operational_order_import_rows r
+                WHERE r.batch_id = :batch_id
+                GROUP BY {_effective_initial_review_state()}
                 """
             ),
             {"batch_id": batch_id},
@@ -175,7 +206,7 @@ def list_latest_archive_review(
             )
             params["search"] = f"%{escaped}%"
         if initial_review_state:
-            clauses.append("r.initial_review_state = :initial_review_state")
+            clauses.append(f"{_effective_initial_review_state()} = :initial_review_state")
             params["initial_review_state"] = initial_review_state
         if review_outcome == "WORK_QUEUE":
             clauses.append("(r.review_outcome IS NULL OR r.review_outcome = 'NEEDS_CLARIFICATION')")
@@ -189,11 +220,7 @@ def list_latest_archive_review(
             params["archive_section"] = archive_section
         if only_missing_requisites:
             clauses.append("(r.source_order_number IS NULL OR r.source_order_date IS NULL)")
-        duplicate_predicate = (
-            "EXISTS (SELECT 1 FROM public.operational_order_import_rows duplicate "
-            "WHERE duplicate.batch_id = r.batch_id "
-            "AND duplicate.file_sha256 = r.file_sha256 AND duplicate.id <> r.id)"
-        )
+        duplicate_predicate = _duplicate_file_predicate()
         if only_duplicate_sha:
             clauses.append(duplicate_predicate)
         if only_order_298:
@@ -208,16 +235,20 @@ def list_latest_archive_review(
                 SELECT
                     r.id AS row_id,
                     {excel_row_sql} AS excel_row,
+                    r.source_file_id,
+                    r.source_excel_order_id,
                     r.archive_section,
                     r.source_filename AS file_name,
                     r.source_status,
-                    r.initial_review_state,
+                    {_effective_initial_review_state()} AS initial_review_state,
                     r.source_order_number AS order_number,
                     r.source_order_date AS order_date,
+                    r.clarified_order_number,
+                    r.clarified_order_date,
                     r.source_event_type AS subject,
                     r.relative_path,
                     {duplicate_predicate} AS duplicate_sha,
-                    COALESCE(r.source_order_number = '298-ө', FALSE) AS repeated_298,
+                    {_repeated_298_predicate()} AS repeated_298,
                     r.official_document_id,
                     r.review_outcome,
                     COALESCE(NULLIF(BTRIM(reviewer.full_name), ''), NULLIF(BTRIM(reviewer.login), ''))
@@ -294,6 +325,8 @@ def save_archive_review(
     confirmed_document_type: str | None = None,
     confirmed_order_number: str | None = None,
     confirmed_order_date: object = None,
+    clarified_order_number: str | None = None,
+    clarified_order_date: object = None,
     confirmed_subject: str | None = None,
     review_comment: str | None = None,
 ) -> dict[str, Any]:
@@ -302,6 +335,7 @@ def save_archive_review(
         raise OperationalOrderValidationError("Unsupported archive review outcome.")
     document_type = _normalized_text(confirmed_document_type, max_length=200)
     order_number = _normalized_text(confirmed_order_number, max_length=100)
+    clarified_number = _normalized_text(clarified_order_number, max_length=100)
     subject = _normalized_text(confirmed_subject, max_length=1000)
     comment = _normalized_text(review_comment, max_length=2000)
     if outcome == "CONFIRMED" and not all((document_type, order_number, confirmed_order_date, subject)):
@@ -310,6 +344,14 @@ def save_archive_review(
         )
     if outcome == "CONFIRMED":
         confirmed_order_date = _validated_confirmed_order_date(confirmed_order_date)
+    if outcome == "NEEDS_CLARIFICATION":
+        clarified_order_date = (
+            _validated_confirmed_order_date(clarified_order_date)
+            if clarified_order_date is not None else None
+        )
+    else:
+        clarified_number = None
+        clarified_order_date = None
     if outcome != "CONFIRMED" and not comment:
         raise OperationalOrderValidationError("Review comment is required for this outcome.")
     if outcome != "CONFIRMED":
@@ -326,6 +368,8 @@ def save_archive_review(
                 SET confirmed_document_type = :confirmed_document_type,
                     confirmed_order_number = :confirmed_order_number,
                     confirmed_order_date = :confirmed_order_date,
+                    clarified_order_number = :clarified_order_number,
+                    clarified_order_date = :clarified_order_date,
                     confirmed_subject = :confirmed_subject,
                     review_outcome = :review_outcome,
                     review_comment = :review_comment,
@@ -339,7 +383,7 @@ def save_archive_review(
                       OR (
                           review_outcome = 'NEEDS_CLARIFICATION'
                           AND :review_outcome IN (
-                              'CONFIRMED', 'DRAFT_ORDER', 'ORDER_ANNEX',
+                              'NEEDS_CLARIFICATION', 'CONFIRMED', 'DRAFT_ORDER', 'ORDER_ANNEX',
                               'SUPPORTING_DOCUMENT', 'DUPLICATE', 'NOT_AN_ORDER'
                           )
                       )
@@ -355,6 +399,8 @@ def save_archive_review(
                 "confirmed_document_type": document_type,
                 "confirmed_order_number": order_number,
                 "confirmed_order_date": confirmed_order_date,
+                "clarified_order_number": clarified_number,
+                "clarified_order_date": clarified_order_date,
                 "confirmed_subject": subject,
                 "review_comment": comment,
             },
@@ -496,27 +542,27 @@ def _validated_confirmed_order_date(value: object) -> date:
 
 
 def _fetch_archive_review_row(conn, *, row_id: int) -> dict[str, Any] | None:
-    duplicate_predicate = (
-        "EXISTS (SELECT 1 FROM public.operational_order_import_rows duplicate "
-        "WHERE duplicate.batch_id = r.batch_id "
-        "AND duplicate.file_sha256 = r.file_sha256 AND duplicate.id <> r.id)"
-    )
+    duplicate_predicate = _duplicate_file_predicate()
     row = conn.execute(
         text(
             f"""
             SELECT r.id AS row_id,
                    {_excel_row_expression()} AS excel_row,
+                   r.source_file_id,
+                   r.source_excel_order_id,
                    r.archive_section,
                    r.source_filename AS file_name,
                    r.source_document_type,
                    r.source_status,
-                   r.initial_review_state,
+                   {_effective_initial_review_state()} AS initial_review_state,
                    r.source_order_number AS order_number,
                    r.source_order_date AS order_date,
+                   r.clarified_order_number,
+                   r.clarified_order_date,
                    r.source_event_type AS subject,
                    r.relative_path,
                    {duplicate_predicate} AS duplicate_sha,
-                   COALESCE(r.source_order_number = '298-ө', FALSE) AS repeated_298,
+                   {_repeated_298_predicate()} AS repeated_298,
                    r.official_document_id,
                    r.confirmed_document_type,
                    r.confirmed_order_number,
@@ -553,6 +599,28 @@ def _fetch_archive_review_row(conn, *, row_id: int) -> dict[str, Any] | None:
         """),
         {"row_id": int(row_id)},
     ).mappings().all()]
+    if conn.execute(text("SELECT to_regclass('public.operational_order_archive_unit_links')")).scalar() is not None:
+        result["unit_links"] = [dict(entry) for entry in conn.execute(text("""
+            SELECT l.archive_code, l.archive_name, l.unit_id, u.code AS system_code,
+                   u.name AS system_name, l.origin, l.comment
+            FROM public.operational_order_archive_unit_links l
+            LEFT JOIN public.org_units u ON u.unit_id=l.unit_id
+            WHERE l.import_row_id=:row_id ORDER BY l.id
+        """), {"row_id": int(row_id)}).mappings().all()]
+        result["acknowledgements"] = [dict(entry) for entry in conn.execute(text("""
+            SELECT source_record_id, person_name, position_name, role_name,
+                   fact_text, acknowledged_on, source_text, archive_code, needs_review, note
+            FROM public.operational_order_archive_acknowledgements
+            WHERE import_row_id=:row_id ORDER BY source_record_id
+        """), {"row_id": int(row_id)}).mappings().all()]
+        result["controls"] = [dict(entry) for entry in conn.execute(text("""
+            SELECT source_record_id, controller_position, controller_name, periodicity_text,
+                   next_due_on, reporting_form, last_checked_on, last_result, note
+            FROM public.operational_order_archive_controls
+            WHERE import_row_id=:row_id ORDER BY source_record_id
+        """), {"row_id": int(row_id)}).mappings().all()]
+    else:
+        result.update(unit_links=[], acknowledgements=[], controls=[])
     return result
 
 
@@ -560,14 +628,9 @@ def _problem_excel_rows(conn, *, batch_id: int, duplicate_sha: bool = False, ord
     clauses = ["r.batch_id = :batch_id", "r.source_row_number ~ '^[0-9]+$'"]
     params: dict[str, Any] = {"batch_id": int(batch_id)}
     if duplicate_sha:
-        clauses.append(
-            "EXISTS (SELECT 1 FROM public.operational_order_import_rows duplicate "
-            "WHERE duplicate.batch_id = r.batch_id "
-            "AND duplicate.file_sha256 = r.file_sha256 AND duplicate.id <> r.id)"
-        )
+        clauses.append(_duplicate_file_predicate())
     if order_298:
-        clauses.append("r.source_order_number = :order_298")
-        params["order_298"] = "298-ө"
+        clauses.append(_repeated_298_predicate())
     values = conn.execute(
         text(
             f"""

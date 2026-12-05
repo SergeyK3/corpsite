@@ -12,6 +12,7 @@ import {
   incomingInformationErrorStatus,
 } from "../_lib/api.client";
 import type { IncomingDocumentDetail } from "../_lib/types";
+import LinkedMemos from "./LinkedMemos";
 
 export function parseIncomingDocumentId(value: string): number | null {
   if (!/^\d+$/.test(value)) return null;
@@ -210,7 +211,8 @@ export default function IncomingDocumentDetailPageClient({ documentId }: { docum
           </button>
         </div>
       ) : document ? (
-        <DetailCard document={document} />
+        <><DetailCard document={document} />
+          {document.document_type_code === "LETTER" && <LinkedMemos incomingDocumentId={document.incoming_document_id} />}</>
       ) : null}
     </div>
   );

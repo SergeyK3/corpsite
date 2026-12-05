@@ -393,6 +393,7 @@ def create_draft_workspace(
             proposed_signer_display_name=body.proposed_signer.display_name if body.proposed_signer else None,
             source_language=body.source_language,
             required_locales=body.required_locales,
+            test_record=body.test_record,
         )
         return mappers.to_detail_out(detail)
     except Exception as exc:
@@ -401,6 +402,7 @@ def create_draft_workspace(
 
 @router.get("/draft-workspaces", response_model=DraftWorkspaceListOut)
 def list_draft_workspaces(
+    q: str | None = Query(default=None),
     stage: str | None = Query(default=None),
     submitting_org_unit_id: int | None = Query(default=None),
     record_creator_user_id: int | None = Query(default=None),
@@ -422,6 +424,7 @@ def list_draft_workspaces(
     try:
         result = call_service(
             svc.list_workspaces,
+            q=q,
             stage=stage,
             submitting_org_unit_id=submitting_org_unit_id,
             record_creator_user_id=creator_filter,

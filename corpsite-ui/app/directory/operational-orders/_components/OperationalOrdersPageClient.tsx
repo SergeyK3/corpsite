@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { getActiveManualBatchDeleteJob, getManualBatchDeleteJobByKey, type ManualBatchDeleteJob } from "@/lib/manualBatchDeleteApi.client";
 import ExportExcelButton from "@/components/ExportExcelButton";
 import { allExportPages, type ExcelTable } from "@/lib/tableExport";
 import { formatDateTime, languageCoverageLabel } from "../_lib/mappers";
@@ -17,6 +18,10 @@ import {
   listWorkspaces,
   mapOoApiError,
   OO_BASE_PATH,
+  previewOperationalOrdersPage,
+  previewWorkspacesPage,
+  type OperationalOrderDeletePreview,
+  type WorkspaceDeletePreview,
 } from "../_lib/api";
 import type { OperationalOrderJournalRow, WorkspaceSummary } from "../_lib/types";
 import { WORKSPACE_STAGE_FILTER_OPTIONS, DOCUMENT_STATUS_FILTER_OPTIONS } from "../_lib/status";
@@ -25,6 +30,11 @@ import WorkspacesTable from "./WorkspacesTable";
 import DocumentsTable from "./DocumentsTable";
 import AccessDeniedPanel from "./AccessDeniedPanel";
 import ArchiveReviewPanel from "./ArchiveReviewPanel";
+import WorkspaceBatchDeleteDialog, { type SelectedWorkspace } from "./WorkspaceBatchDeleteDialog";
+import OperationalOrderBatchDeleteDialog, { decodedOrderKey, orderKey, type SelectedOrder } from "./OperationalOrderBatchDeleteDialog";
+
+const WORKSPACE_JOB_KEY = "oo-workspace-batch-delete-key";
+const ORDER_JOB_KEY = "oo-order-batch-delete-key";
 
 type TabKey = "workspaces" | "documents" | "archive-review";
 
@@ -43,15 +53,31 @@ export default function OperationalOrdersPageClient() {
   const [authLoaded, setAuthLoaded] = React.useState(false);
   const [workspaces, setWorkspaces] = React.useState<WorkspaceSummary[]>([]);
   const [documents, setDocuments] = React.useState<OperationalOrderJournalRow[]>([]);
+  const [documentDeleteChecks, setDocumentDeleteChecks] = React.useState<Map<string, OperationalOrderDeletePreview>>(() => new Map());
+  const [workspaceDeleteChecks, setWorkspaceDeleteChecks] = React.useState<Map<number, WorkspaceDeletePreview>>(() => new Map());
   const [total, setTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const [selectedWorkspaces, setSelectedWorkspaces] = React.useState<Map<number, SelectedWorkspace>>(() => new Map());
+  const [selectedOrders, setSelectedOrders] = React.useState<Map<string, SelectedOrder>>(() => new Map());
+  const [showDeletePreview, setShowDeletePreview] = React.useState(false);
+  const [deleteJobKey, setDeleteJobKey] = React.useState<string | null>(null);
+  const [deleteJob, setDeleteJob] = React.useState<ManualBatchDeleteJob | null>(null);
+  const [showOrderDeletePreview, setShowOrderDeletePreview] = React.useState(false);
+  const [orderDeleteJobKey, setOrderDeleteJobKey] = React.useState<string | null>(null);
+  const [orderDeleteJob, setOrderDeleteJob] = React.useState<ManualBatchDeleteJob | null>(null);
   const requestSequence = React.useRef(0);
   const canReadOfficialContours = Boolean(me?.is_privileged || me?.has_operational_orders_read);
   const canReviewArchive = canReviewOperationalOrderArchive(me);
   const canReadJournal = canReadOfficialContours || canReviewArchive;
+  const canBatchDeleteWorkspaces = me?.role_id === 2;
+  const canBatchDeleteOrders = me?.role_id === 2;
 
   const stage = searchParams.get("stage") || "";
+  const workspaceQuery = searchParams.get("workspace_q") || "";
+  const workspaceOffset = Math.max(0, Number(searchParams.get("workspace_offset") || 0) || 0);
+  const [workspaceSearchInput, setWorkspaceSearchInput] = React.useState(workspaceQuery);
+  React.useEffect(() => setWorkspaceSearchInput(workspaceQuery), [workspaceQuery]);
   const docStatus = searchParams.get("doc_status") || "";
   const journalQuery = searchParams.get("q") || "";
   const journalDateFrom = searchParams.get("date_from") || "";
@@ -83,6 +109,52 @@ export default function OperationalOrdersPageClient() {
       .catch(() => setMe(null))
       .finally(() => setAuthLoaded(true));
   }, []);
+
+  React.useEffect(() => {
+    if (!canBatchDeleteWorkspaces) return;
+    const savedKey = localStorage.getItem(WORKSPACE_JOB_KEY);
+    if (savedKey) { setDeleteJobKey(savedKey); return; }
+    void getActiveManualBatchDeleteJob("operational_workspace").then((active) => {
+      if (active) setDeleteJob(active);
+    }).catch(() => undefined);
+  }, [canBatchDeleteWorkspaces]);
+
+  React.useEffect(() => {
+    if (!canBatchDeleteOrders) return;
+    const savedKey = localStorage.getItem(ORDER_JOB_KEY);
+    if (savedKey) { setOrderDeleteJobKey(savedKey); return; }
+    void getActiveManualBatchDeleteJob("operational_order").then((active) => {
+      if (active) setOrderDeleteJob(active);
+    }).catch(() => undefined);
+  }, [canBatchDeleteOrders]);
+
+  React.useEffect(() => {
+    if (!deleteJobKey || !canBatchDeleteWorkspaces) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const next = await getManualBatchDeleteJobByKey(deleteJobKey);
+        if (active) setDeleteJob(next);
+      } catch { /* A later login cannot read another administrator's job. */ }
+    };
+    void poll();
+    const timer = window.setInterval(() => { void poll(); }, 2000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [deleteJobKey, canBatchDeleteWorkspaces]);
+
+  React.useEffect(() => {
+    if (!orderDeleteJobKey || !canBatchDeleteOrders) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const next = await getManualBatchDeleteJobByKey(orderDeleteJobKey);
+        if (active) setOrderDeleteJob(next);
+      } catch { /* A later login cannot read another administrator's job. */ }
+    };
+    void poll();
+    const timer = window.setInterval(() => { void poll(); }, 2000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [orderDeleteJobKey, canBatchDeleteOrders]);
 
   React.useEffect(() => {
     if (authLoaded && me && !canReadOfficialContours && canReviewArchive && tab === "workspaces") {
@@ -122,12 +194,13 @@ export default function OperationalOrdersPageClient() {
         setWorkspaces([]);
       } else {
         const res = await listWorkspaces({
+          q: workspaceQuery || undefined,
           stage: stage || undefined,
           submitting_org_unit_id: orgFilters.org_unit_id ?? undefined,
           record_creator_user_id: scope === "mine" && me?.user_id ? me.user_id : undefined,
           promoted: promoted === "yes" ? true : promoted === "no" ? false : undefined,
-          limit: 100,
-          offset: 0,
+          limit: 50,
+          offset: workspaceOffset,
         });
         if (!isCurrent()) return;
         let items = res.items;
@@ -147,15 +220,65 @@ export default function OperationalOrdersPageClient() {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [authLoaded, canReadOfficialContours, canReadJournal, canReviewArchive, tab, stage, docStatus, journalQuery, journalDateFrom, journalDateTo, journalSource, journalOffset, scope, promoted, lang, orgFilters.org_unit_id, me?.user_id]);
+  }, [authLoaded, canReadOfficialContours, canReadJournal, canReviewArchive, tab, stage, workspaceQuery, workspaceOffset, docStatus, journalQuery, journalDateFrom, journalDateTo, journalSource, journalOffset, scope, promoted, lang, orgFilters.org_unit_id, me?.user_id]);
 
   React.useEffect(() => {
     void load();
   }, [load]);
 
+  React.useEffect(() => {
+    if (!canBatchDeleteOrders || tab !== "documents" || loading) return;
+    let active = true;
+    setDocumentDeleteChecks(new Map());
+    if (documents.length) {
+      void previewOperationalOrdersPage(documents.map((item) => ({ source: item.source, record_id: item.record_id })))
+        .then((results) => {
+          if (active) setDocumentDeleteChecks(new Map(results.map((item) => [orderKey(item.source, item.record_id), item])));
+        })
+        .catch(() => { if (active) setDocumentDeleteChecks(new Map()); });
+    }
+    return () => { active = false; };
+  }, [canBatchDeleteOrders, tab, loading, documents]);
+
+  React.useEffect(() => {
+    if (!canBatchDeleteWorkspaces || tab !== "workspaces" || loading) return;
+    let active = true;
+    setWorkspaceDeleteChecks(new Map());
+    if (workspaces.length) {
+      void previewWorkspacesPage(workspaces.map((item) => item.workspace_id))
+        .then((results) => {
+          if (active) setWorkspaceDeleteChecks(new Map(results.map((item) => [item.workspace_id, item])));
+        })
+        .catch(() => { if (active) setWorkspaceDeleteChecks(new Map()); });
+    }
+    return () => { active = false; };
+  }, [canBatchDeleteWorkspaces, tab, loading, workspaces]);
+
+  React.useEffect(() => {
+    if (deleteJob?.status !== "COMPLETED") return;
+    setSelectedWorkspaces((previous) => {
+      const next = new Map(previous);
+      deleteJob.items?.filter((item) => item.status === "DELETED").forEach((item) => next.delete(item.record_id));
+      return next;
+    });
+    void load();
+  }, [deleteJob?.job_id, deleteJob?.status, load]);
+
+  React.useEffect(() => {
+    if (orderDeleteJob?.status !== "COMPLETED") return;
+    setSelectedOrders((previous) => {
+      const next = new Map(previous);
+      orderDeleteJob.items?.filter((item) => item.status === "DELETED")
+        .forEach((item) => next.delete(decodedOrderKey(item.record_id)));
+      return next;
+    });
+    if (tab === "documents") void load();
+  }, [orderDeleteJob?.job_id, orderDeleteJob?.status, load, tab]);
+
   function updateParams(patch: Record<string, string | null>) {
     const params = new URLSearchParams(searchParams.toString());
     if (tab === "documents" && !Object.hasOwn(patch, "offset")) params.delete("offset");
+    if (tab === "workspaces" && !Object.hasOwn(patch, "workspace_offset")) params.delete("workspace_offset");
     for (const [key, value] of Object.entries(patch)) {
       if (!value) params.delete(key);
       else params.set(key, value);
@@ -213,6 +336,12 @@ export default function OperationalOrdersPageClient() {
 
       {tab === "workspaces" ? (
         <div className="flex flex-wrap gap-3 text-sm">
+          <form onSubmit={(event) => { event.preventDefault(); updateParams({ workspace_q: workspaceSearchInput.trim() || null }); }} className="flex items-end gap-2">
+            <label className="flex flex-col gap-1">Поиск проекта по ID или названию
+              <input type="search" value={workspaceSearchInput} onChange={(event) => setWorkspaceSearchInput(event.target.value)} className="rounded-md border px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900" />
+            </label>
+            <button type="submit" className="rounded-md border px-3 py-1 dark:border-zinc-700">Найти</button>
+          </form>
           <label className="flex items-center gap-2">
             Стадия
             <select
@@ -320,19 +449,76 @@ export default function OperationalOrdersPageClient() {
         <>
           <ExportExcelButton load={loadExcel} filename="Производственные_проекты.xlsx" disabled={loading || !!error} />
           <p className="text-xs text-zinc-500">Всего: {total}</p>
-          <WorkspacesTable items={workspaces} loading={loading} onSaved={detail =>
-            setWorkspaces(current => current.map(item => item.workspace_id === detail.workspace.workspace_id
-              ? { ...item, ...detail.workspace } : item))} />
+          {canBatchDeleteWorkspaces ? <div className="flex items-center gap-3">
+            <button type="button" className="rounded border border-red-400 px-3 py-2 text-sm text-red-700 disabled:opacity-50"
+              disabled={!selectedWorkspaces.size || deleteJob?.status === "QUEUED" || deleteJob?.status === "RUNNING"}
+              onClick={() => setShowDeletePreview(true)}>Удалить выбранные ({selectedWorkspaces.size})</button>
+            {!selectedWorkspaces.size ? <span className="text-xs text-zinc-500">Отметьте проекты в списке.</span> : null}
+          </div> : null}
+          <WorkspacesTable items={workspaces} loading={loading} selectedIds={new Set(selectedWorkspaces.keys())}
+            deleteChecks={workspaceDeleteChecks}
+            onSaved={detail => setWorkspaces(current => current.map(item => item.workspace_id === detail.workspace.workspace_id
+              ? { ...item, ...detail.workspace } : item))}
+            onToggle={canBatchDeleteWorkspaces ? (item) => setSelectedWorkspaces((previous) => {
+              const next = new Map(previous);
+              if (next.has(item.workspace_id)) next.delete(item.workspace_id);
+              else next.set(item.workspace_id, { workspace_id: item.workspace_id, title: item.proposed_title || `Проект ID ${item.workspace_id}`, stage: item.stage });
+              return next;
+            }) : undefined} />
+          <nav aria-label="Страницы рабочих проектов" className="flex items-center gap-3 text-sm">
+            <button type="button" disabled={loading || workspaceOffset === 0} onClick={() => updateParams({ workspace_offset: String(Math.max(0, workspaceOffset - 50)) })} className="rounded-md border px-3 py-1 disabled:opacity-50">Назад</button>
+            <span>Страница {Math.floor(workspaceOffset / 50) + 1} из {Math.max(1, Math.ceil(total / 50))}</span>
+            <button type="button" disabled={loading || workspaceOffset + workspaces.length >= total} onClick={() => updateParams({ workspace_offset: String(workspaceOffset + 50) })} className="rounded-md border px-3 py-1 disabled:opacity-50">Далее</button>
+          </nav>
+          {deleteJob && (deleteJob.status === "QUEUED" || deleteJob.status === "RUNNING") ? <p role="status">Удаление выполняется…</p> : null}
+          {deleteJob?.status === "COMPLETED" ? <section className="rounded border p-3 text-sm" data-testid="oo-batch-result">
+            <p>Удалено: {deleteJob.deleted ?? 0}. Не удалено: {deleteJob.failed ?? 0}.</p>
+            <ul className="mt-2 space-y-1">{deleteJob.items?.map((item) => <li key={item.record_id}>
+              {item.full_name} · ID {item.record_id}: {item.status === "DELETED" ? "Удалено" : item.message || "Не удалено"}
+            </li>)}</ul>
+          </section> : null}
+          {showDeletePreview ? <WorkspaceBatchDeleteDialog selected={[...selectedWorkspaces.values()]}
+            onClose={() => setShowDeletePreview(false)} onStarted={(key, job) => {
+              localStorage.setItem(WORKSPACE_JOB_KEY, key);
+              setDeleteJobKey(key); setDeleteJob(job);
+            }} /> : null}
         </>
       ) : (
         <>
           <p className="text-xs text-zinc-500">Всего: {total}. Архивные записи не имеют привязки к подразделению и при выборе подразделения не показываются.</p>
-          <DocumentsTable items={documents} loading={loading} />
+          {canBatchDeleteOrders ? <div className="flex items-center gap-3">
+            <button type="button" className="rounded border border-red-400 px-3 py-2 text-sm text-red-700 disabled:opacity-50"
+              disabled={!selectedOrders.size || orderDeleteJob?.status === "QUEUED" || orderDeleteJob?.status === "RUNNING"}
+              onClick={() => setShowOrderDeletePreview(true)}>Удалить выбранные ({selectedOrders.size})</button>
+            {!selectedOrders.size ? <span className="text-xs text-zinc-500">Отметьте приказы в списке.</span> : null}
+          </div> : null}
+          <DocumentsTable items={documents} loading={loading} selectedKeys={new Set(selectedOrders.keys())}
+            deleteChecks={documentDeleteChecks}
+            onToggle={canBatchDeleteOrders ? (item) => setSelectedOrders((previous) => {
+              const next = new Map(previous);
+              const key = orderKey(item.source, item.record_id);
+              if (next.has(key)) next.delete(key);
+              else next.set(key, { source: item.source, record_id: item.record_id,
+                order_number: item.order_number, status: item.status, title: item.title });
+              return next;
+            }) : undefined} />
           <nav aria-label="Страницы журнала приказов" className="flex items-center gap-3 text-sm">
             <button type="button" disabled={loading || journalOffset === 0} onClick={() => updateParams({ offset: String(Math.max(0, journalOffset - 50)) })} className="rounded-md border px-3 py-1 disabled:opacity-50">Назад</button>
             <span>Страница {Math.floor(journalOffset / 50) + 1} из {Math.max(1, Math.ceil(total / 50))}</span>
             <button type="button" disabled={loading || journalOffset + documents.length >= total} onClick={() => updateParams({ offset: String(journalOffset + 50) })} className="rounded-md border px-3 py-1 disabled:opacity-50">Далее</button>
           </nav>
+          {orderDeleteJob && (orderDeleteJob.status === "QUEUED" || orderDeleteJob.status === "RUNNING") ? <p role="status">Удаление выполняется…</p> : null}
+          {orderDeleteJob?.status === "COMPLETED" ? <section className="rounded border p-3 text-sm" data-testid="oo-order-batch-result">
+            <p>Удалено: {orderDeleteJob.deleted ?? 0}. Не удалено: {orderDeleteJob.failed ?? 0}.</p>
+            <ul className="mt-2 space-y-1">{orderDeleteJob.items?.map((item) => <li key={item.record_id}>
+              {item.full_name}: {item.status === "DELETED" ? "Удалено" : item.message || "Не удалено"}
+            </li>)}</ul>
+          </section> : null}
+          {showOrderDeletePreview ? <OperationalOrderBatchDeleteDialog selected={[...selectedOrders.values()]}
+            onClose={() => setShowOrderDeletePreview(false)} onStarted={(key, job) => {
+              localStorage.setItem(ORDER_JOB_KEY, key);
+              setOrderDeleteJobKey(key); setOrderDeleteJob(job);
+            }} /> : null}
         </>
       )}
     </div>

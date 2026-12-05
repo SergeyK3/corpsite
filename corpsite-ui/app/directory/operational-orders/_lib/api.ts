@@ -40,6 +40,12 @@ export type MemoOrderSources = {
   task_id: number | null;
   memo_id: number | null;
   source_memo_id: number | null;
+  source_incoming_document?: {
+    incoming_document_id: number;
+    registration_number: string;
+    document_type_label: string;
+    summary: string;
+  } | null;
 };
 
 export function getMemoOrderSources(workspaceId: number): Promise<MemoOrderSources> {
@@ -100,6 +106,7 @@ async function requestJson<T>(path: string, opts?: RequestOptions): Promise<T> {
 }
 
 export type WorkspaceListParams = {
+  q?: string;
   stage?: string;
   submitting_org_unit_id?: number;
   record_creator_user_id?: number;
@@ -152,6 +159,64 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
 
 export async function listWorkspaces(params: WorkspaceListParams = {}): Promise<WorkspaceListResponse> {
   return requestJson(`${OO_API_PREFIX}/draft-workspaces${buildQuery(params)}`);
+}
+
+export type WorkspaceDeletePreview = {
+  workspace_id: number;
+  title?: string;
+  stage?: string;
+  ready: boolean;
+  batch_ready?: boolean;
+  batch_blockers?: Array<{ code: string; message: string }>;
+  snapshot_hash?: string;
+  blockers: Array<{ code: string; message: string }>;
+  documents?: Array<{ id: number; status: string }>;
+  linked_sources?: Array<Record<string, unknown>>;
+  audit_rows?: number;
+  preservation?: string;
+  test_origin?: { confirmed: boolean; actor_user_id: number | null; confirmed_at: string | null };
+};
+
+export async function previewWorkspaceDeletion(workspaceId: number): Promise<WorkspaceDeletePreview> {
+  return requestJson(`/admin/manual-batch-delete/operational-workspaces/${workspaceId}/preview`);
+}
+
+export async function previewWorkspacesPage(workspaceIds: number[]): Promise<WorkspaceDeletePreview[]> {
+  const result = await requestJson<{ items: WorkspaceDeletePreview[] }>("/admin/manual-batch-delete/operational-workspaces/previews", {
+    method: "POST", body: { workspace_ids: workspaceIds },
+  });
+  return result.items;
+}
+
+export type OperationalOrderDeletePreview = {
+  source: "SYSTEM" | "ARCHIVE";
+  record_id: number;
+  encoded_record_id: number;
+  order_number?: string | null;
+  status?: string;
+  ready: boolean;
+  blockers: Array<{ code: string; message: string }>;
+  effect?: string;
+  snapshot_hash?: string;
+};
+
+export async function previewOperationalOrderDeletion(source: "SYSTEM" | "ARCHIVE", recordId: number): Promise<OperationalOrderDeletePreview> {
+  return requestJson(`/admin/manual-batch-delete/operational-orders/${source}/${recordId}/preview`);
+}
+
+export async function previewOperationalOrdersPage(items: Array<{ source: "SYSTEM" | "ARCHIVE"; record_id: number }>): Promise<OperationalOrderDeletePreview[]> {
+  const result = await requestJson<{ items: OperationalOrderDeletePreview[] }>("/admin/manual-batch-delete/operational-orders/previews", {
+    method: "POST", body: { items },
+  });
+  return result.items;
+}
+
+export async function confirmWorkspaceTestOrigin(workspaceId: number, input: {
+  confirmed_title: string; evidence: string; expected_snapshot_hash: string;
+}): Promise<WorkspaceDeletePreview> {
+  return requestJson(`/admin/manual-batch-delete/operational-workspaces/${workspaceId}/confirm-test-origin`, {
+    method: "POST", body: { ...input, confirmation: "ПОДТВЕРДИТЬ" },
+  });
 }
 
 export async function getWorkspace(workspaceId: number): Promise<WorkspaceDetail> {

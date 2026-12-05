@@ -7,6 +7,7 @@ import ExportExcelButton from "@/components/ExportExcelButton";
 import { allExportPages, type ExcelTable } from "@/lib/tableExport";
 
 import { INCOMING_INFORMATION_NAV_HREF } from "@/lib/incomingInformationNav";
+import { useCurrentUser } from "@/lib/currentUser";
 
 import {
   incomingInformationErrorMessage,
@@ -103,6 +104,7 @@ function DocumentTable({ items }: { items: IncomingDocumentListItem[] }) {
 type LoadError = { kind: "forbidden" | "generic"; message: string } | null;
 
 export default function IncomingInformationPageClient() {
+  const me = useCurrentUser();
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawOffset = searchParams.get("offset");
@@ -176,7 +178,9 @@ export default function IncomingInformationPageClient() {
     <div className="space-y-4 p-4" data-testid="incoming-information-page">
       <div data-testid="incoming-information-header">
         <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">Входящая информация</h1>
-        <p className="mt-1 text-sm text-zinc-500">Read-only реестр доступных вам входящих документов.</p>
+        <p className="mt-1 text-sm text-zinc-500">Реестр доступных вам входящих документов.</p>
+        {me?.incoming_information_permissions?.register && <Link href={`${INCOMING_INFORMATION_NAV_HREF}/new`}
+          className="mt-3 inline-block rounded-lg bg-blue-700 px-3 py-2 text-sm text-white">Зарегистрировать письмо</Link>}
         {!loading && !error ? (
           <div className="mt-3">
             <ExportExcelButton load={loadExcel} filename="Входящая_информация.xlsx" />

@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import PositionCabinetSectionShell from "@/components/PositionCabinetSectionShell";
 import DocumentsSubnav from "../../_components/DocumentsSubnav";
-import { completeMemoTask, createOrderWorkspaceFromResult, downloadMemoTaskResult, getMemoTask, uploadMemoTaskResult,
+import { completeMemoTask, createOrderWorkspaceFromResult, downloadMemoTaskResult, getMemo, getMemoTask, uploadMemoTaskResult,
   memoOrderStatusLabel, type MemoTask, type MemoTaskResult } from "../_lib/memoApi.client";
 
 const labels: Record<MemoTaskResult["kind"], string> = {
@@ -19,13 +19,18 @@ export default function MemoTaskDetailClient() {
   const router = useRouter();
   const id = Number(params.taskId);
   const [task, setTask] = useState<MemoTask | null>(null);
+  const [sourceMemo, setSourceMemo] = useState<{ id: number; incoming_document_id?: number | null; incoming_registration_number?: string | null } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [files, setFiles] = useState<Partial<Record<MemoTaskResult["kind"], File>>>({});
 
   useEffect(() => {
     let live = true;
-    getMemoTask(id).then(value => { if (live) setTask(value); })
+    getMemoTask(id).then(value => {
+      if (!live) return;
+      setTask(value);
+      getMemo(value.memo_id).then(memo => { if (live) setSourceMemo(memo); }).catch(() => {});
+    })
       .catch(() => { if (live) setError("Поручение недоступно или доступ отозван."); });
     return () => { live = false; };
   }, [id]);
@@ -76,6 +81,11 @@ export default function MemoTaskDetailClient() {
       {error && <p role="alert" className="text-red-700">{error}</p>}
       {!task ? (!error && <p>Загрузка…</p>) : <>
         <h2 className="text-xl font-semibold">Поручение № {task.ordinal} по записке № {task.memo_id}</h2>
+        {sourceMemo && <p className="flex flex-wrap gap-4 text-sm">
+          <Link href={`/profile/documents/memos/${sourceMemo.id}`} className="text-blue-700 underline">Открыть исходную записку № {sourceMemo.id}</Link>
+          {sourceMemo.incoming_document_id && <Link href={`/directory/incoming-information/documents/${sourceMemo.incoming_document_id}`}
+            className="text-blue-700 underline">Открыть исходное письмо {sourceMemo.incoming_registration_number || `№ ${sourceMemo.incoming_document_id}`}</Link>}
+        </p>}
         <p>Статус: {task.status === "DONE" ? "Завершено" : "В работе"}</p>
         <p className="whitespace-pre-wrap rounded-lg border border-zinc-200 p-4 dark:border-zinc-700">{task.instruction}</p>
         <p>Ответственный: {task.responsible_name}</p>

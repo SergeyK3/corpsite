@@ -15,6 +15,8 @@ export type MemoSummary = {
 };
 
 export type MemoDetail = MemoSummary & {
+  incoming_document_id?: number | null;
+  incoming_registration_number?: string;
   body: string;
   author_user_id: number;
   author_position: string;
@@ -161,6 +163,7 @@ export function createMemo(body: {
   subject: string;
   body: string;
   parent_memo_id?: number;
+  incoming_document_id?: number;
 }) {
   return request<MemoDetail>(base, "POST", body);
 }
@@ -175,13 +178,14 @@ async function multipart<T>(path: string, method: string, body: FormData): Promi
 }
 
 export function createMemoWithAttachment(body: {
-  recipient_user_id: number; subject: string; body: string; parent_memo_id?: number;
+  recipient_user_id: number; subject: string; body: string; parent_memo_id?: number; incoming_document_id?: number;
 }, file: File) {
   const form = new FormData();
   form.append("recipient_user_id", String(body.recipient_user_id));
   form.append("subject", body.subject);
   form.append("body", body.body);
   if (body.parent_memo_id) form.append("parent_memo_id", String(body.parent_memo_id));
+  if (body.incoming_document_id) form.append("incoming_document_id", String(body.incoming_document_id));
   form.append("file", file);
   return multipart<MemoDetail>(`${base}/with-attachment`, "POST", form);
 }

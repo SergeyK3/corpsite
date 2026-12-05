@@ -8,6 +8,31 @@ import type {
 
 export const INCOMING_INFORMATION_API_PREFIX = "/api/incoming-information";
 
+export type RegistrationOption = { id: number; code?: string; label: string };
+export type RegistrationOptions = {
+  document_types: RegistrationOption[];
+  receipt_channels: RegistrationOption[];
+  org_units: RegistrationOption[];
+};
+
+export function getRegistrationOptions(): Promise<RegistrationOptions> {
+  return apiFetchJson(`${INCOMING_INFORMATION_API_PREFIX}/reference-options`);
+}
+
+export function registerIncomingLetter(body: {
+  received_at: string; document_type_id: number; receipt_channel_id: number;
+  summary: string; sender_kind: "EXTERNAL_TEXT"; sender_text: string;
+  addressee_kind: "TEXT"; addressee_text: string; registration_org_unit_id: number;
+}): Promise<IncomingDocumentDetail> {
+  return apiFetchJson(`${INCOMING_INFORMATION_API_PREFIX}/incoming-documents`, { method: "POST", body });
+}
+
+export function listLinkedMemos(documentId: number): Promise<{ items: Array<{
+  id: number; subject: string; status: string; author_name: string; recipient_name: string;
+}> }> {
+  return apiFetchJson(`/api/internal-memos/by-incoming/${documentId}`);
+}
+
 export async function listIncomingDocuments(
   query: IncomingDocumentListQuery,
 ): Promise<IncomingDocumentListResponse> {

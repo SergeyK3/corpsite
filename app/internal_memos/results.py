@@ -285,17 +285,24 @@ def _ensure_memo_order_project(conn, result: dict, task: dict, actor: int, works
             SELECT id,file_name,sha256,file_content FROM public.internal_memo_task_results
             WHERE id=:id AND task_id=:task AND kind='REGULATION_DRAFT'
         """), {"id": result["related_result_id"], "task": task["id"]}).mappings().one()
-        memo = write_conn.execute(text("SELECT parent_memo_id FROM public.internal_memos WHERE id=:id"),
+        memo = write_conn.execute(text("""
+            SELECT m.parent_memo_id,
+                   COALESCE(parent.incoming_document_id,m.incoming_document_id) AS incoming_document_id
+            FROM public.internal_memos m
+            LEFT JOIN public.internal_memos parent ON parent.id=m.parent_memo_id
+            WHERE m.id=:id
+        """),
                                   {"id": task["memo_id"]}).mappings().one()
         write_conn.execute(text("""
             INSERT INTO public.operational_order_memo_projects
               (workspace_id,order_result_id,regulation_result_id,memo_id,task_id,
-               preparer_user_id,created_by_user_id)
-            VALUES (:workspace,:order_result,:regulation,:memo,:task,:actor,:actor)
+               preparer_user_id,created_by_user_id,basis_type_code,basis_incoming_document_id)
+            VALUES (:workspace,:order_result,:regulation,:memo,:task,:actor,:actor,'WRITTEN_INSTRUCTION',:incoming)
             ON CONFLICT (workspace_id) DO NOTHING
         """), {"workspace": workspace_id, "order_result": result["id"],
                "regulation": regulation["id"], "memo": task["memo_id"],
-               "task": task["id"], "actor": actor})
+               "task": task["id"], "actor": actor,
+               "incoming": memo["incoming_document_id"]})
         write_conn.execute(text("""
             INSERT INTO public.operational_order_memo_material_versions
               (workspace_id,version_no,order_file_name,order_sha256,order_content,
@@ -322,19 +329,43 @@ def _workspace_sources(conn, workspace_id: int, user: dict) -> dict:
     row = conn.execute(text("""
         SELECT l.order_result_id,l.regulation_result_id,o.file_name AS order_file_name,
                o.sha256 AS order_sha256,r.file_name AS regulation_file_name,
-               r.sha256 AS regulation_sha256,t.id AS task_id,z.memo_id,m.parent_memo_id
+               r.sha256 AS regulation_sha256,t.id AS task_id,z.memo_id,m.parent_memo_id,
+               COALESCE(p.basis_incoming_document_id,parent.incoming_document_id,
+                        m.incoming_document_id) AS incoming_document_id
         FROM public.internal_memo_order_workspace_links l
         JOIN public.internal_memo_task_results o ON o.id=l.order_result_id
         JOIN public.internal_memo_task_results r ON r.id=l.regulation_result_id
         JOIN public.internal_memo_resolution_tasks t ON t.id=o.task_id
         JOIN public.internal_memo_resolutions z ON z.id=t.resolution_id
         JOIN public.internal_memos m ON m.id=z.memo_id
+        LEFT JOIN public.internal_memos parent ON parent.id=m.parent_memo_id
+        LEFT JOIN public.operational_order_memo_projects p ON p.workspace_id=l.workspace_id
         WHERE l.workspace_id=:id
     """), {"id": workspace_id}).mappings().first()
     if row is None:
-        raise HTTPException(404, "Memo result link not found")
-    _task(conn, row["task_id"], _uid(user))
-    return dict(row)
+        row = conn.execute(text("""
+            SELECT p.order_result_id,p.regulation_result_id,
+                   NULL::text AS order_file_name,NULL::text AS order_sha256,
+                   NULL::text AS regulation_file_name,NULL::text AS regulation_sha256,
+                   p.task_id,p.memo_id,m.parent_memo_id,
+                   COALESCE(p.basis_incoming_document_id,parent.incoming_document_id,
+                            m.incoming_document_id) AS incoming_document_id
+            FROM public.operational_order_memo_projects p
+            LEFT JOIN public.internal_memos m ON m.id=p.memo_id
+            LEFT JOIN public.internal_memos parent ON parent.id=m.parent_memo_id
+            WHERE p.workspace_id=:id
+        """), {"id": workspace_id}).mappings().first()
+        if row is None:
+            raise HTTPException(404, "Order project source not found")
+    source = dict(row)
+    if source["task_id"] is not None:
+        try:
+            _task(conn, source["task_id"], _uid(user))
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+            source["task_id"] = None
+    return source
 
 
 @result_router.get("/order-workspaces/{workspace_id}/sources")
@@ -346,10 +377,30 @@ def get_order_workspace_sources(workspace_id: int, response: Response,
         source = _workspace_sources(conn, workspace_id, user)
         from app.internal_memos.router import _can_read, _memo
         memo_id = source["memo_id"]
-        source["memo_id"] = memo_id if _can_read(conn, _memo(conn, memo_id), actor) else None
+        source["memo_id"] = memo_id if memo_id and _can_read(conn, _memo(conn, memo_id), actor) else None
         parent_id = source["parent_memo_id"]
         source["source_memo_id"] = parent_id if parent_id and _can_read(conn, _memo(conn, parent_id), actor) else None
         del source["parent_memo_id"]
+        incoming_id = source.pop("incoming_document_id")
+        if incoming_id is not None:
+            from app.incoming_information.application.query_service import get_incoming_document_detail
+            from app.incoming_information.domain.errors import IncomingInformationError
+            try:
+                incoming = get_incoming_document_detail(
+                    conn, user=user, incoming_document_id=int(incoming_id),
+                )
+            except IncomingInformationError:
+                source["source_incoming_document"] = None
+            else:
+                source["source_incoming_document"] = {
+                    "incoming_document_id": incoming.incoming_document_id,
+                    "href": f"/directory/incoming-information/documents/{incoming.incoming_document_id}",
+                    "registration_number": incoming.registration_number,
+                    "document_type_label": incoming.document_type_label,
+                    "summary": incoming.summary,
+                }
+        else:
+            source["source_incoming_document"] = None
         return source
 
 
@@ -361,6 +412,8 @@ def download_order_workspace_source(workspace_id: int, kind: str,
     with engine.connect() as conn:
         source = _workspace_sources(conn, workspace_id, user)
         result_id = source["order_result_id" if kind == "order" else "regulation_result_id"]
+        if result_id is None:
+            raise HTTPException(404, "Source file not found")
         row = conn.execute(text("""
             SELECT file_name,file_content FROM public.internal_memo_task_results WHERE id=:id
         """), {"id": result_id}).mappings().one()
