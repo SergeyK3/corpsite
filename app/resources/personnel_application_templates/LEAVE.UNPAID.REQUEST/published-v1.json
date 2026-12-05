@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "type_code": "LEAVE.UNPAID.REQUEST",
+  "name_ru": "Заявление на отпуск без сохранения заработной платы",
+  "name_kk": "Жалақы сақталмайтын демалысқа өтініш",
+  "source_version_number": 1,
+  "header_ru": "{{recipient_position}}\n{{organization_name}}\n{{recipient_full_name}}\n\nОт {{employee_full_name}}\nДолжность: {{employee_position}}\nПодразделение: {{employee_department}}",
+  "header_kk": "{{recipient_position}}\n{{organization_name}}\n{{recipient_full_name}}\n\nКімнен: {{employee_full_name}}\nЛауазымы: {{employee_position}}\nБөлімшесі: {{employee_department}}",
+  "title_ru": "Заявление",
+  "title_kk": "Өтініш",
+  "body_ru": "Прошу предоставить мне отпуск без сохранения заработной платы с {{leave_start_date}} по {{leave_end_date}} включительно.",
+  "body_kk": "Маған {{leave_start_date}} бастап {{leave_end_date}} дейінгі кезеңге (соңғы күнін қоса алғанда) жалақы сақталмайтын демалыс беруіңізді сұраймын.",
+  "signature_ru": "Подпись: ____________________",
+  "signature_kk": "Қолы: ____________________",
+  "content_sha256": "ba02a4da3461d44a2d46ec864a2abcf825d2fa54ef6cc5ff78aa13f494173436"
+}

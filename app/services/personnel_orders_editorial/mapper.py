@@ -129,6 +129,8 @@ def build_item_ctx(item: Mapping[str, Any], employee_name: Optional[str]) -> Dic
         "remaining_rate": pick_payload_value(
             payload, "remaining_rate", "remainingRate"
         ),
+        "cessation_payload": payload_dict(payload.get("concurrent"))
+            if item.get("item_type_code") == "CONCURRENT_DUTY_END" else None,
         "total_rate": pick_payload_value(payload, "total_rate", "totalRate"),
         "termination_reason": pick_payload_value(
             payload, "termination_reason", "terminationReason", "reason"

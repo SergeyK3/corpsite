@@ -1,0 +1,27 @@
+{
+  "schema_version": 2,
+  "item_type_code": "HIRE",
+  "title_ru": "О приёме на работу",
+  "title_kk": "Жұмысқа қабылдау туралы",
+  "preamble_ru": "В соответствии со статьей 34 Трудового кодекса Республики Казахстан",
+  "preamble_kk": "Қазақстан Республикасы Еңбек кодексінің 34 - бабына сәйкес",
+  "body_template_ru": "Принять на работу {{employee.full_name}} в подразделение «{{org_unit.title_ru}}» на должность {{position.title_ru}} со ставкой {{rate}} с {{effective_date}}.",
+  "body_template_kk": "{{employee.full_name}} «{{org_unit.title_kk}}» бөлімшесіне {{position.title_kk}} лауазымына {{rate}} мөлшерлемесінде {{effective_date}} бастап жұмысқа қабылдансын.",
+  "basis_template_ru": "Основание: {{basis}}.",
+  "basis_template_kk": "Негіз: {{basis}}.",
+  "print_title_ru": "О приёме на работу",
+  "print_title_kk": "Жұмысқа қабылдау туралы",
+  "allowed_variables": [
+    "employee.full_name",
+    "position.title_ru",
+    "position.title_kk",
+    "org_unit.title_ru",
+    "org_unit.title_kk",
+    "rate",
+    "effective_date",
+    "basis"
+  ],
+  "required_variables": {},
+  "base_content_sha256": "d38acfae02be97a7c7c9425bbae45f300bfbda2b6fd731e2d156b659ad364e42",
+  "content_sha256": "2862e9d236f7f6843ef95f9b85a1a3ca0c7bd49918aeffc08cfdc43615f6489f"
+}

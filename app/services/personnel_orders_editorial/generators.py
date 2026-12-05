@@ -580,27 +580,45 @@ def generate_item_body(locale: str, item_ctx: Mapping[str, Any]) -> Dict[str, st
                 f"с {date}.{total_part}"
             )
     elif item_type == ORDER_TYPE_CONCURRENT_DUTY_END:
-        remaining = (
-            _format_rate(remaining_rate, lang)
-            if remaining_rate is not None and remaining_rate != ""
-            else None
-        )
-        concurrent = (
-            _format_rate(concurrent_rate, lang)
-            if concurrent_rate is not None and concurrent_rate != ""
-            else None
-        )
-        if lang == "kk":
-            rem = f" Қалған мөлшерлеме: {remaining}." if remaining else ""
-            rem_concurrent = f" Алынатын мөлшерлеме: {concurrent}." if concurrent else ""
-            text = (
-                f"{fio} үшін қоса атқару {date} бастап тоқтатылсын."
-                f"{rem}{rem_concurrent}"
+        cessation_data = item_ctx.get("cessation_payload")
+        if isinstance(cessation_data, dict) and cessation_data.get("source_order_item_id"):
+            from app.services.personnel_order_concurrent_end_contract import (
+                BODY_KK, BODY_RU, cessation_values,
             )
+            values = cessation_values(cessation_data, effective_date)
+            text = BODY_KK if lang == "kk" else BODY_RU
+            for key, value in values.items():
+                text = text.replace("{{" + key + "}}", value)
+            text = text.replace("{{effective_date}}", values["effective_date." + lang])
+            source_number = _clean(cessation_data.get("source_order_number"))
+            source_date = _format_date(cessation_data.get("source_order_date"), lang)
+            if source_number and source_date:
+                if lang == "kk":
+                    text += f" Қоса атқару негізі: {source_date} күнгі №{source_number} бұйрық."
+                else:
+                    text += f" Совмещение установлено приказом №{source_number} от {source_date}."
         else:
-            rem = f" Остающаяся ставка: {remaining}." if remaining else ""
-            rem_concurrent = f" Снимаемая ставка: {concurrent}." if concurrent else ""
-            text = f"Прекратить совмещение для {fio} с {date}.{rem}{rem_concurrent}"
+            remaining = (
+                _format_rate(remaining_rate, lang)
+                if remaining_rate is not None and remaining_rate != ""
+                else None
+            )
+            concurrent = (
+                _format_rate(concurrent_rate, lang)
+                if concurrent_rate is not None and concurrent_rate != ""
+                else None
+            )
+            if lang == "kk":
+                rem = f" Қалған мөлшерлеме: {remaining}." if remaining else ""
+                rem_concurrent = f" Алынатын мөлшерлеме: {concurrent}." if concurrent else ""
+                text = (
+                    f"{fio} үшін қоса атқару {date} бастап тоқтатылсын."
+                    f"{rem}{rem_concurrent}"
+                )
+            else:
+                rem = f" Остающаяся ставка: {remaining}." if remaining else ""
+                rem_concurrent = f" Снимаемая ставка: {concurrent}." if concurrent else ""
+                text = f"Прекратить совмещение для {fio} с {date}.{rem}{rem_concurrent}"
     elif item_type == ORDER_TYPE_SUPPLEMENTARY_PAY:
         # The journal gives neither the amount nor the period, basis,
         # position or unit.  Keep this deliberately non-assertive until the
@@ -641,6 +659,7 @@ def generate_item_body(locale: str, item_ctx: Mapping[str, Any]) -> Dict[str, st
             "to_rate": to_rate if to_rate not in (None, "") else None,
             "concurrent_rate": concurrent_rate if concurrent_rate not in (None, "") else None,
             "remaining_rate": remaining_rate if remaining_rate not in (None, "") else None,
+            "cessation_payload": item_ctx.get("cessation_payload") if item_type == ORDER_TYPE_CONCURRENT_DUTY_END else None,
             "total_rate": total_rate if total_rate not in (None, "") else None,
             "termination_reason": _clean(termination_reason) or None,
             "leave_start": _clean(leave_start) or None,
@@ -687,7 +706,7 @@ def generate_basis_text(locale: str, basis_fact: Mapping[str, Any]) -> Dict[str,
             # Keep this effective block label-free and never include the
             # employee's name for this document type.
             text = "Жеке өтініші." if lang == "kk" else "Личное заявление."
-        elif item_type in {"LEAVE.UNPAID.GRANT", ORDER_TYPE_TRANSFER} and (item_type == "LEAVE.UNPAID.GRANT" or document_date or document_number):
+        elif item_type in {"LEAVE.UNPAID.GRANT", ORDER_TYPE_TRANSFER, ORDER_TYPE_CONCURRENT_DUTY_END} and (item_type == "LEAVE.UNPAID.GRANT" or document_date or document_number):
             formatted_date = _format_date(document_date, lang) if document_date else ""
             number_part = f" № {document_number}" if document_number else ""
             if lang == "kk":

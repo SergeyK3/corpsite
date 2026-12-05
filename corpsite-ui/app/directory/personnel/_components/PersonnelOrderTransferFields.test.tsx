@@ -9,8 +9,15 @@ vi.mock("@/lib/api", () => ({apiFetchJson:vi.fn()}));
 afterEach(() => {cleanup();vi.clearAllMocks();});
 const blank:TransferFields={position_ru:"",position_kk:"",org_unit_ru:"",org_unit_kk:"",rate:"",basis_ru:"",basis_kk:""};
 function setup(initial=blank, jobs=[{job_nameru:"Врач",job_namekk:"Дәрігер",legacy_position_ids:[6]}], mode:"transfer"|"concurrent"="transfer", autoGenitiveForms=false) {
- vi.mocked(getPositions).mockResolvedValue({items:[{position_id:6,name:"Врач"},{position_id:61,name:"Аналитик ЭРОБ"}],total:2});
- vi.mocked(apiFetchJson).mockResolvedValue({items:jobs});
+ const catalog=[{position_id:6,name:"Врач",name_kk:"Дәрігер"},{position_id:61,name:"Аналитик ЭРОБ",name_kk:""}];
+ vi.mocked(getPositions).mockResolvedValue({items:catalog,total:2});
+ vi.mocked(apiFetchJson).mockImplementation(async url => {
+  const positionId=Number(String(url).split('/').pop());
+  const approved=jobs.find(job=>job.legacy_position_ids?.includes(positionId));
+  const item=catalog.find(row=>row.position_id===positionId);
+  if(!item)throw new Error("Unknown position in test catalog");
+  return {position_id:positionId,name:approved?.job_nameru||item.name,name_kk:approved?.job_namekk||item.name_kk};
+ });
  function Form(){const [value,onChange]=React.useState(initial);return <><PersonnelOrderTransferFields value={value} onChange={onChange} mode={mode} autoGenitiveForms={autoGenitiveForms} orgUnits={[{unit_id:42,name:"Хирургия 1",name_kk:"№1 хирургия бөлімшесі",group_id:1},{unit_id:74,name:"Архив",group_id:3}]}/><output data-testid="value">{JSON.stringify(value)}</output></>;}
  return render(<Form/>);
 }
@@ -18,6 +25,10 @@ async function pick(label:string,query:string,id:string) {
  const input=screen.getByRole("combobox",{name:label});fireEvent.focus(input);fireEvent.change(input,{target:{value:query}});
  await waitFor(() => expect(document.querySelector(`button[data-record-id="${id}"]`)).not.toBeNull());
  fireEvent.click(document.querySelector(`button[data-record-id="${id}"]`)!);
+ if(label.includes("должность") && !label.includes("Дополнительная")) {
+  await waitFor(() => expect(screen.queryByText("Загружаются актуальные данные должности…")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.getByTestId("value").textContent).toContain(`"position_id":${id}`));
+ }
 }
 it.each(["RU","KK"])("links position and unit names by ID from %s", async locale => {
  setup();await pick(`Новая должность (${locale})`,locale==="RU"?"вра":"дәр","6");
@@ -31,7 +42,7 @@ it("leaves missing KK empty, accepts manual translation and preserves it when th
  fireEvent.change(screen.getByLabelText("Новая должность (KK)"),{target:{value:"ЭРОБ талдаушысы"}});fireEvent.blur(screen.getByLabelText("Новая должность (KK)"));
  await pick("Новая должность (RU)","аналитик","61");expect(screen.getByLabelText("Новая должность (RU)")).toHaveValue("Аналитик ЭРОБ");expect(screen.getByLabelText("Новая должность (KK)")).toHaveValue("ЭРОБ талдаушысы");
  await pick("Новая должность (KK)","61","61");expect(screen.getByLabelText("Новая должность (KK)")).toHaveValue("ЭРОБ талдаушысы");
- fireEvent.blur(screen.getByLabelText("Новая должность (KK)"));fireEvent.click(screen.getByRole("button",{name:"Открыть список: Новая должность (KK)"}));fireEvent.click(document.querySelector('button[data-record-id="61"]')!);expect(screen.getByLabelText("Новая должность (KK)")).toHaveValue("ЭРОБ талдаушысы");
+ fireEvent.blur(screen.getByLabelText("Новая должность (KK)"));fireEvent.click(screen.getByRole("button",{name:"Открыть список: Новая должность (KK)"}));fireEvent.click(document.querySelector('button[data-record-id="61"]')!);await waitFor(()=>expect(screen.getByLabelText("Новая должность (KK)")).toHaveValue("ЭРОБ талдаушысы"));
  await pick("Новое подразделение (RU)","архив","74");expect(screen.getByLabelText("Новое подразделение (KK)")).toHaveValue("");
 });
 it("uses the existing bilingual basis generator without labels, punctuation or attached documents",async()=>{

@@ -2,6 +2,7 @@
 """Sysadmin CRUD for org_units dictionary."""
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -23,6 +24,9 @@ from app.services.org_units_admin_service import (
     list_admin_org_units,
     preview_bulk_delete_admin_org_units,
     update_admin_org_unit,
+)
+from app.services.org_unit_curator_service import (
+    curator_candidates, set_unit_curator, unit_curator,
 )
 
 router = APIRouter(prefix="/org-units", tags=["admin-org-units"])
@@ -54,6 +58,12 @@ class AdminOrgUnitUpdateIn(BaseModel):
     is_active: Optional[bool] = None
     allow_duplicate: bool = False
     clear_parent: bool = False
+
+
+class OrgUnitCuratorIn(BaseModel):
+    curator_user_id: Optional[int] = Field(default=None, ge=1)
+    date_from: date
+    date_to: Optional[date] = None
 
 
 class AdminOrgUnitBulkDeleteIn(BaseModel):
@@ -140,6 +150,40 @@ def admin_list_org_units(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/curator-candidates")
+def admin_list_curator_candidates(
+    _admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    return {"items": curator_candidates()}
+
+
+@router.get("/{unit_id}/curator")
+def admin_get_unit_curator(
+    unit_id: int = Path(..., ge=1),
+    _admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    try:
+        return unit_curator(unit_id)
+    except LookupError as exc:
+        raise _lookup_to_404(exc) from exc
+
+
+@router.put("/{unit_id}/curator")
+def admin_set_unit_curator(
+    body: OrgUnitCuratorIn,
+    unit_id: int = Path(..., ge=1),
+    admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    try:
+        return set_unit_curator(actor_user_id=int(admin["user_id"]), unit_id=unit_id,
+                                user_id=body.curator_user_id,
+                                date_from=body.date_from, date_to=body.date_to)
+    except LookupError as exc:
+        raise _lookup_to_404(exc) from exc
+    except ValueError as exc:
+        raise _value_to_400(exc) from exc
 
 
 @router.post("")

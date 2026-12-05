@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.admin_schemas import (
@@ -97,6 +97,11 @@ from app.services.personnel_application_template_service import (
     copy_template as copy_application_template,
     save_draft as save_application_template_draft,
     publish_draft as publish_application_template_draft,
+    get_template_by_id as get_application_template_by_id,
+    list_versions_by_id as list_application_template_versions_by_id,
+    get_version_by_id as get_application_template_version_by_id,
+    create_template_from_version as create_application_template_from_version,
+    rename_draft_template as rename_application_template_draft,
 )
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -133,6 +138,23 @@ class ApplicationTemplateCopy(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_type_code: str
     source_version_id: int = Field(ge=1)
+    expected_revision: int = Field(ge=1)
+
+
+class ApplicationTemplateVariantCopy(ApplicationTemplateText):
+    model_config = ConfigDict(extra="forbid")
+    source_version_id: int = Field(ge=1)
+    expected_revision: int = Field(ge=1)
+    target_type_code: str
+    name_ru: str = Field(min_length=1, max_length=250)
+    name_kk: str = Field(min_length=1, max_length=250)
+
+
+class ApplicationTemplateVariantRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name_ru: str = Field(min_length=1, max_length=250)
+    name_kk: str = Field(min_length=1, max_length=250)
+    expected_version_id: int = Field(ge=1)
     expected_revision: int = Field(ge=1)
 
 
@@ -191,6 +213,74 @@ def admin_save_application_template_draft(type_code: str, body: ApplicationTempl
 def admin_publish_application_template_draft(type_code: str, body: ApplicationTemplatePublish, admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
     try:
         return publish_application_template_draft(type_code, body.version_id, body.expected_revision, int(admin["user_id"]))
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.post("/application-template-variants/copies", status_code=201)
+def admin_create_application_template_variant(body: ApplicationTemplateVariantCopy, response: Response,
+    dry_run: bool = Query(False), admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        if dry_run:
+            response.status_code = 200
+        return create_application_template_from_version(body.source_version_id, body.expected_revision,
+            body.target_type_code, body.name_ru, body.name_kk, int(admin["user_id"]),
+            body.model_dump(include=set(ApplicationTemplateText.model_fields)), dry_run=dry_run)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.get("/application-template-variants/versions/{version_id}")
+def admin_get_application_template_variant_version(version_id: int, _admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return get_application_template_version_by_id(version_id)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.get("/application-template-variants/{template_id}")
+def admin_get_application_template_variant(template_id: int, _admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return get_application_template_by_id(template_id)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.put("/application-template-variants/{template_id}/name")
+def admin_rename_application_template_variant(template_id: int, body: ApplicationTemplateVariantRename,
+    admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return rename_application_template_draft(template_id, body.name_ru, body.name_kk,
+            body.expected_version_id, body.expected_revision, int(admin["user_id"]))
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.get("/application-template-variants/{template_id}/versions")
+def admin_list_application_template_variant_versions(template_id: int, _admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> list[Dict[str, Any]]:
+    try:
+        return list_application_template_versions_by_id(template_id)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.put("/application-template-variants/{template_id}/draft")
+def admin_save_application_template_variant_draft(template_id: int, body: ApplicationTemplateDraftSave, admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        current = get_application_template_by_id(template_id)
+        return save_application_template_draft(current["type_code"], body.model_dump(include=set(ApplicationTemplateText.model_fields)),
+            int(admin["user_id"]), expected_version_id=body.expected_version_id, expected_revision=body.expected_revision,
+            expected_published_version_id=body.expected_published_version_id, template_id=template_id)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.post("/application-template-variants/{template_id}/draft/publish")
+def admin_publish_application_template_variant_draft(template_id: int, body: ApplicationTemplatePublish, admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        current = get_application_template_by_id(template_id)
+        return publish_application_template_draft(current["type_code"], body.version_id, body.expected_revision,
+            int(admin["user_id"]), template_id=template_id)
     except ApplicationTemplateError as exc:
         raise _application_template_error(exc) from exc
 

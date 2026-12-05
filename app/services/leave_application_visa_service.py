@@ -11,6 +11,7 @@ from app.db.engine import engine
 from app.medical_org_groups import MEDICAL_ORG_GROUPS
 from app.security.admin_permissions import HR_ENROLLMENT_MANAGER_CODE, has_admin_permission
 from app.services.personnel_employee_application_service import EmployeeApplicationError, _detail, _require_link
+from app.services.org_unit_curator_service import DEPUTY_CODES
 
 MEDICAL_GROUP_IDS = frozenset(g.group_id for g in MEDICAL_ORG_GROUPS if g.slug in {"clinical", "paraclinical"})
 PHYSICIAN_CODES = frozenset({"PHYSICIAN", "PHYSICIAN_STATISTICIAN", "EXPERT_PHYSICIAN", "SENIOR_RESIDENT_PHYSICIAN"})
@@ -51,6 +52,8 @@ VISA_RULES: tuple[VisaRule, ...] = (
     VisaRule("DEPARTMENT_HEAD", DEPARTMENT_HEAD_CODES, "unit"),
 )
 RULE_BY_CODE = {rule.code: rule for rule in VISA_RULES}
+CURATOR_RULE = VisaRule("CURATOR_DEPUTY", DEPUTY_CODES, "organization")
+RULE_BY_CODE[CURATOR_RULE.code] = CURATOR_RULE
 
 
 def _failure(code: str, message: str) -> dict[str, Any]:
@@ -87,7 +90,32 @@ def _route(conn, employee_id: int, owner_user_id: int) -> dict[str, Any]:
     if independent_rule is None and group not in {g.group_id for g in MEDICAL_ORG_GROUPS}:
         return _failure("ORG_GROUP_UNKNOWN", "У подразделения не указана достоверная группа в справочнике подразделений.")
     rule = independent_rule or next(rule for rule in VISA_RULES if rule.matches(job, group))
-    rows = conn.execute(text("""
+    curators = conn.execute(text("""
+        SELECT user_id FROM public.org_unit_managers
+        WHERE unit_id=:unit AND manager_type='CURATOR' AND is_active IS TRUE
+          AND date_from<=CURRENT_DATE AND (date_to IS NULL OR date_to>=CURRENT_DATE)
+    """), {"unit": applicant["org_unit_id"]}).mappings().all() if job in DEPARTMENT_HEAD_CODES else []
+    if len(curators) > 1:
+        return _failure("CURATOR_AMBIGUOUS", "У подразделения несколько действующих курирующих заместителей.")
+    if curators:
+        rule = CURATOR_RULE
+        rows = conn.execute(text("""
+            SELECT e.employee_id,e.full_name,p.name AS position_name,p.job_code
+            FROM public.users u
+            JOIN public.employees e ON e.employee_id=u.employee_id AND e.is_active IS TRUE
+            JOIN public.person_assignments pa ON pa.person_id=e.person_id
+            JOIN public.position_directory p ON p.position_id=pa.position_id
+            WHERE u.user_id=:user AND u.is_active IS TRUE
+              AND pa.is_primary IS TRUE AND pa.active_flag IS TRUE
+              AND pa.lifecycle_status='active' AND pa.start_date<=CURRENT_DATE
+              AND (pa.end_date IS NULL OR pa.end_date>=CURRENT_DATE)
+              AND p.job_code = ANY(:codes)
+        """), {"user": curators[0]["user_id"],
+               "codes": list(DEPUTY_CODES)}).mappings().all()
+        if len(rows) != 1:
+            return _failure("CURATOR_UNAVAILABLE", "У курирующего заместителя нет единственного действующего основного назначения и активного аккаунта.")
+    else:
+        rows = conn.execute(text("""
         SELECT DISTINCT e.employee_id,e.full_name,p.name AS position_name,p.job_code
         FROM public.employees e
         JOIN public.person_assignments pa ON pa.person_id=e.person_id
@@ -98,8 +126,8 @@ def _route(conn, employee_id: int, owner_user_id: int) -> dict[str, Any]:
           AND pa.lifecycle_status='active' AND pa.start_date<=CURRENT_DATE
           AND (pa.end_date IS NULL OR pa.end_date>=CURRENT_DATE)
           AND p.job_code = ANY(:codes)
-    """), {"unit": applicant["org_unit_id"] if rule.scope == "unit" else None,
-           "codes": list(rule.target_codes)}).mappings().all()
+        """), {"unit": applicant["org_unit_id"] if rule.scope == "unit" else None,
+               "codes": list(rule.target_codes)}).mappings().all()
     if not rows:
         where = "подразделении" if rule.scope == "unit" else "организации"
         return _failure("REVIEWER_NOT_FOUND", f"В {where} не найден действующий сотрудник на должности визирующего.")
@@ -181,7 +209,10 @@ def substitute_candidates(user: dict[str, Any]) -> list[dict[str, Any]]:
     applicant_id = _require_link(user)
     with engine.connect() as conn:
         rows = conn.execute(text("""
-            SELECT e.employee_id,e.full_name,max(p.name) AS position_name
+            SELECT e.employee_id,e.full_name,max(p.name) AS position_name,
+                   max(p.name_kk) AS position_name_kk, max(p.position_id) AS position_id,
+                   max(ou.name) AS unit_name, max(ou.name_kk) AS unit_name_kk,
+                   max(ou.unit_id) AS org_unit_id
             FROM public.employees e
             JOIN public.person_assignments pa ON pa.person_id=e.person_id
             JOIN public.position_directory p ON p.position_id=pa.position_id
@@ -211,7 +242,7 @@ def submit(user: dict[str, Any], application_id: int, expected_revision: int) ->
         if not route["ok"]:
             raise EmployeeApplicationError(route["code"], route["reason"], status=422)
         snapshot = {key: row[key] for key in ("application_id", "type_code", "language", "leave_start_date", "leave_end_date",
-                                              "transfer_details",
+                                              "transfer_details", "concurrent_details",
                                               "template_version_id", "revision", "context_snapshot", "header_ru", "header_kk",
                                               "title_ru", "title_kk", "body_ru", "body_kk", "signature_ru", "signature_kk")}
         candidate = (_substitute_candidate(conn, row.get("substitute_employee_id"), employee_id)

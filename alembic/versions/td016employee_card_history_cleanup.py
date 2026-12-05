@@ -4,6 +4,7 @@ Revision ID: td016employeehistory
 Revises: td015ooregmerge
 """
 from alembic import op
+from sqlalchemy import text
 
 revision = "td016employeehistory"
 down_revision = "td015ooregmerge"
@@ -15,8 +16,13 @@ def upgrade() -> None:
     # The original trigger reused personnel_file_events_immutable(), whose
     # cleanup branch reads OLD.person_id. Relative events have no such column.
     # Give this stream its own guard rather than widening the shared guard.
+    existing = op.get_bind().scalar(text("""SELECT pg_get_functiondef(
+        to_regprocedure('public.guard_test_relative_change_event_cleanup()'))"""))
+    if existing and "test_employee_cleanup_deletion_id" in existing:
+        # The PROD cleanup history already installed the stronger review guard.
+        return
     op.execute("""
-        CREATE FUNCTION public.guard_test_relative_change_event_cleanup()
+        CREATE OR REPLACE FUNCTION public.guard_test_relative_change_event_cleanup()
         RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             IF TG_OP = 'DELETE'
@@ -30,7 +36,7 @@ def upgrade() -> None:
             END IF;
             RAISE EXCEPTION 'Relative change events are append only';
         END $$;
-        DROP TRIGGER person_relative_change_events_immutable
+        DROP TRIGGER IF EXISTS person_relative_change_events_immutable
             ON public.person_relative_change_events;
         CREATE TRIGGER person_relative_change_events_immutable
             BEFORE UPDATE OR DELETE ON public.person_relative_change_events

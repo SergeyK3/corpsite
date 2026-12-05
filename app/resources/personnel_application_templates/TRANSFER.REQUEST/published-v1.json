@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "type_code": "TRANSFER.REQUEST",
+  "name_ru": "Заявление о переводе",
+  "name_kk": "Ауыстыру туралы өтініш",
+  "source_version_number": 1,
+  "header_ru": "{{recipient_position}}\n{{organization_name}}\n{{recipient_full_name}}\n\nОт {{employee_full_name}}\nДолжность: {{employee_position}}\nПодразделение: {{employee_department}}",
+  "header_kk": "{{recipient_position}}\n{{organization_name}}\n{{recipient_full_name}}\n\nКімнен: {{employee_full_name}}\nЛауазымы: {{employee_position}}\nБөлімшесі: {{employee_department}}",
+  "title_ru": "Заявление о переводе",
+  "title_kk": "Ауыстыру туралы өтініш",
+  "body_ru": "Прошу перевести меня с {{transfer_date}} в подразделение «{{target_org_unit}}» на должность «{{target_position}}» на {{transfer_rate}} ставки.",
+  "body_kk": "Мені {{transfer_date}} бастап «{{target_org_unit}}» бөлімшесіне «{{target_position}}» лауазымына {{transfer_rate}} мөлшерлемемен ауыстыруыңызды сұраймын.",
+  "signature_ru": "Подпись: ____________________",
+  "signature_kk": "Қолы: ____________________",
+  "content_sha256": "44bf7951b07bc539af44704fd12011eec3d3f96c3869a6bbb26d964b119f999c"
+}

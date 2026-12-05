@@ -53,9 +53,12 @@ export default function VisaInbox({ focusApplicationId = null }: { focusApplicat
   const snapshot = selected?.submitted_snapshot;
   const document = snapshot ? renderApplicationDocument({
     ...snapshot, version_id: snapshot.template_version_id, version_number: 0,
-    name_ru: snapshot.type_code === "TRANSFER.REQUEST" ? "Заявление о переводе" : "Заявление на отпуск",
-    name_kk: snapshot.type_code === "TRANSFER.REQUEST" ? "Ауыстыру туралы өтініш" : "Демалыс туралы өтініш",
-  }, snapshot.context_snapshot, viewLocale, snapshot.leave_start_date, snapshot.leave_end_date, snapshot.transfer_details) : null;
+    name_ru: snapshot.type_code === "TRANSFER.REQUEST" ? "Заявление о переводе"
+      : snapshot.type_code === "CONCURRENT_DUTY.REQUEST" ? "Заявление о совмещении" : "Заявление на отпуск",
+    name_kk: snapshot.type_code === "TRANSFER.REQUEST" ? "Ауыстыру туралы өтініш"
+      : snapshot.type_code === "CONCURRENT_DUTY.REQUEST" ? "Қоса атқару туралы өтініш" : "Демалыс туралы өтініш",
+  }, snapshot.context_snapshot, viewLocale, snapshot.leave_start_date, snapshot.leave_end_date,
+    snapshot.transfer_details, snapshot.concurrent_details) : null;
   return <section className="mt-8 space-y-3" data-testid="visa-inbox">
     <h2 className="text-lg font-semibold">Заявления на визировании и в отделе кадров</h2>
     {state === "loading" ? <p role="status">Загрузка заявлений на визировании…</p> : null}
@@ -63,7 +66,7 @@ export default function VisaInbox({ focusApplicationId = null }: { focusApplicat
       <p role="alert">{error}</p><button type="button" onClick={() => void refresh()} className="mt-3 rounded border border-amber-700 px-3 py-1.5 font-medium hover:bg-amber-100">Повторить</button>
     </div> : null}
     {state === "success" && items.length ? <div className="overflow-x-auto rounded-xl border"><table className="w-full text-left text-sm"><thead><tr><th className="p-3">Сотрудник</th><th className="p-3">Период</th><th className="p-3">Статус</th><th className="p-3">Действие</th></tr></thead><tbody>
-      {items.map(item => <tr key={item.application_id} className="border-t"><td className="p-3">{item.submitted_snapshot.context_snapshot.employee.fio}</td><td className="p-3">{item.submitted_snapshot.type_code === "TRANSFER.REQUEST" ? item.submitted_snapshot.leave_start_date : `${item.submitted_snapshot.leave_start_date} — ${item.submitted_snapshot.leave_end_date}`}</td><td className="p-3">{item.status === "ON_VISA" ? "На визировании" : "Передано в отдел кадров"}</td><td className="p-3"><button type="button" onClick={() => void open(item.application_id)} className="rounded border px-3 py-1">Открыть</button></td></tr>)}
+      {items.map(item => <tr key={item.application_id} className="border-t"><td className="p-3">{item.submitted_snapshot.context_snapshot.employee.fio}</td><td className="p-3">{["TRANSFER.REQUEST", "CONCURRENT_DUTY.REQUEST"].includes(item.submitted_snapshot.type_code) ? item.submitted_snapshot.leave_start_date : `${item.submitted_snapshot.leave_start_date} — ${item.submitted_snapshot.leave_end_date}`}</td><td className="p-3">{item.status === "ON_VISA" ? "На визировании" : "Передано в отдел кадров"}</td><td className="p-3"><button type="button" onClick={() => void open(item.application_id)} className="rounded border px-3 py-1">Открыть</button></td></tr>)}
     </tbody></table></div> : state === "success" ? <p className="text-sm text-zinc-500">Доступных заявлений нет.</p> : null}
     {selected ? <div className="fixed inset-0 z-50 overflow-auto bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Заявление на визировании"><article className="my-8 mx-auto max-w-3xl rounded bg-white p-6 text-zinc-900 shadow dark:bg-zinc-950 dark:text-zinc-100">
       <div className="flex justify-end"><button type="button" className="rounded border px-3 py-1" onClick={() => setSelected(null)}>Закрыть</button></div>

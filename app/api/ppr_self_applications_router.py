@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth import get_current_user
@@ -17,6 +17,9 @@ from app.services.personnel_employee_application_service import (
     list_drafts,
     published_templates,
     transfer_options,
+    concurrent_options,
+    cessation_options,
+    cessation_preview,
     update_draft,
 )
 from app.services.leave_application_visa_service import (
@@ -44,6 +47,16 @@ class ApplicationCreate(BaseModel):
     target_org_unit_id: int | None = Field(default=None, ge=1)
     target_position_id: int | None = Field(default=None, ge=1)
     transfer_rate: Decimal | None = None
+    concurrent_start_date: date | None = None
+    base_assignment_id: int | None = Field(default=None, ge=1)
+    additional_rate: Decimal | None = None
+    replacement_employee_id: int | None = Field(default=None, ge=1)
+    replacement_end_date: date | None = None
+    allowance_percent: Decimal | None = None
+    allowance_basis_ru: str | None = Field(default=None, max_length=500)
+    allowance_basis_kk: str | None = Field(default=None, max_length=500)
+    source_order_item_id: int | None = Field(default=None, ge=1)
+    cessation_date: date | None = None
 
 
 class ApplicationUpdate(BaseModel):
@@ -56,6 +69,16 @@ class ApplicationUpdate(BaseModel):
     target_org_unit_id: int | None = Field(default=None, ge=1)
     target_position_id: int | None = Field(default=None, ge=1)
     transfer_rate: Decimal | None = None
+    concurrent_start_date: date | None = None
+    base_assignment_id: int | None = Field(default=None, ge=1)
+    additional_rate: Decimal | None = None
+    replacement_employee_id: int | None = Field(default=None, ge=1)
+    replacement_end_date: date | None = None
+    allowance_percent: Decimal | None = None
+    allowance_basis_ru: str | None = Field(default=None, max_length=500)
+    allowance_basis_kk: str | None = Field(default=None, max_length=500)
+    source_order_item_id: int | None = Field(default=None, ge=1)
+    cessation_date: date | None = None
     refresh_context: bool = False
     explanation: str | None = Field(default=None, max_length=2000)
     substitute_employee_id: int | None = Field(default=None, ge=1)
@@ -94,6 +117,35 @@ def my_application_templates(_user: dict[str, Any] = Depends(get_current_user)) 
 @router.get("/transfer-options")
 def my_transfer_application_options(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     return transfer_options()
+
+
+@router.get("/concurrent-options")
+def my_concurrent_application_options(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    try:
+        return concurrent_options(user)
+    except EmployeeApplicationError as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/cessation-options")
+def my_cessation_application_options(user: dict[str, Any] = Depends(get_current_user)) -> list[dict[str, Any]]:
+    try:
+        return cessation_options(user)
+    except EmployeeApplicationError as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/cessation-preview")
+def my_cessation_application_preview(
+    source_order_item_id: int = Query(..., ge=1),
+    cessation_date: date = Query(...),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        return cessation_preview(user, source_order_item_id=source_order_item_id,
+            cessation_date=cessation_date)
+    except EmployeeApplicationError as exc:
+        raise _error(exc) from exc
 
 
 @router.get("")
