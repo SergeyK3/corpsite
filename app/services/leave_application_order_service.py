@@ -24,6 +24,9 @@ ORDER_TYPE_BY_APPLICATION = {
     "LEAVE.UNPAID.REQUEST": "LEAVE.UNPAID.GRANT",
     "TRANSFER.REQUEST": "TRANSFER",
     "CONCURRENT_DUTY.REQUEST": "CONCURRENT_DUTY_START",
+    "SUPPLEMENTARY_PAY.REQUEST": "SUPPLEMENTARY_PAY",
+    "LEAVE.CHILDCARE.REQUEST": "LEAVE.CHILDCARE.GRANT",
+    "MATERIAL_ASSISTANCE.REQUEST": "MATERIAL_ASSISTANCE",
 }
 
 
@@ -408,7 +411,8 @@ def _replacement_pay_payload(conn, snapshot: dict[str, Any], *, employee_id: int
             "allowance_recipient": recipient, "base_assignment_id": assignment_id}, expected_name
 
 
-def create_order_from_approved_application(user: dict[str, Any], application_id: int) -> dict[str, Any]:
+def create_order_from_approved_application(user: dict[str, Any], application_id: int,
+                                           *, amount_tenge: Decimal | None = None) -> dict[str, Any]:
     if not can_prepare_leave_order(user):
         raise EmployeeApplicationError("PERSONNEL_ORDER_PREPARE_FORBIDDEN", "Нет права подготовки кадровых приказов.", status=403)
     actor = int(user["user_id"])
@@ -419,6 +423,14 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
         if row["personnel_order_id"] is not None:
             order_id = int(row["personnel_order_id"])
             return {"order_id": order_id, "created": False, "order_type_code": order_type}
+
+        if order_type == "MATERIAL_ASSISTANCE":
+            try:
+                amount = Decimal(str(amount_tenge))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise EmployeeApplicationError("MATERIAL_AMOUNT_REQUIRED", "Укажите сумму материальной помощи.", status=422) from exc
+            if not amount.is_finite() or amount <= 0 or amount > 999999999 or amount.as_tuple().exponent < -2:
+                raise EmployeeApplicationError("MATERIAL_AMOUNT_INVALID", "Укажите положительную сумму в тенге, не более двух знаков после запятой.", status=422)
 
         employee = snapshot["context_snapshot"].get("employee") or {}
         position = employee.get("position") or {}
@@ -436,14 +448,30 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
             "position_title_kk": position.get("name_kk") or "",
             "org_unit_title_kk": unit.get("name_kk") or "",
             "org_unit_id": int(snapshot["org_unit_id"]),
-            "document_forms_ru": employee.get("document_forms_ru") or {},
-            "document_forms_kk": employee.get("document_forms_kk") or {},
+            "document_forms_ru": dict(employee.get("document_forms_ru") or {}),
+            "document_forms_kk": dict(employee.get("document_forms_kk") or {}),
             "application_date": basis_date,
             "application_number": str(application_id),
             "basis": basis,
             "source_application": {"application_id": application_id, "url": source_url,
                                    "submitted_revision": snapshot.get("revision")},
         }
+        if order_type == "MATERIAL_ASSISTANCE":
+            payload["material_assistance"] = {"amount_tenge": str(amount)}
+            payload["position_document_possessive_kk"] = position.get("document_possessive_kk") or ""
+            for locale in ("ru", "kk"):
+                key = f"employee_full_name_dative_{locale}"
+                if not payload[f"document_forms_{locale}"].get(key):
+                    payload[f"document_forms_{locale}"][key] = _replacement_name_form(employee["fio"], locale=locale, case="dative")
+            unit_form = str((employee.get("document_forms_kk") or {}).get("org_unit_document_genitive_kk") or "").strip()
+            if not unit_form:
+                unit_form = conn.execute(text("""
+                    SELECT document_genitive_kk FROM public.org_units WHERE unit_id=:id
+                """), {"id": int(snapshot["org_unit_id"])}).scalar() or ""
+            # The agreed wording for unit 56 is scoped to this draft; the directory stays untouched.
+            if not unit_form and int(snapshot["org_unit_id"]) == 56:
+                unit_form = "Адами ресурстарды басқару бөлімінің"
+            payload["document_forms_kk"]["org_unit_document_genitive_kk"] = unit_form
         pay_order_name = None
         if order_type == "CONCURRENT_DUTY_START":
             if (snapshot.get("concurrent_details") or {}).get("allowance"):
@@ -460,10 +488,35 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
         elif order_type == "TRANSFER":
             payload.update(_transfer_payload(snapshot, start=start, end=end,
                 application_id=application_id, basis_date=row["submitted_at"].date()))
+        elif order_type == "SUPPLEMENTARY_PAY":
+            details = snapshot.get("application_details") or {}
+            forms_ru = employee.get("document_forms_ru") or {}
+            forms_kk = employee.get("document_forms_kk") or {}
+            payload["allowance"] = {
+                "percent": details.get("percent"),
+                "basis_ru": details.get("basis_ru"), "basis_kk": details.get("basis_kk"),
+                "employee_dative_ru": forms_ru.get("employee_full_name_dative_ru") or "",
+                "employee_dative_kk": forms_kk.get("employee_full_name_dative_kk") or "",
+            }
+            payload["allowance_recipient"] = {
+                "position_ru": position.get("name") or "", "position_kk": position.get("name_kk") or "",
+                "org_unit_ru": unit.get("name") or "", "org_unit_kk": unit.get("name_kk") or "",
+            }
+        elif order_type == "LEAVE.CHILDCARE.GRANT":
+            details = snapshot.get("application_details") or {}
+            payload.update({"leave_start": start.isoformat(), "leave_end": end.isoformat(),
+                            "leave_days": (end - start).days + 1,
+                            "org_unit_name": unit.get("name") or "", "position_name": position.get("name") or ""})
+            payload["basis"]["birth_certificate"] = {
+                "date": details.get("birth_certificate_date"),
+                "number": details.get("birth_certificate_number"),
+            }
         elif order_type == "LEAVE.UNPAID.GRANT":
             days = (end - start).days + 1
             payload["leave"] = {"period_type": "SINGLE_DAY" if start == end else "CONTINUOUS_RANGE",
                                 "start": start.isoformat(), "end": end.isoformat(), "days": days}
+        elif order_type == "MATERIAL_ASSISTANCE":
+            pass
         else:
             days = (end - start).days + 1
             payload.update({"leave_start": start.isoformat(), "leave_end": end.isoformat(),
@@ -475,6 +528,19 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
                                                   "url": source_url,
                                                   "submitted_revision": snapshot.get("revision")}},
         )
+        if order_type == "MATERIAL_ASSISTANCE":
+            selected = conn.execute(text("""
+                SELECT v.template_version_id FROM public.personnel_order_templates t
+                JOIN public.personnel_order_template_versions v ON v.template_id=t.template_id
+                WHERE t.item_type_code='MATERIAL_ASSISTANCE' AND t.is_default IS TRUE
+                  AND v.status='PUBLISHED'
+                FOR SHARE OF v
+            """)).scalars().all()
+            if len(selected) != 1:
+                raise EmployeeApplicationError("MATERIAL_TEMPLATE_UNAVAILABLE", "Опубликованный основной вариант приказа о материальной помощи недоступен.", status=409)
+            conn.execute(text("""UPDATE public.personnel_orders
+                                 SET selected_template_version_id=:version_id WHERE order_id=:order_id"""),
+                         {"version_id": selected[0], "order_id": order_id})
         if order_type == "CONCURRENT_DUTY_START":
             selected = conn.execute(text("""
                 SELECT v.template_version_id FROM public.personnel_order_templates t
@@ -505,11 +571,11 @@ def create_order_from_approved_application(user: dict[str, Any], application_id:
         """), {"item_id": item_id, "employee_id": int(row["employee_id"]),
                "document_date": row["submitted_at"].date(),
                "document_number": str(application_id)})
-        if order_type != "TRANSFER":
+        if order_type not in {"TRANSFER", "MATERIAL_ASSISTANCE"}:
             conn.execute(text("""UPDATE public.personnel_order_items
                                  SET period_start=:start,period_end=:end WHERE item_id=:item_id"""),
                          {"start": start, "end": end, "item_id": item_id})
-        if order_type == "TRANSFER":
+        if order_type in {"TRANSFER", "MATERIAL_ASSISTANCE"}:
             from app.services.personnel_orders_editorial.generation_service import generate_editorial
             generate_editorial(order_id, user_id=actor, conn=conn)
         conn.execute(text("""UPDATE public.personnel_employee_application_drafts

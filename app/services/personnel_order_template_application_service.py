@@ -213,6 +213,32 @@ def _values(conn:Any,item:Mapping[str,Any],template:Mapping[str,Any]|None=None):
     (f" (подразделение «{unit_title}»)" if locale=="ru" else f" («{unit_title}»)")
     if unit_title and not _unit_already_in_position(position_title,unit_title) else ""
    )
+ if str(item["item_type_code"]) == "MATERIAL_ASSISTANCE":
+  from decimal import Decimal, InvalidOperation
+  detail=payload.get("material_assistance") or {}
+  try: amount=Decimal(str(detail.get("amount_tenge")))
+  except (InvalidOperation, TypeError, ValueError) as exc: raise TemplateApplicationError("Укажите сумму материальной помощи.") from exc
+  if not amount.is_finite() or amount<=0: raise TemplateApplicationError("Сумма материальной помощи должна быть положительной.")
+  values["material.amount_tenge"]=(f"{amount:,.0f}" if amount==amount.to_integral_value() else f"{amount:,.2f}").replace(",", " ").replace(".", ",")
+  values["position.dative_ru"]=_mapped_text(payload.get("document_forms_ru"),"position_document_dative_ru") or russian_reference_case(values["position.title_ru"],"dative")
+  values["org_unit.genitive_ru"]=_mapped_text(payload.get("document_forms_ru"),"org_unit_document_genitive_ru") or russian_reference_case(values["org_unit.title_ru"],"genitive")
+  values["position.document_possessive_kk"]=forms["position.document_possessive_kk"] or str(payload.get("position_document_possessive_kk") or "")
+  unit_ru=values["org_unit.genitive_ru"].strip()
+  role_ru=values["position.dative_ru"].strip()
+  if unit_ru and role_ru.casefold().endswith(unit_ru.casefold()):
+   values["position.dative_ru"]=role_ru[:-len(unit_ru)].strip()
+  unit_kk=values["org_unit.document_genitive_kk"].strip()
+  role_kk=values["position.document_possessive_kk"].strip()
+  if unit_kk and role_kk.casefold().startswith(unit_kk.casefold()):
+   values["position.document_possessive_kk"]=role_kk[len(unit_kk):].strip()
+  basis=conn.execute(text("SELECT basis_type,document_date,document_number FROM public.personnel_order_item_bases WHERE order_item_id=:id"),{"id":item["item_id"]}).mappings().first()
+  if not basis or basis["basis_type"]!="PERSONAL_APPLICATION" or not basis["document_date"] or not basis["document_number"]:
+   raise TemplateApplicationError("Укажите дату и номер заявления в основании приказа.")
+  date_ru=format_leave_date(basis["document_date"],"ru")
+  date_kk=format_leave_date(basis["document_date"],"kk")
+  number=str(basis["document_number"])
+  values["basis.application_reference_ru"]=f"личное заявление №{number} от {date_ru}"
+  values["basis.application_reference_kk"]=f"қызметкердің {date_kk} күнгі №{number} жеке өтініші"
  if str(item["item_type_code"]) == "HIRE":
   from app.services.personnel_order_hire_wording import hire_department_destination_kk, hire_position_accusative_ru
   from app.services.personnel_order_transfer_name import confirmed_transfer_accusative

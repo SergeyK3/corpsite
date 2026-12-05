@@ -57,6 +57,18 @@ class ApplicationCreate(BaseModel):
     allowance_basis_kk: str | None = Field(default=None, max_length=500)
     source_order_item_id: int | None = Field(default=None, ge=1)
     cessation_date: date | None = None
+    effective_date: date | None = None
+    supplementary_percent: Decimal | None = None
+    supplementary_basis_ru: str | None = Field(default=None, max_length=500)
+    supplementary_basis_kk: str | None = Field(default=None, max_length=500)
+    birth_certificate_date: date | None = None
+    birth_certificate_number: str | None = Field(default=None, max_length=100)
+    application_fields: dict[str, str] | None = None
+
+
+class PersonnelOrderFromApplicationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount_tenge: Decimal | None = None
 
 
 class ApplicationUpdate(BaseModel):
@@ -79,6 +91,13 @@ class ApplicationUpdate(BaseModel):
     allowance_basis_kk: str | None = Field(default=None, max_length=500)
     source_order_item_id: int | None = Field(default=None, ge=1)
     cessation_date: date | None = None
+    effective_date: date | None = None
+    supplementary_percent: Decimal | None = None
+    supplementary_basis_ru: str | None = Field(default=None, max_length=500)
+    supplementary_basis_kk: str | None = Field(default=None, max_length=500)
+    birth_certificate_date: date | None = None
+    birth_certificate_number: str | None = Field(default=None, max_length=100)
+    application_fields: dict[str, str] | None = None
     refresh_context: bool = False
     explanation: str | None = Field(default=None, max_length=2000)
     substitute_employee_id: int | None = Field(default=None, ge=1)
@@ -179,9 +198,11 @@ def my_visa_detail(application_id: int, user: dict[str, Any] = Depends(get_curre
 
 @router.post("/visa/inbox/{application_id}/personnel-order")
 def create_my_visa_personnel_order(application_id: int,
+                                   payload: PersonnelOrderFromApplicationIn | None = None,
                                    user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     try:
-        return create_order_from_approved_application(user, application_id)
+        return create_order_from_approved_application(user, application_id,
+            amount_tenge=payload.amount_tenge if payload else None)
     except EmployeeApplicationError as exc:
         raise _error(exc) from exc
     except PersonnelOrderValidationError as exc:
@@ -261,5 +282,3 @@ def submit_my_application(application_id: int, body: ApplicationSubmit,
         return submit(user, application_id, body.expected_revision)
     except EmployeeApplicationError as exc:
         raise _error(exc) from exc
-
-

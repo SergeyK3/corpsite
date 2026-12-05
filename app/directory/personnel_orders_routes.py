@@ -242,6 +242,30 @@ def create_manual_personnel_order_draft_route(payload: PersonnelOrderManualDraft
         raise HTTPException(status_code=409, detail={"code": str(exc)})
 
 
+@router.get("/personnel-orders/material-assistance-applications")
+def list_material_assistance_applications_route(
+    employee_id: int = Query(..., ge=1),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Unlinked approved material-assistance applications eligible for a manual draft."""
+    require_personnel_admin_or_403(user)
+    from sqlalchemy import text
+    from app.db.engine import engine
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT a.application_id,a.submitted_at
+            FROM public.personnel_employee_application_drafts a
+            JOIN public.personnel_application_template_versions v ON v.version_id=a.template_version_id
+            JOIN public.personnel_application_templates t ON t.template_id=v.template_id
+            WHERE a.employee_id=:employee_id AND a.type_code='MATERIAL_ASSISTANCE.REQUEST'
+              AND a.status='VISA_APPROVED' AND a.personnel_order_id IS NULL
+              AND t.type_code='MATERIAL_ASSISTANCE.REQUEST'
+            ORDER BY a.submitted_at DESC,a.application_id DESC
+        """), {"employee_id": employee_id}).mappings().all()
+    return {"items": [{"application_id": row["application_id"],
+                       "submitted_at": row["submitted_at"].isoformat()} for row in rows]}
+
+
 def _require_user_id(user: Dict[str, Any]) -> int:
     uid = user.get("user_id") or user.get("id")
     if uid is None:

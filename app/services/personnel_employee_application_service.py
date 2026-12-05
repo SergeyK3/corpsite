@@ -12,7 +12,32 @@ from sqlalchemy import text
 from app.api.ppr_self_orders_router import _employee_for_user
 from app.db.engine import engine
 from app.services.directory_service import get_employee
-from app.services.personnel_application_template_service import TYPE_CODES, TRANSFER_TYPE_CODE, CONCURRENT_TYPE_CODE, is_replacement_template, is_pay_replacement_template, is_own_salary_replacement_template, is_cessation_template
+from app.services.personnel_application_template_service import TYPE_CODES, TRANSFER_TYPE_CODE, CONCURRENT_TYPE_CODE, SUPPLEMENTARY_TYPE_CODE, CHILDCARE_TYPE_CODE, EDUCATION_CHANGE_TYPE_CODE, CATEGORY_CHANGE_TYPE_CODE, SERVICE_LENGTH_CHANGE_TYPE_CODE, ANNUAL_RECALL_TYPE_CODE, EMPLOYEE_TERMINATION_TYPE_CODE, CHILDCARE_RETURN_TYPE_CODE, PERSONAL_NAME_CHANGE_TYPE_CODE, is_replacement_template, is_pay_replacement_template, is_own_salary_replacement_template, is_cessation_template
+
+RECORD_CHANGE_FIELDS = {
+    EDUCATION_CHANGE_TYPE_CODE: frozenset({"education_level_ru", "education_level_kk", "education_specialty_ru",
+        "education_specialty_kk", "education_document_kind_ru", "education_document_kind_kk",
+        "education_document_number", "education_document_date"}),
+    CATEGORY_CHANGE_TYPE_CODE: frozenset({"medical_specialty_ru", "medical_specialty_kk", "category_level_ru",
+        "category_level_kk", "category_valid_until", "certificate_number", "certificate_date"}),
+    SERVICE_LENGTH_CHANGE_TYPE_CODE: frozenset({"service_length_ru", "service_length_kk", "basis_ru", "basis_kk"}),
+    ANNUAL_RECALL_TYPE_CODE: frozenset({"recall_initiator", "original_leave_start", "original_leave_end"}),
+    EMPLOYEE_TERMINATION_TYPE_CODE: frozenset(),
+    CHILDCARE_RETURN_TYPE_CODE: frozenset({"return_mode"}),
+    PERSONAL_NAME_CHANGE_TYPE_CODE: frozenset({"identity_document_kind_ru", "identity_document_kind_kk",
+        "identity_document_number", "identity_document_date"}),
+}
+OPTIONAL_APPLICATION_FIELDS = {
+    ANNUAL_RECALL_TYPE_CODE: frozenset({"original_leave_order_number", "original_leave_order_date"}),
+    EMPLOYEE_TERMINATION_TYPE_CODE: frozenset({"termination_reason_ru", "termination_reason_kk"}),
+    CHILDCARE_RETURN_TYPE_CODE: frozenset({"source_order_number", "source_order_date"}),
+    PERSONAL_NAME_CHANGE_TYPE_CODE: frozenset({"old_surname", "new_surname", "old_patronymic", "new_patronymic",
+        "identity_document_issuer_ru", "identity_document_issuer_kk"}),
+}
+RECORD_CHANGE_TYPES = frozenset(RECORD_CHANGE_FIELDS)
+RECORD_CHANGE_DATE_FIELDS = frozenset({"education_document_date", "category_valid_until", "certificate_date",
+    "original_leave_start", "original_leave_end", "original_leave_order_date", "source_order_date",
+    "identity_document_date"})
 
 
 class EmployeeApplicationError(ValueError):
@@ -132,7 +157,7 @@ def published_templates() -> list[dict[str, Any]]:
                    v.body_ru, v.body_kk, v.signature_ru, v.signature_kk
             FROM public.personnel_application_templates t
             JOIN public.personnel_application_template_versions v ON v.template_id=t.template_id
-            WHERE v.status='PUBLISHED' AND t.type_code IN ('LEAVE.ANNUAL.GRANT','LEAVE.UNPAID.REQUEST','TRANSFER.REQUEST','CONCURRENT_DUTY.REQUEST')
+            WHERE v.status='PUBLISHED' AND t.type_code IN ('LEAVE.ANNUAL.GRANT','LEAVE.UNPAID.REQUEST','TRANSFER.REQUEST','CONCURRENT_DUTY.REQUEST','SUPPLEMENTARY_PAY.REQUEST','LEAVE.CHILDCARE.REQUEST','EDUCATION_INFORMATION_CHANGE.REQUEST','QUALIFICATION_CATEGORY.REQUEST','SERVICE_LENGTH_CHANGE.REQUEST','LEAVE.ANNUAL.RECALL.REQUEST','TERMINATION.EMPLOYEE_INITIATIVE.REQUEST','LEAVE.CHILDCARE.RETURN.REQUEST','PERSONAL_NAME_CHANGE.REQUEST','MATERIAL_ASSISTANCE.REQUEST')
             ORDER BY t.template_id
         """)).mappings().all()
         return [dict(row) for row in rows]
@@ -148,6 +173,80 @@ def _require_link(user: dict[str, Any]) -> int:
 def _validate_dates(start: date, end: date) -> None:
     if end < start:
         raise EmployeeApplicationError("DATE_RANGE_INVALID", "Дата окончания должна быть не раньше даты начала.", status=422)
+
+
+def _special_details(type_code: str, *, percent: Decimal | None = None,
+                     basis_ru: str | None = None, basis_kk: str | None = None,
+                     certificate_date: date | None = None, certificate_number: str | None = None,
+                     fields: dict[str, str] | None = None) -> dict[str, str] | None:
+    if type_code in RECORD_CHANGE_TYPES:
+        if any(value is not None for value in (percent, basis_ru, basis_kk, certificate_date, certificate_number)):
+            raise EmployeeApplicationError("APPLICATION_FIELDS_INVALID", "Реквизиты другого вида заявления здесь не используются.", status=422)
+        required = RECORD_CHANGE_FIELDS[type_code]
+        optional = OPTIONAL_APPLICATION_FIELDS.get(type_code, frozenset())
+        if not isinstance(fields, dict) or not required <= set(fields) or set(fields) - (required | optional):
+            raise EmployeeApplicationError("RECORD_CHANGE_FIELDS_REQUIRED", "Заполните реквизиты выбранного вида заявления.", status=422)
+        cleaned: dict[str, str] = {}
+        for key in fields:
+            value = fields[key]
+            if not isinstance(value, str) or (key in required and not value.strip()) or len(value.strip()) > 2000:
+                raise EmployeeApplicationError("RECORD_CHANGE_FIELDS_INVALID", f"Уточните поле {key}.", status=422)
+            if value.strip():
+                cleaned[key] = value.strip()
+        for key in set(cleaned) & RECORD_CHANGE_DATE_FIELDS:
+            try:
+                parsed = date.fromisoformat(cleaned[key])
+                if parsed.isoformat() != cleaned[key] or parsed.year < 1900:
+                    raise ValueError()
+            except ValueError as exc:
+                raise EmployeeApplicationError("RECORD_CHANGE_DATE_INVALID", f"Укажите полную дату {key}.", status=422) from exc
+        def pair(left: str, right: str) -> None:
+            if bool(cleaned.get(left)) != bool(cleaned.get(right)):
+                raise EmployeeApplicationError("APPLICATION_FIELD_PAIR_REQUIRED", f"Заполните вместе {left} и {right}.", status=422)
+        if type_code == ANNUAL_RECALL_TYPE_CODE:
+            if cleaned["recall_initiator"] not in {"EMPLOYER", "EMPLOYEE"}:
+                raise EmployeeApplicationError("RECALL_INITIATOR_INVALID", "Укажите, кто инициирует отзыв.", status=422)
+            if cleaned["original_leave_end"] < cleaned["original_leave_start"]:
+                raise EmployeeApplicationError("ORIGINAL_LEAVE_PERIOD_INVALID", "Проверьте период исходного отпуска.", status=422)
+            pair("original_leave_order_number", "original_leave_order_date")
+        elif type_code == EMPLOYEE_TERMINATION_TYPE_CODE:
+            pair("termination_reason_ru", "termination_reason_kk")
+        elif type_code == CHILDCARE_RETURN_TYPE_CODE:
+            if cleaned["return_mode"] not in {"EARLY", "AT_END"}:
+                raise EmployeeApplicationError("CHILDCARE_RETURN_MODE_INVALID", "Укажите досрочный выход или выход по окончании отпуска.", status=422)
+            pair("source_order_number", "source_order_date")
+        elif type_code == PERSONAL_NAME_CHANGE_TYPE_CODE:
+            pair("old_surname", "new_surname")
+            pair("old_patronymic", "new_patronymic")
+            pair("identity_document_issuer_ru", "identity_document_issuer_kk")
+            if not (cleaned.get("old_surname") or cleaned.get("old_patronymic")):
+                raise EmployeeApplicationError("PERSONAL_NAME_CHANGE_REQUIRED", "Укажите смену фамилии, отчества или обоих полей.", status=422)
+        return cleaned
+    if fields is not None:
+        raise EmployeeApplicationError("APPLICATION_FIELDS_INVALID", "Дополнительные реквизиты относятся к другому виду заявления.", status=422)
+    if type_code == SUPPLEMENTARY_TYPE_CODE:
+        if percent not in (Decimal("25"), Decimal("50")) or not _text(basis_ru) or not _text(basis_kk):
+            raise EmployeeApplicationError("SUPPLEMENTARY_FIELDS_REQUIRED", "Выберите 25% или 50% и укажите основания RU/KK.", status=422)
+        if certificate_date is not None or certificate_number is not None:
+            raise EmployeeApplicationError("APPLICATION_FIELDS_INVALID", "Реквизиты свидетельства относятся только к отпуску по уходу за ребёнком.", status=422)
+        return {"percent": str(percent), "basis_ru": _text(basis_ru), "basis_kk": _text(basis_kk)}
+    if type_code == CHILDCARE_TYPE_CODE:
+        if certificate_date is None or not _text(certificate_number):
+            raise EmployeeApplicationError("BIRTH_CERTIFICATE_REQUIRED", "Укажите дату и номер свидетельства о рождении.", status=422)
+        if percent is not None or basis_ru is not None or basis_kk is not None:
+            raise EmployeeApplicationError("APPLICATION_FIELDS_INVALID", "Поля доплаты относятся только к заявлению о дополнительной оплате.", status=422)
+        return {"birth_certificate_date": certificate_date.isoformat(), "birth_certificate_number": _text(certificate_number)}
+    if any(value is not None for value in (percent, basis_ru, basis_kk, certificate_date, certificate_number)):
+        raise EmployeeApplicationError("APPLICATION_FIELDS_INVALID", "Для выбранного вида заявления дополнительные поля не предусмотрены.", status=422)
+    return None
+
+
+def _validate_variant_effective_date(type_code: str, details: dict[str, str] | None, effective: date) -> None:
+    if type_code == ANNUAL_RECALL_TYPE_CODE and details is not None:
+        first = date.fromisoformat(details["original_leave_start"])
+        last = date.fromisoformat(details["original_leave_end"])
+        if not first <= effective <= last:
+            raise EmployeeApplicationError("RECALL_DATE_OUTSIDE_LEAVE", "Дата выхода должна приходиться на исходный отпуск.", status=422)
 
 
 def transfer_options() -> dict[str, list[dict[str, Any]]]:
@@ -422,7 +521,7 @@ def list_drafts(user: dict[str, Any]) -> list[dict[str, Any]]:
     employee_id = _require_link(user)
     with engine.connect() as conn:
         rows = conn.execute(text("""
-            SELECT a.application_id,a.type_code,a.language,a.leave_start_date,a.leave_end_date,a.transfer_details,a.concurrent_details,
+            SELECT a.application_id,a.type_code,a.language,a.leave_start_date,a.leave_end_date,a.transfer_details,a.concurrent_details,a.application_details,
                    a.template_version_id,v.version_number,a.revision,a.status,a.submitted_at,
                    a.visa_decided_at,a.return_reason,a.substitute_consent_status,
                    a.substitute_employee_id,a.created_at,a.updated_at,t.name_ru,t.name_kk
@@ -473,7 +572,11 @@ def create_draft(user: dict[str, Any], *, type_code: str, template_version_id: i
                   additional_rate: Decimal | None = None, replacement_employee_id: int | None = None,
                   replacement_end_date: date | None = None, allowance_percent: Decimal | None = None,
                    allowance_basis_ru: str | None = None, allowance_basis_kk: str | None = None,
-                   source_order_item_id: int | None = None, cessation_date: date | None = None) -> dict[str, Any]:
+                   source_order_item_id: int | None = None, cessation_date: date | None = None,
+                   effective_date: date | None = None, supplementary_percent: Decimal | None = None,
+                   supplementary_basis_ru: str | None = None, supplementary_basis_kk: str | None = None,
+                   birth_certificate_date: date | None = None, birth_certificate_number: str | None = None,
+                   application_fields: dict[str, str] | None = None) -> dict[str, Any]:
     employee_id = _require_link(user)
     if type_code not in TYPE_CODES or language not in {"ru", "kk"}:
         raise EmployeeApplicationError("APPLICATION_FIELDS_INVALID", "Выберите опубликованный тип и язык заявления.", status=422)
@@ -481,6 +584,11 @@ def create_draft(user: dict[str, Any], *, type_code: str, template_version_id: i
         if transfer_date is None:
             raise EmployeeApplicationError("TRANSFER_DATE_REQUIRED", "Укажите дату перевода.", status=422)
         leave_start_date = leave_end_date = transfer_date
+    elif type_code == SUPPLEMENTARY_TYPE_CODE or type_code in RECORD_CHANGE_TYPES:
+        if effective_date is None:
+            raise EmployeeApplicationError("SUPPLEMENTARY_DATE_REQUIRED" if type_code == SUPPLEMENTARY_TYPE_CODE
+                else "EFFECTIVE_DATE_REQUIRED", "Укажите дату начала действия.", status=422)
+        leave_start_date = leave_end_date = effective_date
     elif type_code == CONCURRENT_TYPE_CODE:
         # The pinned template, checked below, determines whether this is a start or an end.
         pass
@@ -508,6 +616,12 @@ def create_draft(user: dict[str, Any], *, type_code: str, template_version_id: i
             leave_start_date = leave_end_date = concurrent_start_date
         elif source_order_item_id is not None or cessation_date is not None:
             raise EmployeeApplicationError("CESSATION_FIELDS_UNSUPPORTED", "Поля прекращения доступны только в соответствующем шаблоне.", status=422)
+        application_details = _special_details(type_code, percent=supplementary_percent,
+            basis_ru=supplementary_basis_ru, basis_kk=supplementary_basis_kk,
+            certificate_date=birth_certificate_date, certificate_number=birth_certificate_number,
+            fields=application_fields)
+        if type_code in RECORD_CHANGE_TYPES:
+            _validate_variant_effective_date(type_code, application_details, leave_start_date)
         transfer = (_transfer_details(conn, org_unit_id=target_org_unit_id,
             position_id=target_position_id, rate=transfer_rate) if type_code == TRANSFER_TYPE_CODE else None)
         replacement_mode = is_replacement_template(version, type_code)
@@ -547,15 +661,16 @@ def create_draft(user: dict[str, Any], *, type_code: str, template_version_id: i
         application_id = conn.execute(text("""
             INSERT INTO public.personnel_employee_application_drafts
               (owner_user_id,employee_id,template_version_id,type_code,language,
-                leave_start_date,leave_end_date,context_snapshot,transfer_details,concurrent_details)
+                leave_start_date,leave_end_date,context_snapshot,transfer_details,concurrent_details,application_details)
             VALUES (:user,:employee,:version,:type,:language,:start,:end,CAST(:snapshot AS jsonb),
-                    CAST(:transfer AS jsonb),CAST(:concurrent AS jsonb))
+                    CAST(:transfer AS jsonb),CAST(:concurrent AS jsonb),CAST(:details AS jsonb))
             RETURNING application_id
         """), {"user": int(user["user_id"]), "employee": employee_id, "version": template_version_id,
                "type": type_code, "language": language, "start": leave_start_date, "end": leave_end_date,
                "snapshot": json.dumps(snapshot, ensure_ascii=False),
                 "transfer": json.dumps(transfer, ensure_ascii=False) if transfer else None,
-                "concurrent": json.dumps(concurrent, ensure_ascii=False) if concurrent else None}).scalar_one()
+                "concurrent": json.dumps(concurrent, ensure_ascii=False) if concurrent else None,
+                "details": json.dumps(application_details, ensure_ascii=False) if application_details else None}).scalar_one()
         return _detail(conn, application_id, int(user["user_id"]), employee_id)
 
 
@@ -568,6 +683,10 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
                   replacement_end_date: date | None = None, allowance_percent: Decimal | None = None,
                   allowance_basis_ru: str | None = None, allowance_basis_kk: str | None = None,
                   source_order_item_id: int | None = None, cessation_date: date | None = None,
+                  effective_date: date | None = None, supplementary_percent: Decimal | None = None,
+                  supplementary_basis_ru: str | None = None, supplementary_basis_kk: str | None = None,
+                  birth_certificate_date: date | None = None, birth_certificate_number: str | None = None,
+                  application_fields: dict[str, str] | None = None,
                  refresh_context: bool = False, explanation: str | None = None,
                  substitute_employee_id: int | None = None) -> dict[str, Any]:
     employee_id = _require_link(user)
@@ -656,12 +775,30 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
                     if replacement is not None:
                         concurrent["replacement"] = replacement
             transfer = None
+        elif current["type_code"] == SUPPLEMENTARY_TYPE_CODE or current["type_code"] in RECORD_CHANGE_TYPES:
+            start = effective_date or current["leave_start_date"]
+            leave_start_date = leave_end_date = start
+            transfer = concurrent = None
         else:
             if leave_start_date is None or leave_end_date is None:
                 raise EmployeeApplicationError("APPLICATION_DATES_REQUIRED", "Укажите даты отпуска.", status=422)
             _validate_dates(leave_start_date, leave_end_date)
             transfer = None
             concurrent = None
+        previous_details = current.get("application_details") or {}
+        previous_legacy_details = previous_details if current["type_code"] not in RECORD_CHANGE_TYPES else {}
+        application_details = _special_details(current["type_code"],
+            percent=supplementary_percent if supplementary_percent is not None else
+                (Decimal(str(previous_legacy_details["percent"])) if "percent" in previous_legacy_details else None),
+            basis_ru=supplementary_basis_ru if supplementary_basis_ru is not None else previous_legacy_details.get("basis_ru"),
+            basis_kk=supplementary_basis_kk if supplementary_basis_kk is not None else previous_legacy_details.get("basis_kk"),
+            certificate_date=birth_certificate_date if birth_certificate_date is not None else
+                (date.fromisoformat(previous_legacy_details["birth_certificate_date"]) if "birth_certificate_date" in previous_legacy_details else None),
+            certificate_number=birth_certificate_number if birth_certificate_number is not None else previous_legacy_details.get("birth_certificate_number"),
+            fields=(application_fields if application_fields is not None else previous_details)
+                if current["type_code"] in RECORD_CHANGE_TYPES else application_fields)
+        if current["type_code"] in RECORD_CHANGE_TYPES:
+            _validate_variant_effective_date(current["type_code"], application_details, leave_start_date)
         new_snapshot = _snapshot(employee_id) if refresh_context else None
         if substitute_employee_id == employee_id:
             raise EmployeeApplicationError("SUBSTITUTE_SELF", "Нельзя выбрать себя замещающим.", status=422)
@@ -675,7 +812,7 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
             UPDATE public.personnel_employee_application_drafts
             SET language=:language,leave_start_date=:start,leave_end_date=:end,
                 transfer_details=CAST(:transfer AS jsonb),
-                 concurrent_details=CAST(:concurrent AS jsonb),
+                 concurrent_details=CAST(:concurrent AS jsonb),application_details=CAST(:details AS jsonb),
                 explanation=:explanation,substitute_employee_id=:substitute,
                 substitute_user_id=CASE WHEN :changed THEN NULL ELSE substitute_user_id END,
                 substitute_consent_status=CASE WHEN :changed THEN NULL ELSE substitute_consent_status END,
@@ -689,6 +826,7 @@ def update_draft(user: dict[str, Any], application_id: int, *, expected_revision
                "changed": consent_changed,
                "transfer": json.dumps(transfer, ensure_ascii=False) if transfer else None,
                "concurrent": json.dumps(concurrent, ensure_ascii=False) if concurrent else None,
+               "details": json.dumps(application_details, ensure_ascii=False) if application_details else None,
                "snapshot": json.dumps(new_snapshot, ensure_ascii=False) if new_snapshot is not None else None,
                "id": application_id})
         if refresh_context:

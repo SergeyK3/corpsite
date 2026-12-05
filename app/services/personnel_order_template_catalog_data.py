@@ -371,6 +371,9 @@ CATALOG_PROJECTIONS[SERVICE_LENGTH_TYPE] = dict(
     pilot_detail=None, template_detail=None)
 from app.services.personnel_order_category_classifier_contract import REQUIRED_ORDER_FIELDS, ORDER_NOTES
 from app.services.personnel_order_personal_data_contract import TYPE as PERSONAL_DATA_TYPE, TEXTS as PERSONAL_DATA_TEXTS, REQUIRED_FIELDS as PERSONAL_DATA_FIELDS, NOTES as PERSONAL_DATA_NOTES
+from app.services.personnel_order_material_assistance_contract import TYPE as MATERIAL_ASSISTANCE_TYPE, PROJECTION as MATERIAL_ASSISTANCE_PROJECTION
+CATALOG_PROJECTIONS[MATERIAL_ASSISTANCE_TYPE] = MATERIAL_ASSISTANCE_PROJECTION
+
 CATALOG_PROJECTIONS[PERSONAL_DATA_TYPE] = dict(
     title_ru=PERSONAL_DATA_TEXTS['title_ru'], title_kk=PERSONAL_DATA_TEXTS['title_kk'], source='BUILT_IN',
     support_level='SUPPORTED', supported_locales=['ru', 'kk'], uses_specialized_generator=False,

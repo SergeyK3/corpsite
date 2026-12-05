@@ -12,7 +12,21 @@ ANNUAL_TYPE_CODE = "LEAVE.ANNUAL.GRANT"
 UNPAID_TYPE_CODE = "LEAVE.UNPAID.REQUEST"
 TRANSFER_TYPE_CODE = "TRANSFER.REQUEST"
 CONCURRENT_TYPE_CODE = "CONCURRENT_DUTY.REQUEST"
-TYPE_CODES = frozenset({ANNUAL_TYPE_CODE, UNPAID_TYPE_CODE, TRANSFER_TYPE_CODE, CONCURRENT_TYPE_CODE})
+SUPPLEMENTARY_TYPE_CODE = "SUPPLEMENTARY_PAY.REQUEST"
+CHILDCARE_TYPE_CODE = "LEAVE.CHILDCARE.REQUEST"
+EDUCATION_CHANGE_TYPE_CODE = "EDUCATION_INFORMATION_CHANGE.REQUEST"
+CATEGORY_CHANGE_TYPE_CODE = "QUALIFICATION_CATEGORY.REQUEST"
+SERVICE_LENGTH_CHANGE_TYPE_CODE = "SERVICE_LENGTH_CHANGE.REQUEST"
+ANNUAL_RECALL_TYPE_CODE = "LEAVE.ANNUAL.RECALL.REQUEST"
+EMPLOYEE_TERMINATION_TYPE_CODE = "TERMINATION.EMPLOYEE_INITIATIVE.REQUEST"
+CHILDCARE_RETURN_TYPE_CODE = "LEAVE.CHILDCARE.RETURN.REQUEST"
+PERSONAL_NAME_CHANGE_TYPE_CODE = "PERSONAL_NAME_CHANGE.REQUEST"
+MATERIAL_ASSISTANCE_APPLICATION_TYPE_CODE = "MATERIAL_ASSISTANCE.REQUEST"
+TYPE_CODES = frozenset({ANNUAL_TYPE_CODE, UNPAID_TYPE_CODE, TRANSFER_TYPE_CODE, CONCURRENT_TYPE_CODE,
+                        SUPPLEMENTARY_TYPE_CODE, CHILDCARE_TYPE_CODE, EDUCATION_CHANGE_TYPE_CODE,
+                        CATEGORY_CHANGE_TYPE_CODE, SERVICE_LENGTH_CHANGE_TYPE_CODE,
+                        ANNUAL_RECALL_TYPE_CODE, EMPLOYEE_TERMINATION_TYPE_CODE,
+                        CHILDCARE_RETURN_TYPE_CODE, PERSONAL_NAME_CHANGE_TYPE_CODE, MATERIAL_ASSISTANCE_APPLICATION_TYPE_CODE})
 FIELDS = ("header_ru", "header_kk", "title_ru", "title_kk", "body_ru", "body_kk", "signature_ru", "signature_kk")
 TOKENS = frozenset({
     "recipient_position", "organization_name", "recipient_full_name",
@@ -25,6 +39,20 @@ TOKENS = frozenset({
     "allowance_basis", "own_salary_basis",
     "cessation_date", "source_order_number", "source_order_date",
     "cessation_position", "cessation_org_unit", "cessation_rate", "remaining_rate",
+    "effective_date", "supplementary_percent", "supplementary_basis",
+    "birth_certificate_date", "birth_certificate_number",
+    "education_level_ru", "education_level_kk", "education_specialty_ru", "education_specialty_kk",
+    "education_document_kind_ru", "education_document_kind_kk", "education_document_number", "education_document_date",
+    "medical_specialty_ru", "medical_specialty_kk", "category_level_ru", "category_level_kk",
+    "category_valid_until", "certificate_number", "certificate_date",
+    "service_length_ru", "service_length_kk", "basis_ru", "basis_kk",
+    "original_leave_start", "original_leave_end", "recall_statement_ru", "recall_statement_kk",
+    "original_leave_order_clause_ru", "original_leave_order_clause_kk",
+    "termination_reason_clause_ru", "termination_reason_clause_kk",
+    "return_statement_ru", "return_statement_kk", "source_order_clause_ru", "source_order_clause_kk",
+    "name_change_subject_ru", "name_change_subject_kk", "name_change_details_ru", "name_change_details_kk",
+    "identity_document_kind_ru", "identity_document_kind_kk", "identity_document_number",
+    "identity_document_date", "identity_document_issuer_clause_ru", "identity_document_issuer_clause_kk",
 })
 HEADER_TOKENS = frozenset({
     "recipient_position", "organization_name", "recipient_full_name",
@@ -35,7 +63,32 @@ BODY_TOKENS = {
     UNPAID_TYPE_CODE: frozenset({"leave_start_date", "leave_end_date"}),
     TRANSFER_TYPE_CODE: frozenset({"transfer_date", "target_org_unit", "target_position", "transfer_rate"}),
     CONCURRENT_TYPE_CODE: frozenset({"concurrent_start_date", "concurrent_org_unit", "concurrent_position", "additional_rate", "total_rate"}),
+    SUPPLEMENTARY_TYPE_CODE: frozenset({"effective_date", "supplementary_percent", "supplementary_basis"}),
+    CHILDCARE_TYPE_CODE: frozenset({"leave_start_date", "leave_end_date", "birth_certificate_date", "birth_certificate_number"}),
+    EDUCATION_CHANGE_TYPE_CODE: frozenset({"effective_date", "education_level_ru", "education_level_kk",
+        "education_specialty_ru", "education_specialty_kk", "education_document_kind_ru", "education_document_kind_kk",
+        "education_document_number", "education_document_date"}),
+    CATEGORY_CHANGE_TYPE_CODE: frozenset({"effective_date", "medical_specialty_ru", "medical_specialty_kk",
+        "category_level_ru", "category_level_kk", "category_valid_until", "certificate_number", "certificate_date"}),
+    SERVICE_LENGTH_CHANGE_TYPE_CODE: frozenset({"effective_date", "service_length_ru", "service_length_kk", "basis_ru", "basis_kk"}),
+    ANNUAL_RECALL_TYPE_CODE: frozenset({"effective_date", "original_leave_start", "original_leave_end",
+        "recall_statement_ru", "recall_statement_kk"}),
+    EMPLOYEE_TERMINATION_TYPE_CODE: frozenset({"effective_date"}),
+    CHILDCARE_RETURN_TYPE_CODE: frozenset({"effective_date", "return_statement_ru", "return_statement_kk"}),
+    MATERIAL_ASSISTANCE_APPLICATION_TYPE_CODE: frozenset(),
+    PERSONAL_NAME_CHANGE_TYPE_CODE: frozenset({"effective_date", "name_change_subject_ru", "name_change_subject_kk",
+        "name_change_details_ru", "name_change_details_kk",
+        "identity_document_kind_ru", "identity_document_kind_kk", "identity_document_number", "identity_document_date"}),
 }
+OPTIONAL_BODY_TOKENS = {
+    ANNUAL_RECALL_TYPE_CODE: frozenset({"original_leave_order_clause_ru", "original_leave_order_clause_kk"}),
+    EMPLOYEE_TERMINATION_TYPE_CODE: frozenset({"termination_reason_clause_ru", "termination_reason_clause_kk"}),
+    CHILDCARE_RETURN_TYPE_CODE: frozenset({"source_order_clause_ru", "source_order_clause_kk"}),
+    PERSONAL_NAME_CHANGE_TYPE_CODE: frozenset({"identity_document_issuer_clause_ru", "identity_document_issuer_clause_kk"}),
+}
+LOCALE_AWARE_TYPES = frozenset({EDUCATION_CHANGE_TYPE_CODE, CATEGORY_CHANGE_TYPE_CODE,
+    SERVICE_LENGTH_CHANGE_TYPE_CODE, ANNUAL_RECALL_TYPE_CODE, EMPLOYEE_TERMINATION_TYPE_CODE,
+    CHILDCARE_RETURN_TYPE_CODE, PERSONAL_NAME_CHANGE_TYPE_CODE})
 REPLACEMENT_BODY_TOKENS = frozenset({
     "replacement_start_date", "replacement_end_date", "replacement_employee",
     "replacement_org_unit", "replacement_position", "additional_rate",
@@ -48,13 +101,16 @@ CESSATION_BODY_TOKENS = frozenset({"cessation_date", "source_order_number", "sou
 TOKEN_RE = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 
 
-def _required_body_tokens(values: Mapping[str, str], type_code: str) -> frozenset[str]:
+def _required_body_tokens(values: Mapping[str, str], type_code: str, locale: str = "ru") -> frozenset[str]:
     if is_cessation_template(values, type_code):
         return CESSATION_BODY_TOKENS
     if is_replacement_template(values, type_code):
         if is_pay_replacement_template(values, type_code):
             return REPLACEMENT_OWN_PAY_TOKENS if is_own_salary_replacement_template(values, type_code) else REPLACEMENT_PAY_TOKENS
         return REPLACEMENT_BODY_TOKENS
+    if type_code in LOCALE_AWARE_TYPES:
+        return frozenset(token for token in BODY_TOKENS[type_code]
+                         if not token.endswith(("_ru", "_kk")) or token.endswith("_" + locale))
     return BODY_TOKENS[type_code]
 
 
@@ -127,16 +183,21 @@ def publication_issues(values: Mapping[str, str], type_code: str) -> list[str]:
     """Explain required and incompatible placeholders before a draft is published."""
     _require_type(type_code)
     issues: list[str] = []
-    required_body = _required_body_tokens(values, type_code)
-    allowed = HEADER_TOKENS | BODY_TOKENS[type_code]
+    allowed = HEADER_TOKENS | BODY_TOKENS[type_code] | OPTIONAL_BODY_TOKENS.get(type_code, frozenset())
     if type_code == CONCURRENT_TYPE_CODE:
         allowed |= REPLACEMENT_BODY_TOKENS | REPLACEMENT_PAY_TOKENS | REPLACEMENT_OWN_PAY_TOKENS | CESSATION_BODY_TOKENS
     for locale in ("ru", "kk"):
+        required_body = _required_body_tokens(values, type_code, locale)
+        locale_optional = frozenset(token for token in OPTIONAL_BODY_TOKENS.get(type_code, frozenset())
+            if not token.endswith(("_ru", "_kk")) or token.endswith("_" + locale))
+        locale_allowed = (HEADER_TOKENS | required_body | locale_optional
+            if type_code in LOCALE_AWARE_TYPES
+            else allowed)
         for field in FIELDS:
             if not field.endswith(f"_{locale}"):
                 continue
             found = set(TOKEN_RE.findall(values.get(field) or ""))
-            invalid = found - allowed
+            invalid = found - locale_allowed
             if invalid:
                 issues.append(f"В {field} замените несовместимые поля: {', '.join(sorted(invalid))}.")
         header = set(TOKEN_RE.findall(values.get(f"header_{locale}") or ""))
@@ -171,7 +232,7 @@ def _validate(values: Mapping[str, str], *, type_code: str, publication: bool = 
     for locale in ("ru", "kk"):
         header = set(TOKEN_RE.findall(values[f"header_{locale}"]))
         body = set(TOKEN_RE.findall(values[f"body_{locale}"]))
-        missing = (HEADER_TOKENS - header) | (_required_body_tokens(values, type_code) - body)
+        missing = (HEADER_TOKENS - header) | (_required_body_tokens(values, type_code, locale) - body)
         if missing:
             raise ApplicationTemplateError("TEMPLATE_VARIABLE_REQUIRED", f"В версии {locale.upper()} отсутствуют переменные: {', '.join(sorted(missing))}.")
 
