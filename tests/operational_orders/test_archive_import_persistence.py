@@ -201,9 +201,11 @@ def test_models_are_registered_with_required_constraints() -> None:
     row_constraints = {constraint.name for constraint in OperationalOrderImportRow.__table__.constraints}
     assert "uq_oo_import_batches_fingerprint" in batch_constraints
     assert "uq_oo_import_rows_batch_source_row" in row_constraints
-    assert "uq_oo_import_rows_batch_relative_path" in row_constraints
+    # archiveorders001 permits one source file to represent multiple orders.
+    assert "uq_oo_import_rows_batch_relative_path" not in row_constraints
     assert {index.name for index in OperationalOrderImportRow.__table__.indexes} >= {
-        "ix_oo_import_rows_file_sha256"
+        "ix_oo_import_rows_file_sha256",
+        "uq_oo_import_rows_source_pair",
     }
 
 

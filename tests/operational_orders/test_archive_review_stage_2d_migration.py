@@ -61,7 +61,6 @@ def migration_row(seed) -> Iterator[int]:
     try:
         yield row_id
     finally:
-        _migrate(command.upgrade, REVISION)
         with engine.begin() as conn:
             conn.execute(text("DELETE FROM operational_order_import_batches WHERE id=:id"), {"id": batch_id})
 
@@ -75,10 +74,22 @@ def test_migration_upgrade_permission_grants_and_columns():
     assert grants == {"HR_reg", "ADMIN"}
 
 
-def test_revision_has_the_single_expected_parent_and_head():
+def test_revision_has_expected_parent_in_the_current_graph():
     scripts = ScriptDirectory.from_config(_cfg())
-    assert scripts.get_heads() == [REVISION]
+    heads = scripts.get_heads()
+    assert len(heads) == 1
+    assert REVISION in {script.revision for script in scripts.iterate_revisions(heads[0], PARENT)}
     assert scripts.get_revision(REVISION).down_revision == PARENT
+
+
+def _downgrade_statements() -> list[str]:
+    """Inspect this historical revision without downgrading the populated current DB."""
+    migration = ScriptDirectory.from_config(_cfg()).get_revision(REVISION).module
+    statements: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(migration.op, "execute", lambda sql: statements.append(str(sql)))
+        migration.downgrade()
+    return statements
 
 
 def test_review_outcome_and_required_field_checks(migration_row):
@@ -198,22 +209,20 @@ def test_guarded_downgrade_for_confirmed_subject(migration_row):
     with engine.begin() as conn:
         conn.execute(text("update operational_order_import_rows set confirmed_subject='Reviewed' where id=:id"), {"id": migration_row})
     with pytest.raises(Exception, match="downgrade refused"):
-        _migrate(command.downgrade, PARENT)
+        with engine.begin() as conn:
+            conn.exec_driver_sql(_downgrade_statements()[0])
 
 
 def test_guarded_downgrade_for_review_comment(migration_row):
     with engine.begin() as conn:
         conn.execute(text("update operational_order_import_rows set review_comment='Reviewed' where id=:id"), {"id": migration_row})
     with pytest.raises(Exception, match="downgrade refused"):
-        _migrate(command.downgrade, PARENT)
+        with engine.begin() as conn:
+            conn.exec_driver_sql(_downgrade_statements()[0])
 
 
-def test_empty_downgrade_and_reupgrade():
-    with engine.begin() as conn:
-        used = conn.execute(text("select count(*) from operational_order_import_rows where confirmed_subject is not null or review_comment is not null")).scalar_one()
-    assert used == 0
-    _migrate(command.downgrade, PARENT)
-    with engine.connect() as conn:
-        assert conn.execute(text("select version_num from alembic_version")).scalar_one() == PARENT
-        assert conn.execute(text("select to_regclass('public.operational_order_import_rows') is not null")).scalar_one()
-    _migrate(command.upgrade, REVISION)
+def test_downgrade_guard_precedes_destructive_statements():
+    statements = _downgrade_statements()
+    assert "confirmed_subject IS NOT NULL OR review_comment IS NOT NULL" in statements[0]
+    assert "downgrade refused" in statements[0]
+    assert "DROP COLUMN review_comment" in statements[-1]

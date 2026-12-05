@@ -472,6 +472,9 @@ def create_deps_group(conn, name: str) -> int:
     """Create a disposable org group and return its generated identifier."""
     if not table_exists(conn, "deps_group"):
         raise RuntimeError("Table public.deps_group does not exist")
+    # PROD can contain canonical IDs while the sequence still starts at 1.
+    # Align only the isolated test database before allocating a fixture row.
+    sync_owned_sequence(conn, "deps_group", "group_id")
     return int(conn.execute(
         text(
             """

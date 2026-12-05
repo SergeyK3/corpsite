@@ -283,8 +283,11 @@ def test_no_document_id_created(seed_unit, creator_id):
     workspace_id = detail["workspace"]["workspace_id"]
     try:
         ws = detail["workspace"]
-        assert "document_id" not in ws
+        assert ws["document_id"] is None
         with engine.connect() as conn:
+            assert conn.execute(text(
+                "SELECT count(*) FROM public.operational_order_documents WHERE workspace_id=:workspace_id"
+            ), {"workspace_id": workspace_id}).scalar_one() == 0
             cols = {row[0] for row in conn.execute(text(
                 """
                 SELECT column_name

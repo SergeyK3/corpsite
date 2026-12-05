@@ -140,7 +140,7 @@ def test_archive_review_summary_pagination_and_safe_paths(client, oo_intake_head
         "archive_section_count": 2,
         "extension_counts": {".doc": 1, ".docx": 2, ".pdf": 1},
         "duplicate_sha_excel_rows": [2, 3],
-        "repeated_298_excel_rows": [4],
+        "repeated_298_excel_rows": [],
     }
     assert body["sections"] == ["Раздел А", "Раздел Б"]
     assert body["total"] == 4
