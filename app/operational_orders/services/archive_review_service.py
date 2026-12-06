@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from datetime import date, datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
@@ -94,6 +95,9 @@ def list_latest_archive_review(
     initial_review_state: str | None = None,
     review_outcome: str | None = None,
     archive_section: str | None = None,
+    org_group_id: int | None = None,
+    org_unit_id: int | None = None,
+    position_id: int | None = None,
     only_missing_requisites: bool = False,
     only_duplicate_sha: bool = False,
     only_order_298: bool = False,
@@ -202,6 +206,7 @@ def list_latest_archive_review(
                 "(r.source_filename ILIKE :search ESCAPE '\\' "
                 "OR COALESCE(r.source_order_number, '') ILIKE :search ESCAPE '\\' "
                 "OR r.source_event_type ILIKE :search ESCAPE '\\' "
+                "OR COALESCE(r.clarified_subject, r.confirmed_subject, r.source_event_type, '') ILIKE :search ESCAPE '\\' "
                 "OR r.relative_path ILIKE :search ESCAPE '\\')"
             )
             params["search"] = f"%{escaped}%"
@@ -218,6 +223,19 @@ def list_latest_archive_review(
         if archive_section:
             clauses.append("r.archive_section = :archive_section")
             params["archive_section"] = archive_section
+        if org_group_id is not None or org_unit_id is not None:
+            clauses.append("""EXISTS (
+                SELECT 1 FROM public.operational_order_archive_unit_links link
+                JOIN public.org_units unit ON unit.unit_id = link.unit_id
+                WHERE link.import_row_id = r.id
+                  AND link.removed_at IS NULL
+                  AND (:org_group_id IS NULL OR unit.group_id = :org_group_id)
+                  AND (:org_unit_id IS NULL OR unit.unit_id = :org_unit_id)
+            )""")
+            params.update(org_group_id=org_group_id, org_unit_id=org_unit_id)
+        if position_id is not None:
+            clauses.append(_archive_position_match("r"))
+            params["position_id"] = position_id
         if only_missing_requisites:
             clauses.append("(r.source_order_number IS NULL OR r.source_order_date IS NULL)")
         duplicate_predicate = _duplicate_file_predicate()
@@ -245,7 +263,8 @@ def list_latest_archive_review(
                     r.source_order_date AS order_date,
                     r.clarified_order_number,
                     r.clarified_order_date,
-                    r.source_event_type AS subject,
+                    r.source_event_type AS source_subject,
+                    COALESCE(r.clarified_subject, r.confirmed_subject, r.source_event_type) AS subject,
                     r.relative_path,
                     {duplicate_predicate} AS duplicate_sha,
                     {_repeated_298_predicate()} AS repeated_298,
@@ -308,6 +327,70 @@ def list_latest_archive_review(
     }
 
 
+def _archive_position_match(row_alias: str) -> str:
+    return f"""EXISTS (
+        SELECT 1 FROM public.positions position
+        WHERE position.position_id = :position_id
+          AND NOT EXISTS (SELECT 1 FROM public.positions other
+                          WHERE other.position_id <> position.position_id
+                            AND BTRIM(other.name) = BTRIM(position.name))
+          AND (EXISTS (SELECT 1 FROM public.operational_order_archive_acknowledgements ack
+                       WHERE ack.import_row_id = {row_alias}.id
+                         AND BTRIM(ack.position_name) = BTRIM(position.name))
+               OR EXISTS (SELECT 1 FROM public.operational_order_archive_controls control
+                          WHERE control.import_row_id = {row_alias}.id
+                            AND BTRIM(control.controller_position) = BTRIM(position.name)))
+    )"""
+
+
+def archive_review_filter_options(*, org_group_id: int | None = None, org_unit_id: int | None = None) -> dict[str, Any]:
+    with engine.connect() as conn:
+        batch_id = conn.execute(text("SELECT id FROM public.operational_order_import_batches ORDER BY created_at DESC, id DESC LIMIT 1")).scalar()
+        if batch_id is None:
+            return {"unit_ids": [], "positions": [], "linked_rows": 0, "total_rows": 0}
+        params = {"batch_id": int(batch_id), "org_group_id": org_group_id, "org_unit_id": org_unit_id}
+        unit_ids = conn.execute(text("""
+            SELECT DISTINCT unit.unit_id FROM public.operational_order_archive_unit_links link
+            JOIN public.operational_order_import_rows row ON row.id = link.import_row_id
+            JOIN public.org_units unit ON unit.unit_id = link.unit_id
+            WHERE row.batch_id = :batch_id AND (:org_group_id IS NULL OR unit.group_id = :org_group_id)
+              AND link.removed_at IS NULL
+            ORDER BY unit.unit_id
+        """), params).scalars().all()
+        positions = conn.execute(text("""
+            SELECT DISTINCT position.position_id AS id, position.name AS label
+            FROM public.positions position
+            WHERE NOT EXISTS (SELECT 1 FROM public.positions other
+                              WHERE other.position_id <> position.position_id
+                                AND BTRIM(other.name) = BTRIM(position.name))
+              AND EXISTS (
+                SELECT 1 FROM public.operational_order_import_rows row
+                WHERE row.batch_id = :batch_id
+                  AND (:org_group_id IS NULL AND :org_unit_id IS NULL OR EXISTS (
+                    SELECT 1 FROM public.operational_order_archive_unit_links link
+                    JOIN public.org_units unit ON unit.unit_id = link.unit_id
+                    WHERE link.import_row_id = row.id
+                      AND link.removed_at IS NULL
+                      AND (:org_group_id IS NULL OR unit.group_id = :org_group_id)
+                      AND (:org_unit_id IS NULL OR unit.unit_id = :org_unit_id)))
+                  AND (EXISTS (SELECT 1 FROM public.operational_order_archive_acknowledgements ack
+                               WHERE ack.import_row_id = row.id AND BTRIM(ack.position_name) = BTRIM(position.name))
+                       OR EXISTS (SELECT 1 FROM public.operational_order_archive_controls control
+                                  WHERE control.import_row_id = row.id AND BTRIM(control.controller_position) = BTRIM(position.name)))
+              ) ORDER BY label, id
+        """), params).mappings().all()
+        counts = conn.execute(text("""
+            SELECT count(*) AS total_rows, count(*) FILTER (WHERE EXISTS (
+                SELECT 1 FROM public.operational_order_archive_unit_links link
+                JOIN public.org_units unit ON unit.unit_id = link.unit_id
+                WHERE link.import_row_id = row.id AND link.removed_at IS NULL)) AS linked_rows
+            FROM public.operational_order_import_rows row WHERE row.batch_id = :batch_id
+        """), params).mappings().one()
+    return {"unit_ids": [int(value) for value in unit_ids],
+            "positions": [dict(row) for row in positions],
+            "linked_rows": int(counts["linked_rows"]), "total_rows": int(counts["total_rows"])}
+
+
 def get_archive_review_row(*, row_id: int) -> dict[str, Any]:
     with engine.connect() as conn:
         row = _fetch_archive_review_row(conn, row_id=int(row_id))
@@ -327,8 +410,10 @@ def save_archive_review(
     confirmed_order_date: object = None,
     clarified_order_number: str | None = None,
     clarified_order_date: object = None,
+    clarified_subject: str | None = None,
     confirmed_subject: str | None = None,
     review_comment: str | None = None,
+    connection=None,
 ) -> dict[str, Any]:
     outcome = str(review_outcome or "").strip().upper()
     if outcome not in REVIEW_OUTCOMES:
@@ -336,6 +421,7 @@ def save_archive_review(
     document_type = _normalized_text(confirmed_document_type, max_length=200)
     order_number = _normalized_text(confirmed_order_number, max_length=100)
     clarified_number = _normalized_text(clarified_order_number, max_length=100)
+    clarified_title = _normalized_text(clarified_subject, max_length=1000)
     subject = _normalized_text(confirmed_subject, max_length=1000)
     comment = _normalized_text(review_comment, max_length=2000)
     if outcome == "CONFIRMED" and not all((document_type, order_number, confirmed_order_date, subject)):
@@ -360,7 +446,7 @@ def save_archive_review(
         confirmed_order_date = None
         subject = None
 
-    with engine.begin() as conn:
+    with (nullcontext(connection) if connection is not None else engine.begin()) as conn:
         updated = conn.execute(
             text(
                 """
@@ -370,6 +456,11 @@ def save_archive_review(
                     confirmed_order_date = :confirmed_order_date,
                     clarified_order_number = :clarified_order_number,
                     clarified_order_date = :clarified_order_date,
+                    clarified_subject = CASE
+                        WHEN :clarified_subject IS NULL THEN clarified_subject
+                        WHEN :clarified_subject = source_event_type THEN NULL
+                        ELSE :clarified_subject
+                    END,
                     confirmed_subject = :confirmed_subject,
                     review_outcome = :review_outcome,
                     review_comment = :review_comment,
@@ -401,6 +492,7 @@ def save_archive_review(
                 "confirmed_order_date": confirmed_order_date,
                 "clarified_order_number": clarified_number,
                 "clarified_order_date": clarified_order_date,
+                "clarified_subject": clarified_title,
                 "confirmed_subject": subject,
                 "review_comment": comment,
             },
@@ -415,10 +507,46 @@ def save_archive_review(
             if int(current["version"]) != int(expected_version):
                 raise OperationalOrderArchiveReviewConflictError("Archive row version conflict.")
             raise OperationalOrderArchiveReviewConflictError("Completed archive review cannot be changed.")
+        if comment:
+            author = _review_author_snapshot(conn, actor_user_id=int(actor_user_id))
+            conn.execute(text("""
+                INSERT INTO public.operational_order_archive_review_comments
+                    (row_id, review_version, comment_text, author_user_id, author_name, author_position)
+                VALUES (:row_id, :review_version, :comment_text, :author_user_id, :author_name, :author_position)
+            """), {"row_id": int(row_id), "review_version": int(expected_version) + 1,
+                   "comment_text": comment, "author_user_id": int(actor_user_id), **author})
         result = _fetch_archive_review_row(conn, row_id=int(row_id))
         if result is None:
             raise OperationalOrderArchiveRowNotFoundError(f"Archive row {row_id} not found.")
         return result
+
+
+def _review_author_snapshot(conn, *, actor_user_id: int) -> dict[str, str | None]:
+    row = conn.execute(text("""
+        SELECT COALESCE(NULLIF(BTRIM(employee.full_name), ''),
+                        NULLIF(BTRIM(account.full_name), ''), account.login) AS full_name,
+               NULLIF(BTRIM(position.name), '') AS position_name
+        FROM public.users account
+        LEFT JOIN public.employees employee ON employee.employee_id = account.employee_id
+        LEFT JOIN public.positions position ON position.position_id = employee.position_id
+        WHERE account.user_id = :user_id
+    """), {"user_id": actor_user_id}).mappings().first()
+    if row is None:
+        raise OperationalOrderValidationError("Reviewer account not found.")
+    parts = str(row["full_name"] or "").split()
+    if not parts:
+        name = f"ID {actor_user_id}"
+    elif len(parts) == 1:
+        name = parts[0]
+    else:
+        name = f"{parts[0]} {''.join(part[0].upper() + '.' for part in parts[1:])}"
+    return {"author_name": name, "author_position": row["position_name"]}
+
+
+def current_review_comment_author(*, actor_user_id: int) -> dict[str, str | None]:
+    """Preview the same account snapshot that save_archive_review persists."""
+    with engine.connect() as conn:
+        return _review_author_snapshot(conn, actor_user_id=actor_user_id)
 
 
 def return_archive_review(
@@ -559,7 +687,8 @@ def _fetch_archive_review_row(conn, *, row_id: int) -> dict[str, Any] | None:
                    r.source_order_date AS order_date,
                    r.clarified_order_number,
                    r.clarified_order_date,
-                   r.source_event_type AS subject,
+                   r.source_event_type AS source_subject,
+                   COALESCE(r.clarified_subject, r.confirmed_subject, r.source_event_type) AS subject,
                    r.relative_path,
                    {duplicate_predicate} AS duplicate_sha,
                    {_repeated_298_predicate()} AS repeated_298,
@@ -568,6 +697,7 @@ def _fetch_archive_review_row(conn, *, row_id: int) -> dict[str, Any] | None:
                    r.confirmed_order_number,
                    r.confirmed_order_date,
                    r.confirmed_subject,
+                   r.clarified_subject,
                    r.review_outcome,
                    r.review_comment,
                    COALESCE(NULLIF(BTRIM(reviewer.full_name), ''), NULLIF(BTRIM(reviewer.login), ''))
@@ -601,8 +731,8 @@ def _fetch_archive_review_row(conn, *, row_id: int) -> dict[str, Any] | None:
     ).mappings().all()]
     if conn.execute(text("SELECT to_regclass('public.operational_order_archive_unit_links')")).scalar() is not None:
         result["unit_links"] = [dict(entry) for entry in conn.execute(text("""
-            SELECT l.archive_code, l.archive_name, l.unit_id, u.code AS system_code,
-                   u.name AS system_name, l.origin, l.comment
+            SELECT l.id, l.archive_code, l.archive_name, l.unit_id, u.code AS system_code,
+                   u.name AS system_name, l.origin, l.comment, l.removed_at
             FROM public.operational_order_archive_unit_links l
             LEFT JOIN public.org_units u ON u.unit_id=l.unit_id
             WHERE l.import_row_id=:row_id ORDER BY l.id
@@ -614,13 +744,40 @@ def _fetch_archive_review_row(conn, *, row_id: int) -> dict[str, Any] | None:
             WHERE import_row_id=:row_id ORDER BY source_record_id
         """), {"row_id": int(row_id)}).mappings().all()]
         result["controls"] = [dict(entry) for entry in conn.execute(text("""
-            SELECT source_record_id, controller_position, controller_name, periodicity_text,
-                   next_due_on, reporting_form, last_checked_on, last_result, note
-            FROM public.operational_order_archive_controls
-            WHERE import_row_id=:row_id ORDER BY source_record_id
+            SELECT control.source_record_id, control.controller_position, control.controller_name,
+                   control.periodicity_text, clarification.periodicity_code,
+                   period.label_ru AS periodicity_label,
+                   control.next_due_on, control.reporting_form, control.last_checked_on,
+                   control.last_result, control.note
+            FROM public.operational_order_archive_controls control
+            LEFT JOIN public.operational_order_archive_control_clarifications clarification
+              ON clarification.control_id=control.id
+            LEFT JOIN public.operational_order_archive_control_periodicities period
+              ON period.code=clarification.periodicity_code
+            WHERE control.import_row_id=:row_id ORDER BY control.source_record_id
         """), {"row_id": int(row_id)}).mappings().all()]
     else:
         result.update(unit_links=[], acknowledgements=[], controls=[])
+    result["attachments"] = [dict(entry) for entry in conn.execute(text("""
+        SELECT id, original_filename, content_type, size_bytes, created_at
+        FROM public.operational_order_archive_attachments WHERE row_id=:row_id
+        ORDER BY created_at, id
+    """), {"row_id": int(row_id)}).mappings().all()]
+    result["controllers"] = [dict(entry) for entry in conn.execute(text("""
+        SELECT l.id, l.controller_key, l.employee_id, l.person_name,
+               l.position_name, l.acting_for_position, l.periodicity_code,
+               p.label_ru AS periodicity_label
+        FROM public.operational_order_archive_controller_links l
+        LEFT JOIN public.operational_order_archive_control_periodicities p
+          ON p.code=l.periodicity_code
+        WHERE l.row_id=:row_id ORDER BY l.id
+    """), {"row_id": int(row_id)}).mappings().all()]
+    result["comments"] = [dict(entry) for entry in conn.execute(text("""
+        SELECT id, review_version, comment_text, author_user_id, author_name,
+               author_position, created_at
+        FROM public.operational_order_archive_review_comments WHERE row_id=:row_id
+        ORDER BY created_at, id
+    """), {"row_id": int(row_id)}).mappings().all()]
     return result
 
 

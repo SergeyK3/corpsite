@@ -253,6 +253,7 @@ class OperationalOrderImportRow(Base):
     confirmed_order_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     clarified_order_number: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     clarified_order_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    clarified_subject: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confirmed_subject: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     review_outcome: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     review_comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import pytest
+from io import BytesIO
+from datetime import date
+from openpyxl import load_workbook
 from sqlalchemy import text
 
 from app.db.engine import engine
+from app.operational_orders.services import journal_service
 from tests.conftest import auth_headers
 from tests.operational_orders.conftest import _grant_user_permission, revoke_user_permission
 from tests.operational_orders.test_archive_review_api import archive_review_batch  # noqa: F401
@@ -130,3 +134,57 @@ def test_archive_reviewer_sees_archive_without_system_documents(client, seed, jo
     finally:
         with engine.begin() as conn:
             revoke_user_permission(conn, user_id, "OPERATIONAL_ORDER_ARCHIVE_REVIEW")
+
+
+def test_journal_excel_matches_visible_rows_and_types(client, oo_intake_headers, journal_rows):
+    endpoint = "/api/operational-orders/journal"
+    params = {"q": "JOURNAL"}
+    first = client.get(endpoint, params={**params, "limit": 1}, headers=oo_intake_headers)
+    assert first.status_code == 200, first.text
+    second = client.get(endpoint, params={**params, "limit": 1, "offset": 1}, headers=oo_intake_headers)
+    assert second.status_code == 200, second.text
+    expected = first.json()["items"] + second.json()["items"]
+    response = client.get(f"{endpoint}/export.xlsx", params=params, headers=oo_intake_headers)
+    assert response.status_code == 200, response.text
+    sheet = load_workbook(BytesIO(response.content), read_only=True).active
+    values = list(sheet.values)
+    assert values[0] == ("Номер", "Дата приказа", "Заголовок", "Источник", "Статус")
+    assert len(values) - 1 == len(expected) == 2
+    assert values[1][0] == "JOURNAL-77"
+    assert values[1][1].date() == date(2026, 11, 20)
+    assert values[1][2:] == ("JOURNAL Архивное название", "Архив", "Подтверждён")
+    assert values[2] == (f"ID {journal_rows['document_id']}", None, "JOURNAL Официальный заголовок", "В системе", "Создан")
+    assert [row[3] for row in values[1:]] == ["Архив" if row["source"] == "ARCHIVE" else "В системе" for row in expected]
+
+    for filters, count in (({"source": "ARCHIVE"}, 1), ({"status": "CREATED"}, 1),
+                           ({"submitting_org_unit_id": journal_rows["unit_id"]}, 1),
+                           ({"q": "JOURNAL-EXTERNAL"}, 0)):
+        filtered = client.get(f"{endpoint}/export.xlsx", params={**params, **filters}, headers=oo_intake_headers)
+        assert filtered.status_code == 200, filtered.text
+        assert sum(1 for _ in load_workbook(BytesIO(filtered.content), read_only=True).active.values) - 1 == count
+
+
+def test_journal_excel_denies_user_without_read_right(client, seed):
+    response = client.get("/api/operational-orders/journal/export.xlsx", headers=auth_headers(seed["executor_user_id"]))
+    assert response.status_code == 403
+
+
+def test_journal_excel_crosses_server_page_boundary(client, oo_intake_headers, monkeypatch):
+    rows = [{"source": "ARCHIVE", "record_id": index,
+             "order_number": f"00-{index:04d}", "order_date": date(2026, 12, 6),
+             "title": f"Приказ RU Қазақша {index}", "status": "CONFIRMED",
+             "submitting_org_unit_id": None} for index in range(1, 206)]
+    offsets = []
+
+    def fake_journal(*, limit, offset, **_filters):
+        offsets.append(offset)
+        return {"items": rows[offset:offset + limit], "total": len(rows), "limit": limit, "offset": offset}
+
+    monkeypatch.setattr(journal_service, "list_journal", fake_journal)
+    response = client.get("/api/operational-orders/journal/export.xlsx", headers=oo_intake_headers)
+    assert response.status_code == 200, response.text
+    values = list(load_workbook(BytesIO(response.content), read_only=True).active.values)
+    assert offsets == [0, 200]
+    assert len(values) == 206
+    assert [row[0] for row in values[1:]] == [row["order_number"] for row in rows]
+    assert values[-1][2] == "Приказ RU Қазақша 205"

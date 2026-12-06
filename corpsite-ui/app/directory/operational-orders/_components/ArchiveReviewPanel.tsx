@@ -2,6 +2,7 @@
 
 
 import * as React from "react";
+import { useSearchParams } from "next/navigation";
 import ExportExcelButton from "@/components/ExportExcelButton";
 import { allExportPages, type ExcelTable } from "@/lib/tableExport";
 
@@ -14,6 +15,7 @@ import type {
   ArchiveReviewRow,
 } from "../_lib/types";
 import ArchiveReviewDialog from "./ArchiveReviewDialog";
+import { readArchiveLinkedFilters } from "./ArchiveReviewLinkedFilters";
 
 const PAGE_SIZE = 25;
 
@@ -82,6 +84,8 @@ export default function ArchiveReviewPanel({
   openRowId?: number | null;
   onCloseRow?: () => void;
 }) {
+  const searchParams = useSearchParams();
+  const linkedFilters = readArchiveLinkedFilters(searchParams);
   const [filters, setFilters] = React.useState<Filters>(EMPTY_FILTERS);
   const [page, setPage] = React.useState(0);
   const [data, setData] = React.useState<ArchiveReviewResponse | null>(null);
@@ -90,6 +94,8 @@ export default function ArchiveReviewPanel({
   const [reloadToken, setReloadToken] = React.useState(0);
   const [selectedRowId, setSelectedRowId] = React.useState<number | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+
+  React.useEffect(() => setPage(0), [linkedFilters.org_group_id, linkedFilters.org_unit_id, linkedFilters.position_id]);
 
   React.useEffect(() => {
     if (openRowId && Number.isSafeInteger(openRowId) && openRowId > 0) setSelectedRowId(openRowId);
@@ -107,6 +113,7 @@ export default function ArchiveReviewPanel({
       review_outcome: filters.reviewOutcome || undefined, archive_section: filters.archiveSection || undefined,
       only_missing_requisites: filters.onlyMissingRequisites || undefined,
       only_duplicate_sha: filters.onlyDuplicateSha || undefined, ...page,
+      ...linkedFilters,
     }), PAGE_SIZE);
     return {
       headers: ["Excel-строка", "Раздел архива", "Имя файла", "Исходный статус", "Исходное состояние", "Результат проверки", "Номер (Excel)", "Дата (Excel)", "Уточнённый номер", "Уточнённая дата", "Предмет/заголовок", "Относительный путь", "Проблема", "Официальный документ"],
@@ -125,6 +132,7 @@ export default function ArchiveReviewPanel({
       archive_section: filters.archiveSection || undefined,
       only_missing_requisites: filters.onlyMissingRequisites || undefined,
       only_duplicate_sha: filters.onlyDuplicateSha || undefined,
+      ...linkedFilters,
       limit: PAGE_SIZE,
       offset: page * PAGE_SIZE,
       })
@@ -149,7 +157,7 @@ export default function ArchiveReviewPanel({
     return () => {
       active = false;
     };
-  }, [filters, page, reloadToken]);
+  }, [filters, page, reloadToken, linkedFilters.org_group_id, linkedFilters.org_unit_id, linkedFilters.position_id]);
 
   function updateFilters(patch: Partial<Filters>) {
     setFilters((current) => ({ ...current, ...patch }));
@@ -316,6 +324,7 @@ export default function ArchiveReviewPanel({
                 review_outcome: saved.review_outcome,
                 clarified_order_number: saved.clarified_order_number,
                 clarified_order_date: saved.clarified_order_date,
+                subject: saved.subject,
                 reviewer_display_name: saved.reviewer_display_name,
                 reviewed_at: saved.reviewed_at,
                 version: saved.version,

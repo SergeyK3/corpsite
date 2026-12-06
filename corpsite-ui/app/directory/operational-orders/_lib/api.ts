@@ -5,6 +5,8 @@ import { mapOperationalOrdersApiError } from "./errors";
 import type {
   ArchiveInitialReviewState,
   ArchiveReviewDetail,
+  ArchiveReviewCardUpdate,
+  ArchiveControllerCandidate,
   ArchiveReviewOutcomeFilter,
   ArchiveReviewResponse,
   ArchiveReviewUpdate,
@@ -130,7 +132,9 @@ export type JournalListParams = {
   date_to?: string;
   source?: "SYSTEM" | "ARCHIVE";
   status?: string;
+  org_group_id?: number;
   submitting_org_unit_id?: number;
+  position_id?: number;
   limit?: number;
   offset?: number;
 };
@@ -140,11 +144,21 @@ export type ArchiveReviewParams = {
   initial_review_state?: ArchiveInitialReviewState;
   review_outcome?: ArchiveReviewOutcomeFilter;
   archive_section?: string;
+  org_group_id?: number;
+  org_unit_id?: number;
+  position_id?: number;
   only_missing_requisites?: boolean;
   only_duplicate_sha?: boolean;
   only_order_298?: boolean;
   limit?: number;
   offset?: number;
+};
+
+export type ArchiveReviewFilterOptions = {
+  unit_ids: number[];
+  positions: Array<{ id: number; label: string }>;
+  linked_rows: number;
+  total_rows: number;
 };
 
 function buildQuery(params: Record<string, string | number | boolean | undefined>): string {
@@ -271,8 +285,20 @@ export async function listOperationalOrderJournal(params: JournalListParams = {}
   return requestJson(`${OO_API_PREFIX}/journal${buildQuery(params)}`);
 }
 
+export async function downloadOperationalOrderJournal(params: Omit<JournalListParams, "limit" | "offset"> = {}): Promise<Blob> {
+  const res = await fetch(resolveApiUrl(`${OO_API_PREFIX}/journal/export.xlsx${buildQuery(params)}`), {
+    headers: buildHeaders(), cache: "no-store",
+  });
+  if (!res.ok) throw new Error(mapOperationalOrdersApiError({ status: res.status, details: await res.json().catch(() => null) }, "Не удалось скачать Excel"));
+  return res.blob();
+}
+
 export async function listArchiveReview(params: ArchiveReviewParams = {}): Promise<ArchiveReviewResponse> {
   return requestJson(`${OO_API_PREFIX}/archive-review${buildQuery(params)}`);
+}
+
+export async function getArchiveReviewFilterOptions(params: { org_group_id?: number; org_unit_id?: number } = {}): Promise<ArchiveReviewFilterOptions> {
+  return requestJson(`${OO_API_PREFIX}/archive-review/filter-options${buildQuery(params)}`);
 }
 
 export async function getArchiveReviewRow(rowId: number): Promise<ArchiveReviewDetail> {
@@ -287,6 +313,51 @@ export async function saveArchiveReviewRow(
     method: "PATCH",
     body: payload,
   });
+}
+
+export function listArchiveControlPeriodicities(): Promise<Array<{ code: string; label_ru: string }>> {
+  return requestJson(`${OO_API_PREFIX}/archive-review/control-periodicities`);
+}
+
+export function getArchiveReviewCommentAuthor(): Promise<{ author_name: string; author_position: string | null }> {
+  return requestJson(`${OO_API_PREFIX}/archive-review/comment-author`);
+}
+
+export function listArchiveControllerCandidates(): Promise<ArchiveControllerCandidate[]> {
+  return requestJson(`${OO_API_PREFIX}/archive-review/controller-candidates`);
+}
+
+export function listArchiveUnitCandidates(): Promise<Array<{ unit_id: number; name: string }>> {
+  return requestJson(`${OO_API_PREFIX}/archive-review/unit-candidates`);
+}
+
+export async function saveArchiveReviewCard(rowId: number, payload: ArchiveReviewCardUpdate, files: File[]): Promise<ArchiveReviewDetail> {
+  const form = new FormData();
+  form.set("payload", JSON.stringify(payload));
+  for (const file of files) form.append("files", file, file.name);
+  const response = await fetch(resolveApiUrl(`${OO_API_PREFIX}/archive-review/rows/${rowId}/save`), {
+    method: "POST", headers: buildHeaders() as Record<string, string>, body: form, cache: "no-store",
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error("Request failed") as Error & { status: number; details: unknown };
+    error.status = response.status;
+    error.details = data;
+    throw error;
+  }
+  return data as ArchiveReviewDetail;
+}
+
+export async function downloadArchiveReviewAttachment(rowId: number, attachmentId: number): Promise<Blob> {
+  const response = await fetch(resolveApiUrl(`${OO_API_PREFIX}/archive-review/rows/${rowId}/attachments/${attachmentId}/download`), {
+    headers: buildHeaders() as Record<string, string>, cache: "no-store",
+  });
+  if (!response.ok) {
+    const error = new Error("Request failed") as Error & { status: number };
+    error.status = response.status;
+    throw error;
+  }
+  return response.blob();
 }
 
 export async function returnArchiveReviewRow(

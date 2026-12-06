@@ -2,8 +2,9 @@
 
 import * as React from "react";
 
-import { getArchiveReviewRow, mapOoApiError, returnArchiveReviewRow, saveArchiveReviewRow } from "../_lib/api";
+import { downloadArchiveReviewAttachment, getArchiveReviewCommentAuthor, getArchiveReviewRow, listArchiveControlPeriodicities, listArchiveControllerCandidates, listArchiveUnitCandidates, mapOoApiError, returnArchiveReviewRow, saveArchiveReviewCard } from "../_lib/api";
 import type {
+  ArchiveControllerCandidate,
   ArchiveInitialReviewState,
   ArchiveReviewDetail,
   ArchiveReviewOutcome,
@@ -80,6 +81,18 @@ export default function ArchiveReviewDialog({
   const [discardConfirmationOpen, setDiscardConfirmationOpen] = React.useState(false);
   const [returnOpen, setReturnOpen] = React.useState(false);
   const [returnReason, setReturnReason] = React.useState("");
+  const [periodOptions, setPeriodOptions] = React.useState<Array<{ code: string; label_ru: string }>>([]);
+  const [controllerOptions, setControllerOptions] = React.useState<ArchiveControllerCandidate[]>([]);
+  const [unitOptions, setUnitOptions] = React.useState<Array<{ unit_id: number; name: string }>>([]);
+  const [controllers, setControllers] = React.useState<Array<{ controller_key: string; periodicity_code: string | null }>>([]);
+  const [initialControllers, setInitialControllers] = React.useState("");
+  const [controlPeriods, setControlPeriods] = React.useState<Record<number, string>>({});
+  const [initialControlPeriods, setInitialControlPeriods] = React.useState("");
+  const [unitIdsToAdd, setUnitIdsToAdd] = React.useState<number[]>([]);
+  const [linkIdsToRemove, setLinkIdsToRemove] = React.useState<number[]>([]);
+  const [selectedUnit, setSelectedUnit] = React.useState("");
+  const [files, setFiles] = React.useState<File[]>([]);
+  const [commentAuthor, setCommentAuthor] = React.useState<{ author_name: string; author_position: string | null } | null>(null);
 
   React.useEffect(() => {
     let active = true;
@@ -92,8 +105,10 @@ export default function ArchiveReviewDialog({
     setDiscardConfirmationOpen(false);
     setReturnOpen(false);
     setReturnReason("");
-    getArchiveReviewRow(rowId)
-      .then((value) => {
+    setCommentAuthor(null);
+    setControllers([]); setControlPeriods({}); setUnitIdsToAdd([]); setLinkIdsToRemove([]); setFiles([]);
+    Promise.all([getArchiveReviewRow(rowId), canReview ? getArchiveReviewCommentAuthor() : Promise.resolve(null)])
+      .then(([value, author]) => {
         if (!active) return;
         const next: FormState = {
           outcome: value.review_outcome ?? "",
@@ -102,10 +117,15 @@ export default function ArchiveReviewDialog({
           orderDate: value.confirmed_order_date ?? "",
           clarifiedNumber: value.clarified_order_number ?? "",
           clarifiedDate: value.clarified_order_date ?? "",
-          subject: value.confirmed_subject ?? "",
+          subject: value.subject ?? "",
           comment: value.review_comment ?? "",
         };
         setDetail(value);
+        setCommentAuthor(author);
+        const savedControllers = (value.controllers ?? []).map((item) => ({ controller_key: item.controller_key, periodicity_code: item.periodicity_code }));
+        setControllers(savedControllers); setInitialControllers(JSON.stringify(savedControllers));
+        const periods = Object.fromEntries((value.controls ?? []).map((item) => [item.source_record_id, item.periodicity_code ?? ""]));
+        setControlPeriods(periods); setInitialControlPeriods(JSON.stringify(periods));
         setForm(next);
         setInitialForm(next);
       })
@@ -116,9 +136,18 @@ export default function ArchiveReviewDialog({
     return () => {
       active = false;
     };
-  }, [rowId]);
+  }, [rowId, canReview]);
 
-  const dirty = hasUnsavedReviewChanges(form, initialForm);
+  React.useEffect(() => {
+    if (!canReview) return;
+    Promise.all([listArchiveControlPeriodicities(), listArchiveControllerCandidates(), listArchiveUnitCandidates()])
+      .then(([periods, candidates, units]) => { setPeriodOptions(periods); setControllerOptions(candidates); setUnitOptions(units); })
+      .catch((reason) => setError(errorMessage(reason, "Не удалось загрузить справочники карточки")));
+  }, [canReview]);
+
+  const dirty = hasUnsavedReviewChanges(form, initialForm) || JSON.stringify(controllers) !== initialControllers
+    || JSON.stringify(controlPeriods) !== initialControlPeriods || unitIdsToAdd.length > 0
+    || linkIdsToRemove.length > 0 || files.length > 0;
   const returnDirty = returnOpen && Boolean(returnReason.trim());
   const completed = detail?.review_outcome != null && detail.review_outcome !== "NEEDS_CLARIFICATION";
   const editable = canReview && detail != null && !completed;
@@ -167,11 +196,23 @@ export default function ArchiveReviewDialog({
       setValidation("Для выбранного решения обязателен комментарий проверяющего.");
       return;
     }
+    if (form.subject !== initialForm?.subject && !form.subject.trim()) {
+      setValidation("Уточнённое название приказа не может быть пустым.");
+      return;
+    }
+    if (controllers.some((item) => !item.controller_key) || new Set(controllers.map((item) => item.controller_key)).size !== controllers.length) {
+      setValidation("Выберите разных контролёров для всех строк контроля.");
+      return;
+    }
+    if (files.length > 5 || files.some((file) => !file.name.toLowerCase().endsWith(".docx") || file.size > 10 * 1024 * 1024)) {
+      setValidation("Можно загрузить до пяти файлов .docx размером до 10 МБ каждый.");
+      return;
+    }
     setValidation(null);
     setError(null);
     setSaving(true);
     try {
-      const saved = await saveArchiveReviewRow(rowId, {
+      const saved = await saveArchiveReviewCard(rowId, {
         expected_version: detail.version,
         review_outcome: form.outcome,
         confirmed_document_type: showConfirmedFields ? form.documentType.trim() || null : null,
@@ -180,8 +221,15 @@ export default function ArchiveReviewDialog({
         clarified_order_number: showClarifiedFields ? form.clarifiedNumber.trim() || null : null,
         clarified_order_date: showClarifiedFields ? form.clarifiedDate || null : null,
         confirmed_subject: showConfirmedFields ? form.subject.trim() || null : null,
+        clarified_subject: form.subject.trim() || null,
         review_comment: form.comment.trim() || null,
-      });
+        unit_ids_to_add: unitIdsToAdd,
+        unit_link_ids_to_remove: linkIdsToRemove,
+        control_periodicities: (detail.controls ?? []).map((item) => ({
+          source_record_id: item.source_record_id, periodicity_code: controlPeriods[item.source_record_id] || null,
+        })),
+        controllers,
+      }, files);
       setInitialForm(form);
       onSaved(saved);
     } catch (reason) {
@@ -229,7 +277,7 @@ export default function ArchiveReviewDialog({
         {error ? <p className="mt-4 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800" role="alert">{error}</p> : null}
         {detail && form ? (
           <form className="mt-4 space-y-5" onSubmit={submit}>
-            <fieldset className="grid gap-3 rounded-lg border p-4 sm:grid-cols-2" disabled>
+            <fieldset className="grid min-w-0 grid-cols-1 gap-3 rounded-lg border p-4 sm:grid-cols-2">
               <legend className="px-1 font-medium">Исходные данные</legend>
               <ReadOnly label="Раздел архива" value={detail.archive_section} />
               <ReadOnly label="Имя файла" value={detail.file_name} />
@@ -237,11 +285,18 @@ export default function ArchiveReviewDialog({
               <ReadOnly label="Тип документа" value={detail.source_document_type} />
               <ReadOnly label="Номер" value={detail.order_number} />
               <ReadOnly label="Дата" value={detail.order_date} />
-              <ReadOnly label="Предмет/заголовок" value={detail.subject} />
+              <ReadOnly label="Исходное название приказа" value={detail.source_subject ?? detail.subject} />
+              {editable ? <TextField label="Уточнённое название приказа" value={form.subject} maxLength={1000} onChange={(subject) => setForm({ ...form, subject })} /> : <ReadOnly label="Уточнённое название приказа" value={detail.subject} />}
               <ReadOnly label="Относительный путь" value={detail.relative_path} />
               <ReadOnly label="Исходное состояние проверки" value={initialReviewStateLabel(detail.initial_review_state)} />
               <ReadOnly label="Дубликат файла" value={detail.duplicate_sha ? "Да" : "Нет"} />
-              <ReadOnly label="Официальный документ" value={detail.official_document_id ? `Документ #${detail.official_document_id}` : "Не связан"} />
+              <ReadOnly label="Официальный документ" value={detail.official_document_id ? `Документ #${detail.official_document_id}` : "—"} />
+              <div className="min-w-0 space-y-2 self-end text-sm">
+                {editable ? <label className="inline-flex cursor-pointer items-center rounded border px-3 py-2">Загрузить Word-файл<input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" className="sr-only" onChange={(e) => { const chosen = Array.from(e.target.files ?? []); setFiles([...files, ...chosen]); e.target.value = ""; }} /></label> : null}
+                {files.map((file, index) => <p key={`${file.name}-${index}`} className="min-w-0 break-words">Ожидает сохранения · {file.name} <button type="button" className="ml-2 underline" onClick={() => setFiles(files.filter((_, i) => i !== index))}>Убрать из списка</button></p>)}
+                {(detail.attachments ?? []).map((file) => <div key={file.id} className="flex min-w-0 flex-wrap items-center gap-2"><span className="break-words">Word-файл прикреплён · {file.original_filename}</span><button type="button" className="rounded border px-2 py-1" onClick={async () => { try { const blob = await downloadArchiveReviewAttachment(rowId, file.id); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = file.original_filename; link.click(); URL.revokeObjectURL(url); } catch (reason) { setError(errorMessage(reason, "Не удалось скачать файл")); } }}>Скачать</button></div>)}
+              </div>
+              {!detail.official_document_id ? <p className="text-sm text-zinc-500 sm:col-span-2">Связь с официальным документом не установлена</p> : null}
             </fieldset>
 
             <section className="space-y-3 rounded-lg border p-4" aria-label="Исторические сведения архива">
@@ -253,11 +308,15 @@ export default function ArchiveReviewDialog({
                 <h4 className="text-sm font-semibold">Подразделения ({detail.unit_links?.length ?? 0})</h4>
                 {(detail.unit_links ?? []).map((link) => (
                   <div key={`${link.archive_code}-${link.origin}`} className="rounded-md bg-zinc-50 p-2 text-sm dark:bg-zinc-900">
-                    <span>{link.archive_code}: {link.system_name || link.archive_name}</span>
+                    <span>{link.archive_code}: {link.archive_name}</span>
                     {link.system_code ? <span className="text-zinc-500"> · {link.system_code}</span> : <span className="text-amber-700"> · без привязки</span>}
+                    {link.removed_at || (link.id && linkIdsToRemove.includes(link.id)) ? <span className="ml-2 text-zinc-500">Убрано из списка</span> : null}
+                    {editable && link.id && !link.removed_at && !linkIdsToRemove.includes(link.id) ? <button type="button" className="ml-3 rounded border px-2 py-1" onClick={() => setLinkIdsToRemove([...linkIdsToRemove, link.id!])}>Убрать из списка</button> : null}
                     {link.comment ? <p className="text-xs text-zinc-500">{link.comment}</p> : null}
                   </div>
                 ))}
+                {unitIdsToAdd.map((id) => <p key={id} className="text-sm">+ {unitOptions.find((item) => item.unit_id === id)?.name || id} <button type="button" className="ml-2 underline" onClick={() => setUnitIdsToAdd(unitIdsToAdd.filter((item) => item !== id))}>Убрать из списка</button></p>)}
+                {editable ? <div className="flex flex-wrap gap-2"><select aria-label="Подразделение для добавления" className="min-w-48 rounded border px-2 py-1" value={selectedUnit} onChange={(e) => setSelectedUnit(e.target.value)}><option value="">Выберите подразделение</option>{unitOptions.filter((unit) => !unitIdsToAdd.includes(unit.unit_id) && !(detail.unit_links ?? []).some((link) => link.unit_id === unit.unit_id && !link.removed_at && !linkIdsToRemove.includes(link.id ?? -1))).map((unit) => <option key={unit.unit_id} value={unit.unit_id}>{unit.name}</option>)}</select><button type="button" className="rounded border px-2 py-1" disabled={!selectedUnit} onClick={() => { setUnitIdsToAdd([...unitIdsToAdd, Number(selectedUnit)]); setSelectedUnit(""); }}>Добавить подразделение</button></div> : null}
               </div>
               <div className="space-y-2">
                 <h4 className="text-sm font-semibold">Ознакомление — сведения из архива ({detail.acknowledgements?.length ?? 0})</h4>
@@ -277,18 +336,38 @@ export default function ArchiveReviewDialog({
                   <div key={entry.source_record_id} className="rounded-md bg-zinc-50 p-2 text-sm dark:bg-zinc-900">
                     <p>{entry.controller_name || entry.controller_position || "Контролирующий не указан"}</p>
                     <p>Периодичность: {entry.periodicity_text || "нет данных"} · результат: {entry.last_result || "нет данных"}</p>
+                    {editable ? <label className="mt-2 flex flex-col gap-1">Уточнённая периодичность<select className="rounded border px-2 py-1" value={controlPeriods[entry.source_record_id] ?? ""} onChange={(e) => setControlPeriods({ ...controlPeriods, [entry.source_record_id]: e.target.value })}><option value="">Не указана</option>{periodOptions.map((option) => <option key={option.code} value={option.code}>{option.label_ru}</option>)}</select></label> : entry.periodicity_label ? <p>Уточнено: {entry.periodicity_label}</p> : null}
                     {entry.note ? <p className="text-xs text-zinc-500">{entry.note}</p> : null}
                   </div>
                 ))}
               </div>
             </section>
 
+            <section className="space-y-3 rounded-lg border p-4" aria-label="Контроль">
+              <h3 className="font-medium">Контроль</h3>
+              {controllers.map((item, index) => {
+                const selected = controllerOptions.find((option) => option.controller_key === item.controller_key);
+                const saved = (detail.controllers ?? []).find((entry) => entry.controller_key === item.controller_key);
+                const position = selected?.position_name ?? saved?.position_name ?? "";
+                const acting = selected?.acting_for_position ?? saved?.acting_for_position;
+                return <div key={index} className="grid min-w-0 gap-2 rounded-md bg-zinc-50 p-3 text-sm dark:bg-zinc-900 sm:grid-cols-[minmax(0,1fr)_220px_auto]">
+                  <label className="flex min-w-0 flex-col gap-1">Контролёр<select aria-label={`Контролёр ${index + 1}`} disabled={!editable || saving} className="w-full min-w-0 max-w-full rounded border px-2 py-2 dark:bg-zinc-900" value={item.controller_key} onChange={(e) => setControllers(controllers.map((row, i) => i === index ? { ...row, controller_key: e.target.value } : row))}><option value="">Выберите контролёра</option>{controllerOptions.map((option) => <option key={option.controller_key} value={option.controller_key}>{option.display_name} — {option.position_name}{option.acting_for_position ? ` (и. о. ${option.acting_for_position})` : ""}</option>)}</select></label>
+                  <label className="flex min-w-0 flex-col gap-1">Периодичность<select aria-label={`Периодичность контролёра ${index + 1}`} disabled={!editable || saving} className="w-full min-w-0 max-w-full rounded border px-2 py-2 dark:bg-zinc-900" value={item.periodicity_code ?? ""} onChange={(e) => setControllers(controllers.map((row, i) => i === index ? { ...row, periodicity_code: e.target.value || null } : row))}><option value="">Не указана</option>{periodOptions.map((option) => <option key={option.code} value={option.code}>{option.label_ru}</option>)}</select></label>
+                  {editable ? <button type="button" className="w-full self-end rounded border px-2 py-2 sm:w-auto" onClick={() => setControllers(controllers.filter((_, i) => i !== index))}>Убрать из списка</button> : null}
+                  {item.controller_key ? <p className="min-w-0 break-words sm:col-span-3">{selected?.display_name ?? saved?.person_name} — {position}{acting ? ` · исполняет обязанности по должности ${acting}` : ""}</p> : null}
+                </div>;
+              })}
+              {editable ? <button type="button" className="rounded border px-3 py-2" onClick={() => setControllers([...controllers, { controller_key: "", periodicity_code: null }])}>Добавить контролёра</button> : null}
+            </section>
+
+            {(detail.comments ?? []).length ? <section className="space-y-2 rounded-lg border p-4"><h3 className="font-medium">История комментариев</h3>{(detail.comments ?? []).map((item) => <p key={item.id} className="text-sm">{item.comment_text}<br /><span className="text-zinc-500">{commentAuthorDisplay(item)} · {formatReviewedAt(item.created_at)}</span></p>)}</section> : null}
+
             {editable ? (
-            <fieldset className="grid gap-3 rounded-lg border p-4 sm:grid-cols-2" disabled={saving}>
+            <fieldset className="grid min-w-0 grid-cols-1 gap-3 rounded-lg border p-4 sm:grid-cols-2" disabled={saving}>
               <legend className="px-1 font-medium">Результат проверки</legend>
-              <p className="sm:col-span-2 text-sm">Проверку сохранит: {reviewerName}</p>
-              <label className="sm:col-span-2 flex flex-col gap-1 text-sm">Решение
-                <select aria-label="Решение проверки" className="rounded-md border px-2 py-2 dark:bg-zinc-900" value={form.outcome} onChange={(e) => { setForm({ ...form, outcome: e.target.value as FormState["outcome"] }); setValidation(null); }}>
+              <p className="sm:col-span-2 text-sm">Текущий проверяющий: {reviewerName}</p>
+              <label className="flex min-w-0 flex-col gap-1 text-sm sm:col-span-2">Решение кадровика
+                <select aria-label="Решение проверки" className="w-full min-w-0 rounded-md border px-2 py-2 dark:bg-zinc-900" value={form.outcome} onChange={(e) => { setForm({ ...form, outcome: e.target.value as FormState["outcome"] }); setValidation(null); }}>
                   <option value="">Выберите решение</option>
                   {availableOutcomes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
                 </select>
@@ -301,10 +380,18 @@ export default function ArchiveReviewDialog({
                   <p className="sm:col-span-2 text-sm text-zinc-500">Для включения в журнал тип должен быть «Приказ» или «Бұйрық».</p>
                   <TextField label="Подтверждённый тип документа" value={form.documentType} maxLength={200} onChange={(documentType) => setForm({ ...form, documentType })} />
                   <TextField label="Подтверждённый номер" value={form.orderNumber} maxLength={100} onChange={(orderNumber) => setForm({ ...form, orderNumber })} />
-                  <label className="flex flex-col gap-1 text-sm">Подтверждённая дата
-                    <input aria-label="Подтверждённая дата" type="date" min={MIN_ORDER_DATE} max={MAX_ORDER_DATE} className="rounded-md border px-2 py-2 dark:bg-zinc-900" value={form.orderDate} onChange={(e) => { setForm({ ...form, orderDate: e.target.value }); setValidation(null); }} />
+                  <label className="flex min-w-0 flex-col gap-1 text-sm">Подтверждённая дата
+                    <input aria-label="Подтверждённая дата" type="date" min={MIN_ORDER_DATE} max={MAX_ORDER_DATE} className="w-full min-w-0 rounded-md border px-2 py-2 dark:bg-zinc-900" value={form.orderDate} onChange={(e) => { setForm({ ...form, orderDate: e.target.value }); setValidation(null); }} />
                   </label>
-                  <TextField label="Подтверждённое название приказа" value={form.subject} maxLength={1000} onChange={(subject) => setForm({ ...form, subject })} />
+                </>
+              ) : null}
+              {showClarifiedFields ? (
+                <>
+                  <p className="sm:col-span-2 text-sm text-zinc-500">Можно указать только номер, только дату или оба реквизита. Исходные данные Excel сохраняются отдельно.</p>
+                  <TextField label="Уточнённый номер" value={form.clarifiedNumber} maxLength={100} onChange={(clarifiedNumber) => setForm({ ...form, clarifiedNumber })} />
+                  <label className="flex min-w-0 flex-col gap-1 text-sm">Уточнённая дата
+                    <input aria-label="Уточнённая дата" type="date" min={MIN_ORDER_DATE} max={MAX_ORDER_DATE} className="w-full min-w-0 rounded-md border px-2 py-2 dark:bg-zinc-900" value={form.clarifiedDate} onChange={(e) => { setForm({ ...form, clarifiedDate: e.target.value }); setValidation(null); }} />
+                  </label>
                 </>
               ) : null}
               {showClarifiedFields ? (
@@ -317,13 +404,16 @@ export default function ArchiveReviewDialog({
                 </>
               ) : null}
               {showComment ? (
-                <label className="sm:col-span-2 flex flex-col gap-1 text-sm">Комментарий проверяющего
-                  <textarea aria-label="Комментарий проверяющего" aria-required={form.outcome !== "CONFIRMED"} className="min-h-24 rounded-md border px-2 py-2 dark:bg-zinc-900" maxLength={2000} value={form.comment} onChange={(e) => { const comment = e.target.value; setForm({ ...form, comment }); if (comment.trim()) setValidation(null); }} />
-                </label>
+                <>
+                  <label className="flex min-w-0 flex-col gap-1 text-sm sm:col-span-2">Комментарий проверяющего
+                    <textarea aria-label="Комментарий проверяющего" aria-required={form.outcome !== "CONFIRMED"} className="min-h-24 w-full min-w-0 rounded-md border px-2 py-2 dark:bg-zinc-900" maxLength={2000} value={form.comment} onChange={(e) => { const comment = e.target.value; setForm({ ...form, comment }); if (comment.trim()) setValidation(null); }} />
+                  </label>
+                  {commentAuthor ? <p data-testid="archive-review-comment-author" className="min-w-0 break-words text-sm text-zinc-600 dark:text-zinc-400 sm:col-span-2">Автор комментария: {commentAuthorDisplay(commentAuthor)}</p> : null}
+                </>
               ) : null}
             </fieldset>
             ) : (
-              <fieldset className="grid gap-3 rounded-lg border p-4 sm:grid-cols-2" disabled>
+              <fieldset className="grid min-w-0 grid-cols-1 gap-3 rounded-lg border p-4 sm:grid-cols-2" disabled>
                 <legend className="px-1 font-medium">Результат проверки</legend>
                 <p className="sm:col-span-2 rounded-md bg-zinc-100 p-2 text-sm">
                   {canReview
@@ -416,11 +506,11 @@ export default function ArchiveReviewDialog({
 }
 
 function ReadOnly({ label, value }: { label: string; value: string | number | null }) {
-  return <label className="flex flex-col gap-1 text-sm">{label}<input aria-label={label} readOnly className="rounded-md border bg-zinc-50 px-2 py-2 disabled:opacity-100 dark:bg-zinc-900" value={value ?? "—"} /></label>;
+  return <label className="flex min-w-0 flex-col gap-1 text-sm">{label}<input aria-label={label} readOnly className="w-full min-w-0 rounded-md border bg-zinc-50 px-2 py-2 disabled:opacity-100 dark:bg-zinc-900" value={value ?? "—"} /></label>;
 }
 
 function TextField({ label, value, maxLength, onChange }: { label: string; value: string; maxLength: number; onChange: (value: string) => void }) {
-  return <label className="flex flex-col gap-1 text-sm">{label}<input aria-label={label} className="rounded-md border px-2 py-2 dark:bg-zinc-900" maxLength={maxLength} value={value} onChange={(event) => onChange(event.target.value)} /></label>;
+  return <label className="flex min-w-0 flex-col gap-1 text-sm">{label}<input aria-label={label} className="w-full min-w-0 rounded-md border px-2 py-2 dark:bg-zinc-900" maxLength={maxLength} value={value} onChange={(event) => onChange(event.target.value)} /></label>;
 }
 
 function initialReviewStateLabel(state: ArchiveInitialReviewState): string {
@@ -456,4 +546,8 @@ function errorMessage(reason: unknown, fallback: string): string {
 function formatReviewedAt(value: string): string {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString("ru-RU");
+}
+
+function commentAuthorDisplay(author: { author_name: string; author_position: string | null }): string {
+  return author.author_position ? `${author.author_position} — ${author.author_name}` : author.author_name;
 }

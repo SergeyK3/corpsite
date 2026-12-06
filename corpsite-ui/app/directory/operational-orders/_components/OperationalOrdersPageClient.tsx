@@ -3,7 +3,7 @@
 import * as React from "react";
 import { getActiveManualBatchDeleteJob, getManualBatchDeleteJobByKey, type ManualBatchDeleteJob } from "@/lib/manualBatchDeleteApi.client";
 import ExportExcelButton from "@/components/ExportExcelButton";
-import { allExportPages, type ExcelTable } from "@/lib/tableExport";
+import { allExportPages, downloadExcelBlob, EXCEL_BUTTON_CLASS, type ExcelTable } from "@/lib/tableExport";
 import { formatDateTime, languageCoverageLabel } from "../_lib/mappers";
 import { draftingPathLabel, workspaceStageLabel } from "../_lib/status";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -15,6 +15,7 @@ import { readTaskOrgFiltersFromSearchParams } from "@/lib/taskOrgFilters";
 
 import {
   listOperationalOrderJournal,
+  downloadOperationalOrderJournal,
   listWorkspaces,
   mapOoApiError,
   OO_BASE_PATH,
@@ -30,6 +31,7 @@ import WorkspacesTable from "./WorkspacesTable";
 import DocumentsTable from "./DocumentsTable";
 import AccessDeniedPanel from "./AccessDeniedPanel";
 import ArchiveReviewPanel from "./ArchiveReviewPanel";
+import ArchiveReviewLinkedFilters from "./ArchiveReviewLinkedFilters";
 import WorkspaceBatchDeleteDialog, { type SelectedWorkspace } from "./WorkspaceBatchDeleteDialog";
 import OperationalOrderBatchDeleteDialog, { decodedOrderKey, orderKey, type SelectedOrder } from "./OperationalOrderBatchDeleteDialog";
 
@@ -58,6 +60,8 @@ export default function OperationalOrdersPageClient() {
   const [total, setTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const [journalExporting, setJournalExporting] = React.useState(false);
+  const [journalExportError, setJournalExportError] = React.useState<string | null>(null);
   const [selectedWorkspaces, setSelectedWorkspaces] = React.useState<Map<number, SelectedWorkspace>>(() => new Map());
   const [selectedOrders, setSelectedOrders] = React.useState<Map<string, SelectedOrder>>(() => new Map());
   const [showDeletePreview, setShowDeletePreview] = React.useState(false);
@@ -101,6 +105,29 @@ export default function OperationalOrdersPageClient() {
       headers: ["ID", "Название", "Подразделение", "Автор", "Создатель", "Путь", "Стадия", "Языки", "Уточнения", "Перевод", "Создан", "Обновлён", "Ver", "Документ"],
       rows: filtered.map((item) => [item.workspace_id, item.proposed_title || "—", `#${item.submitting_org_unit_id}`, item.content_author_reference, `#${item.record_creator_user_id}`, draftingPathLabel(item.drafting_path), workspaceStageLabel(item.stage), languageCoverageLabel(item.ru_present, item.kk_present), item.open_clarification_count ?? 0, item.has_active_translation ? "Да" : "—", formatDateTime(item.created_at), formatDateTime(item.updated_at), item.version, item.document_id ? `#${item.document_id}` : "—"]),
     };
+  }
+
+  async function exportJournal() {
+    if (journalExporting) return;
+    setJournalExporting(true);
+    setJournalExportError(null);
+    try {
+      const blob = await downloadOperationalOrderJournal({
+        q: journalQuery || undefined,
+        date_from: journalDateFrom || undefined,
+        date_to: journalDateTo || undefined,
+        source: journalSource === "SYSTEM" || journalSource === "ARCHIVE" ? journalSource : undefined,
+        status: docStatus || undefined,
+        org_group_id: orgFilters.org_group_id ?? undefined,
+        submitting_org_unit_id: orgFilters.org_unit_id ?? undefined,
+        position_id: orgFilters.position_id ?? undefined,
+      });
+      downloadExcelBlob(blob, "Журнал_производственных_приказов.xlsx");
+    } catch (e) {
+      setJournalExportError(e instanceof Error ? e.message : "Не удалось скачать Excel");
+    } finally {
+      setJournalExporting(false);
+    }
   }
 
   React.useEffect(() => {
@@ -184,7 +211,9 @@ export default function OperationalOrdersPageClient() {
           date_to: journalDateTo || undefined,
           source: journalSource === "SYSTEM" || journalSource === "ARCHIVE" ? journalSource : undefined,
           status: docStatus || undefined,
+          org_group_id: orgFilters.org_group_id ?? undefined,
           submitting_org_unit_id: orgFilters.org_unit_id ?? undefined,
+          position_id: orgFilters.position_id ?? undefined,
           limit: 50,
           offset: journalOffset,
         });
@@ -220,7 +249,7 @@ export default function OperationalOrdersPageClient() {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [authLoaded, canReadOfficialContours, canReadJournal, canReviewArchive, tab, stage, workspaceQuery, workspaceOffset, docStatus, journalQuery, journalDateFrom, journalDateTo, journalSource, journalOffset, scope, promoted, lang, orgFilters.org_unit_id, me?.user_id]);
+  }, [authLoaded, canReadOfficialContours, canReadJournal, canReviewArchive, tab, stage, workspaceQuery, workspaceOffset, docStatus, journalQuery, journalDateFrom, journalDateTo, journalSource, journalOffset, scope, promoted, lang, orgFilters.org_group_id, orgFilters.org_unit_id, orgFilters.position_id, me?.user_id]);
 
   React.useEffect(() => {
     void load();
@@ -332,7 +361,7 @@ export default function OperationalOrdersPageClient() {
         </button>
       </div>
 
-      {tab !== "archive-review" ? <TaskOrgFiltersBar basePath={OO_BASE_PATH} /> : null}
+      {tab === "archive-review" ? <ArchiveReviewLinkedFilters /> : <TaskOrgFiltersBar basePath={OO_BASE_PATH} compactRow={tab === "documents"} />}
 
       {tab === "workspaces" ? (
         <div className="flex flex-wrap gap-3 text-sm">
@@ -485,6 +514,12 @@ export default function OperationalOrdersPageClient() {
         </>
       ) : (
         <>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-500">
+            <p>Всего: {total}. Архивные записи не имеют привязки к группе отделений, отделению и должности и при их выборе не показываются.</p>
+            <button type="button" className={EXCEL_BUTTON_CLASS} disabled={loading || !!error || journalExporting}
+              onClick={() => void exportJournal()}>{journalExporting ? "Выгрузка…" : "Скачать Excel"}</button>
+            {journalExportError ? <span role="status">{journalExportError}</span> : null}
+          </div>
           <p className="text-xs text-zinc-500">Всего: {total}. Архивные записи не имеют привязки к подразделению и при выборе подразделения не показываются.</p>
           {canBatchDeleteOrders ? <div className="flex items-center gap-3">
             <button type="button" className="rounded border border-red-400 px-3 py-2 text-sm text-red-700 disabled:opacity-50"

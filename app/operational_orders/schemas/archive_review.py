@@ -80,6 +80,7 @@ class ArchiveReviewRowOut(BaseModel):
     clarified_order_number: str | None = None
     clarified_order_date: date | None = None
     subject: str
+    source_subject: str
     relative_path: str
     duplicate_sha: bool
     repeated_298: bool
@@ -96,14 +97,19 @@ class ArchiveReviewDetailOut(ArchiveReviewRowOut):
     confirmed_order_number: str | None
     confirmed_order_date: date | None
     confirmed_subject: str | None
+    clarified_subject: str | None
     review_comment: str | None
     return_history: list["ArchiveReviewReturnOut"] = Field(default_factory=list)
     unit_links: list["ArchiveUnitLinkOut"] = Field(default_factory=list)
     acknowledgements: list["ArchiveAcknowledgementOut"] = Field(default_factory=list)
     controls: list["ArchiveControlOut"] = Field(default_factory=list)
+    controllers: list["ArchiveControllerOut"] = Field(default_factory=list)
+    attachments: list["ArchiveAttachmentOut"] = Field(default_factory=list)
+    comments: list["ArchiveReviewCommentOut"] = Field(default_factory=list)
 
 
 class ArchiveUnitLinkOut(BaseModel):
+    id: int
     archive_code: str
     archive_name: str
     unit_id: int | None
@@ -111,6 +117,7 @@ class ArchiveUnitLinkOut(BaseModel):
     system_name: str | None
     origin: str
     comment: str | None
+    removed_at: datetime | None = None
 
 
 class ArchiveAcknowledgementOut(BaseModel):
@@ -131,11 +138,42 @@ class ArchiveControlOut(BaseModel):
     controller_position: str | None
     controller_name: str | None
     periodicity_text: str | None
+    periodicity_code: str | None = None
+    periodicity_label: str | None = None
     next_due_on: date | None
     reporting_form: str | None
     last_checked_on: date | None
     last_result: str | None
     note: str | None
+
+
+class ArchiveControllerOut(BaseModel):
+    id: int
+    controller_key: str
+    employee_id: int
+    person_name: str
+    position_name: str
+    acting_for_position: str | None
+    periodicity_code: str | None
+    periodicity_label: str | None
+
+
+class ArchiveAttachmentOut(BaseModel):
+    id: int
+    original_filename: str
+    content_type: str
+    size_bytes: int
+    created_at: datetime
+
+
+class ArchiveReviewCommentOut(BaseModel):
+    id: int
+    review_version: int
+    comment_text: str
+    author_user_id: int
+    author_name: str
+    author_position: str | None
+    created_at: datetime
 
 
 class ArchiveReviewReturnOut(BaseModel):
@@ -184,6 +222,7 @@ class ArchiveReviewUpdateIn(BaseModel):
     clarified_order_number: str | None = Field(default=None, max_length=100)
     clarified_order_date: date | None = None
     confirmed_subject: str | None = Field(default=None, max_length=1000)
+    clarified_subject: str | None = Field(default=None, max_length=1000)
     review_comment: str | None = Field(default=None, max_length=2000)
 
     @field_validator("confirmed_order_date", "clarified_order_date")
@@ -198,6 +237,7 @@ class ArchiveReviewUpdateIn(BaseModel):
         "confirmed_order_number",
         "clarified_order_number",
         "confirmed_subject",
+        "clarified_subject",
         "review_comment",
         mode="before",
     )
@@ -207,6 +247,25 @@ class ArchiveReviewUpdateIn(BaseModel):
             return None
         normalized = str(value).strip()
         return normalized or None
+
+
+class ArchiveControlPeriodicityChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_record_id: int = Field(ge=1)
+    periodicity_code: Literal["ONCE", "QUARTERLY", "SEMIANNUAL", "YEARLY"] | None = None
+
+
+class ArchiveControllerChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    controller_key: str = Field(min_length=1, max_length=100)
+    periodicity_code: Literal["ONCE", "QUARTERLY", "SEMIANNUAL", "YEARLY"] | None = None
+
+
+class ArchiveReviewCardUpdateIn(ArchiveReviewUpdateIn):
+    unit_ids_to_add: list[int] = Field(default_factory=list, max_length=100)
+    unit_link_ids_to_remove: list[int] = Field(default_factory=list, max_length=100)
+    control_periodicities: list[ArchiveControlPeriodicityChange] = Field(default_factory=list, max_length=500)
+    controllers: list[ArchiveControllerChange] = Field(default_factory=list, max_length=100)
 
 
 class ArchiveReviewListOut(BaseModel):
