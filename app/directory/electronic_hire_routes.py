@@ -213,7 +213,8 @@ def get_position_reconciliation_positions(org_unit_id: int, q: str = "",
                           WHERE l.org_unit_id=:unit AND l.position_id=p.position_id
                             AND l.is_active=TRUE) AS allowed
             FROM public.positions p
-            WHERE :q='' OR p.name ILIKE :pattern OR p.name_kk ILIKE :pattern
+            WHERE p.record_kind <> 'search_synonym'
+              AND (:q='' OR p.name ILIKE :pattern OR p.name_kk ILIKE :pattern)
             ORDER BY p.name, p.position_id LIMIT 200
         """), {"unit": org_unit_id, "q": q.strip(), "pattern": f"%{q.strip()}%"}).mappings().all()
     return {"items": [dict(row) for row in rows]}

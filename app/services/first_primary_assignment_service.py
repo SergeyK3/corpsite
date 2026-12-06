@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from app.services.enrollment_service import _ensure_assignment_link
+from app.services.position_directory_service import require_selectable_position
 
 
 class FirstPrimaryAssignmentError(ValueError):
@@ -105,6 +106,7 @@ def create_first_primary_assignment(
     """), {"id": org_unit_id}).mappings().one_or_none()
     if unit is None or unit["group_id"] not in (1, 2, 3):
         _fail("ORG_UNIT_INVALID", "Выберите действующее подразделение с указанной группой.", 422)
+    require_selectable_position(conn, position_id)
     position = conn.execute(text("""
         SELECT position_id, job_code FROM public.position_directory WHERE position_id=:id
     """), {"id": position_id}).mappings().one_or_none()

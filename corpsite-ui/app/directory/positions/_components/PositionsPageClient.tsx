@@ -535,7 +535,7 @@ export default function PositionsPageClient() {
     setPageSuccess(null);
     try {
       const payload = await apiFetchJson<PositionsResponse>(API_BASE, {
-        query: { limit: CATALOG_PAGE_SIZE, offset: 0 },
+        query: { limit: CATALOG_PAGE_SIZE, offset: 0, selectable_only: true },
       });
       setAllowedPositionCatalog(normalizeItems(payload).items);
     } catch (error) {
@@ -950,6 +950,11 @@ export default function PositionsPageClient() {
                           </td>
                           <td className="px-3 py-1 text-[13px] leading-4 text-zinc-900 dark:text-zinc-50">
                             <span className="block truncate" title={item.name}>{item.name}</span>
+                            {item.record_kind === "search_synonym" ? (
+                              <span className="text-[10px] text-amber-700" data-testid={`historical-position-${positionIdOf(item)}`}>
+                                Историческая · не для новых назначений
+                              </span>
+                            ) : null}
                           </td>
                           <td className="px-3 py-1 text-[13px] leading-4 text-zinc-900 dark:text-zinc-50">
                             <span className="block truncate" title={item.name_kk || 'Казахское название требует уточнения'}>{item.name_kk || '—'}</span>

@@ -17,6 +17,7 @@ from sqlalchemy.engine import Connection
 from app.db.engine import engine
 from app.services.directory_service import _insert_employee_event
 from app.services.hr_event_registry import get_event_class
+from app.services.position_directory_service import require_selectable_position
 from app.services.security_audit_service import write_security_event
 
 
@@ -244,6 +245,7 @@ def _change_employee_assignment_tx(
         and int(predecessor["position_id"]) == int(position_id)
     ):
         raise _error("Target assignment is unchanged.", "ASSIGNMENT_TARGET_UNCHANGED")
+    require_selectable_position(conn, position_id)
     if start_date <= predecessor["start_date"]:
         raise _error(
             "Successor start_date must be later than predecessor start_date.",

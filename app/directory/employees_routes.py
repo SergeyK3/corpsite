@@ -580,7 +580,7 @@ def create_employee(
             """
             SELECT position_id
             FROM public.positions
-            WHERE position_id = :position_id
+            WHERE position_id = :position_id AND record_kind <> 'search_synonym'
             LIMIT 1
             """
         )

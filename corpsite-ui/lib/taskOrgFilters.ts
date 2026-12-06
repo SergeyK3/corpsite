@@ -212,7 +212,7 @@ export async function loadGlobalPositionCatalog(
   limit: number = GLOBAL_POSITIONS_CATALOG_LIMIT,
 ): Promise<TaskOrgFilterOption[]> {
   const body = await apiFetchJson<{ items?: PositionRowDto[] }>("/directory/positions", {
-    query: { limit, offset: 0 },
+    query: { limit, offset: 0, selectable_only: true },
   });
   const items = Array.isArray(body?.items) ? body.items : [];
   return normalizePositionOptions(items);
@@ -281,7 +281,7 @@ export async function loadScopedPositionOptions(scope: {
   const query = buildScopedPositionOptionsQuery(scope);
 
   const body = await apiFetchJson<{ items?: PositionRowDto[] }>("/directory/positions", {
-    query,
+    query: { ...query, selectable_only: true },
   });
   const items = Array.isArray(body?.items) ? body.items : [];
   return normalizePositionOptions(items);

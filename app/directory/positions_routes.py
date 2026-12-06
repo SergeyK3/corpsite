@@ -429,6 +429,7 @@ def delete_org_unit_allowed_position(
 @router.get("/positions")
 def list_positions_crud(
     q: Optional[str] = Query(default=None),
+    selectable_only: bool = Query(default=False, description="Only positions available for new assignments."),
     category: Optional[str] = Query(default=None),
     org_group_id: Optional[int] = Query(
         default=None,
@@ -464,6 +465,8 @@ def list_positions_crud(
 
     params: Dict[str, Any] = {"limit": limit, "offset": offset}
     where_parts = ["TRUE"]
+    if selectable_only:
+        where_parts.append("p.record_kind <> 'search_synonym'")
     with_prefix = ""
     filter_org_unit_name: Optional[str] = None
     order_sql = "p.name ASC, p.position_id ASC"
@@ -720,7 +723,7 @@ def update_position(
 
     q_exists = text(
         """
-        SELECT position_id, name, revision
+        SELECT position_id, name, revision, record_kind
         FROM public.positions
         WHERE position_id = :position_id
         LIMIT 1
@@ -755,6 +758,17 @@ def update_position(
             exists = conn.execute(q_exists, {"position_id": position_id}).mappings().first()
             if not exists:
                 raise HTTPException(status_code=404, detail="Position not found.")
+            if ("record_kind" in payload.model_fields_set and payload.record_kind == "search_synonym"
+                    and exists["record_kind"] != "search_synonym"):
+                active_links = conn.execute(text("""
+                    SELECT
+                      EXISTS(SELECT 1 FROM public.employees WHERE position_id=:id AND is_active IS TRUE)
+                      OR EXISTS(SELECT 1 FROM public.person_assignments WHERE position_id=:id
+                        AND active_flag IS TRUE AND lifecycle_status='active')
+                      OR EXISTS(SELECT 1 FROM public.org_unit_allowed_positions WHERE position_id=:id AND is_active IS TRUE)
+                """), {"id": position_id}).scalar_one()
+                if active_links:
+                    raise HTTPException(status_code=409, detail="Transfer current employees, assignments and allowed-unit links before marking a position historical.")
             if payload.expected_revision is not None and payload.expected_revision != exists['revision']:
                 raise HTTPException(status_code=409, detail='Position changed. Reload before saving.')
             if resolve_existing_name(conn, name, position_id):

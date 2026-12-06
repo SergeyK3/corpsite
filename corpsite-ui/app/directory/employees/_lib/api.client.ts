@@ -620,6 +620,7 @@ export async function getPositions(args?: {
   const qs = buildQuery({
     limit: args?.limit ?? 200,
     offset: args?.offset ?? 0,
+    selectable_only: "true",
     org_unit_id: args?.org_unit_id,
     org_group_id: args?.org_group_id,
     scope: args?.scope,

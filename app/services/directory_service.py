@@ -1,6 +1,6 @@
 # FILE: app/services/directory_service.py
 from __future__ import annotations
-from app.services.position_directory_service import consumer_position
+from app.services.position_directory_service import consumer_position, require_selectable_position
 
 import json
 from datetime import date, datetime
@@ -1225,6 +1225,7 @@ def create_employee(
     )
 
     with engine.begin() as conn:
+        require_selectable_position(conn, position_id)
         row = conn.execute(
             q_insert,
             {
@@ -1782,6 +1783,8 @@ def _apply_employee_org_change(
         pos_row = conn.execute(q_position, {"position_id": effective_to_position_id}).first()
         if pos_row is None:
             raise HTTPException(status_code=404, detail="Position not found.")
+        if from_position_id != effective_to_position_id:
+            require_selectable_position(conn, effective_to_position_id)
 
         if to_employment_rate is not None:
             effective_to_rate = float(to_employment_rate)
@@ -2118,6 +2121,8 @@ def _correct_employee_assignment(
         pos_row = conn.execute(q_position, {"position_id": effective_to_position_id}).first()
         if pos_row is None:
             raise HTTPException(status_code=404, detail="Position not found.")
+        if from_position_id != effective_to_position_id:
+            require_selectable_position(conn, effective_to_position_id)
 
         if employment_rate is not None:
             effective_to_rate = float(employment_rate)

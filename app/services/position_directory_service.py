@@ -9,6 +9,16 @@ EDITABLE = ('name_kk', 'document_nominative_ru', 'document_possessive_kk',
             'translation_status', 'document_form_status', 'record_kind', 'type_code')
 
 
+def require_selectable_position(connection, position_id: int) -> None:
+    """Reject a historical title as the target of a new assignment."""
+    kind = connection.execute(text("SELECT record_kind FROM public.positions WHERE position_id=:id"),
+                              {'id': int(position_id)}).scalar_one_or_none()
+    if kind is None:
+        raise HTTPException(422, 'Position not found.')
+    if kind == 'search_synonym':
+        raise HTTPException(422, 'Historical position cannot be selected for a new assignment.')
+
+
 def normalize_alias(value):
     return re.sub(r'[\W_]+', ' ', unicodedata.normalize('NFKC', value).casefold()).strip()
 
