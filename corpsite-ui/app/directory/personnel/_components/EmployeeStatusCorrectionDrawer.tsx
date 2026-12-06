@@ -239,7 +239,7 @@ export default function EmployeeStatusCorrectionDrawer({
             >
               {saving ? "Сохранение…" : "Исправить должность"}
             </button>
-            <p className="mt-2 text-xs text-zinc-500">Меняется только должность этого назначения. Кадровый приказ не создаётся.</p>
+            <p className="mt-2 text-xs text-zinc-500">Одновременно обновляются должность в текущем назначении и карточке сотрудника. Кадровый приказ не создаётся.</p>
           </form>
         ) : null}
         {activeTab === "status" ? (
