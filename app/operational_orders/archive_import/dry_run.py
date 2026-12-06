@@ -24,6 +24,8 @@ DEFAULT_SHEET_NAME = "Производственные приказы"
 ROOT_ARCHIVE_SECTION = "Корень архива"
 ALLOWED_EXTENSIONS = frozenset({".doc", ".docx", ".pdf"})
 HASH_CHUNK_SIZE = 1024 * 1024
+SOURCE_FILE_ID_HEADER = "ID файла-источника"
+SOURCE_ORDER_ID_HEADER = "ID приказа Excel"
 
 REQUIRED_COLUMNS = (
     "№ п/п",
@@ -90,15 +92,40 @@ def run_dry_run(
             )
         )
 
+    identity_mode = SOURCE_FILE_ID_HEADER in column_map and SOURCE_ORDER_ID_HEADER in column_map
+    if (SOURCE_FILE_ID_HEADER in column_map) != (SOURCE_ORDER_ID_HEADER in column_map):
+        global_errors.append(ValidationIssue(code="SOURCE_ID_COLUMNS_INCOMPLETE", severity="ERROR", message="Both source identity columns are required."))
     duplicate_source_numbers = _duplicate_rows(source_rows, lambda row: _identity_key(row.source_number))
     duplicate_relative_paths = _duplicate_rows(source_rows, lambda row: _path_identity(row.relative_path))
+    by_path: dict[str, list[SourceOrderRow]] = defaultdict(list)
+    by_file_id: dict[int, set[str]] = defaultdict(set)
+    pairs: list[tuple[int, int]] = []
+    for row in source_rows:
+        by_path[_path_identity(row.relative_path)].append(row)
+        if identity_mode:
+            if row.source_file_id is None or row.source_excel_order_id is None:
+                global_errors.append(ValidationIssue(code="SOURCE_ID_MISSING", severity="ERROR", message="Positive source file and Excel order IDs are required.", excel_row=row.excel_row))
+            else:
+                pairs.append((row.source_file_id, row.source_excel_order_id))
+                by_file_id[row.source_file_id].add(_path_identity(row.relative_path))
+    if len(pairs) != len(set(pairs)):
+        global_errors.append(ValidationIssue(code="SOURCE_ID_PAIR_DUPLICATE", severity="ERROR", message="Source file and Excel order ID pair is duplicated."))
+    if any(len(paths) > 1 for paths in by_file_id.values()):
+        global_errors.append(ValidationIssue(code="SOURCE_FILE_PATH_CONFLICT", severity="ERROR", message="One source file ID has multiple paths."))
+    shared_paths = {
+        path for path, rows in by_path.items()
+        if len(rows) > 1 and identity_mode
+        and all(row.source_file_id is not None and row.source_excel_order_id is not None for row in rows)
+        and len({row.source_file_id for row in rows}) == 1
+        and len({row.source_excel_order_id for row in rows}) == len(rows)
+    }
     root_resolved = root.resolve(strict=True)
     results = tuple(
         _validate_row(
             row,
             root_resolved=root_resolved,
             duplicate_source_rows=duplicate_source_numbers.get(_identity_key(row.source_number), ()),
-            duplicate_path_rows=duplicate_relative_paths.get(_path_identity(row.relative_path), ()),
+            duplicate_path_rows=() if _path_identity(row.relative_path) in shared_paths else duplicate_relative_paths.get(_path_identity(row.relative_path), ()),
         )
         for row in source_rows
     )
@@ -112,6 +139,7 @@ def run_dry_run(
         for digest, rows in sorted(sha_rows.items())
         if len(rows) > 1
     }
+    results_by_excel_row = {result.source.excel_row: result for result in results}
     warnings = tuple(
         ValidationIssue(
             code="DUPLICATE_SHA256",
@@ -120,6 +148,7 @@ def run_dry_run(
             related_rows=rows,
         )
         for rows in duplicate_sha.values()
+        if len({results_by_excel_row[index].source.relative_path for index in rows}) > 1
     )
     row_errors = tuple(
         issue
@@ -177,6 +206,13 @@ def _find_headers(worksheet) -> tuple[int, dict[str, int], dict[str, str]]:
                 canonical: originals[key]
                 for key, canonical in required_by_key.items()
             }
+            for optional in (SOURCE_FILE_ID_HEADER, SOURCE_ORDER_ID_HEADER):
+                key = normalize_header(optional)
+                if key in normalized_to_columns:
+                    if len(normalized_to_columns[key]) != 1:
+                        raise DryRunTechnicalError("SOURCE_ID_COLUMN_DUPLICATE", f"Column {optional} is duplicated.")
+                    column_map[optional] = normalized_to_columns[key][0]
+                    source_headers[optional] = originals[key]
             return row_number, column_map, source_headers
 
     found: set[str] = set()
@@ -192,9 +228,9 @@ def _find_headers(worksheet) -> tuple[int, dict[str, int], dict[str, str]]:
 
 def _read_source_rows(worksheet, header_row: int, column_map: dict[str, int]) -> list[SourceOrderRow]:
     rows: list[SourceOrderRow] = []
-    for excel_row in range(header_row + 1, int(worksheet.max_row or header_row) + 1):
+    for excel_row, cells in enumerate(worksheet.iter_rows(min_row=header_row + 1, values_only=True), header_row + 1):
         values = {
-            name: worksheet.cell(row=excel_row, column=column).value
+            name: cells[column - 1] if column <= len(cells) else None
             for name, column in column_map.items()
         }
         if not any(_to_text(value) for value in values.values()):
@@ -213,6 +249,8 @@ def _read_source_rows(worksheet, header_row: int, column_map: dict[str, int]) ->
                 source_folder=_to_text(values["Исходная папка"]),
                 archive_section=_to_text(values["Раздел архива"]),
                 relative_path=_to_text(values["Относительный путь к файлу"]),
+                source_file_id=_positive_source_id(values.get(SOURCE_FILE_ID_HEADER)),
+                source_excel_order_id=_positive_source_id(values.get(SOURCE_ORDER_ID_HEADER)),
             )
         )
     return rows
@@ -392,6 +430,14 @@ def _to_text(value: Any) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value).replace("\u00a0", " ").strip()
+
+
+def _positive_source_id(value: Any) -> int | None:
+    text = _to_text(value)
+    if not text or not text.isdecimal():
+        return None
+    parsed = int(text)
+    return parsed if parsed > 0 else None
 
 
 def _date_to_text(value: Any) -> str:

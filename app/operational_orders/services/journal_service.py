@@ -18,7 +18,9 @@ def list_journal(
     date_to: date | None = None,
     source: str | None = None,
     status: str | None = None,
+    org_group_id: int | None = None,
     submitting_org_unit_id: int | None = None,
+    position_id: int | None = None,
     scope_unit_ids: list[int] | None = None,
     include_documents: bool = True,
     limit: int = 50,
@@ -51,16 +53,29 @@ def list_journal(
     }
     if scope_unit_ids is not None:
         params["scope_unit_ids"] = [int(value) for value in scope_unit_ids]
+    if org_group_id is not None:
+        params["org_group_id"] = int(org_group_id)
     if submitting_org_unit_id is not None:
         params["submitting_org_unit_id"] = int(submitting_org_unit_id)
+    if position_id is not None:
+        params["position_id"] = int(position_id)
 
     branches: list[str] = []
     if include_documents and normalized_source != "ARCHIVE" and normalized_status != "CONFIRMED":
         document_where = ["d.document_kind = 'OPERATIONAL_ORDER'"]
         if scope_unit_ids is not None:
             document_where.append("w.submitting_org_unit_id = ANY(:scope_unit_ids)")
+        if org_group_id is not None:
+            document_where.append("EXISTS (SELECT 1 FROM public.org_units unit WHERE unit.unit_id = w.submitting_org_unit_id AND unit.group_id = :org_group_id)")
         if submitting_org_unit_id is not None:
             document_where.append("w.submitting_org_unit_id = :submitting_org_unit_id")
+        if position_id is not None:
+            document_where.append("""EXISTS (
+                SELECT 1 FROM public.users creator
+                JOIN public.employees employee ON employee.employee_id = creator.employee_id
+                WHERE creator.user_id = w.record_creator_user_id
+                  AND employee.position_id = :position_id
+            )""")
         branches.append(f"""
             SELECT 'SYSTEM'::text AS source, d.id AS record_id,
                    d.registration_number AS order_number,
@@ -84,7 +99,7 @@ def list_journal(
 
     # Archive rows have no org-unit assignment. An explicit department filter
     # therefore cannot match them; do not guess from the source folder name.
-    if normalized_source != "SYSTEM" and normalized_status in ("", "CONFIRMED") and submitting_org_unit_id is None:
+    if normalized_source != "SYSTEM" and normalized_status in ("", "CONFIRMED") and org_group_id is None and submitting_org_unit_id is None and position_id is None:
         with engine.connect() as conn:
             has_archive = bool(conn.execute(text(
                 "SELECT to_regclass('public.operational_order_import_rows') IS NOT NULL "

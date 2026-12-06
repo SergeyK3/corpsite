@@ -22,6 +22,7 @@ from app.operational_orders.domain import content_fingerprint
 
 
 ARCHIVE_IMPORT_FORMAT_VERSION = "WP-PO-002-v1"
+ORDER_IMPORT_FORMAT_VERSION = "WP-PO-002-v2-orders"
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _INITIAL_REVIEW_BY_SOURCE_STATUS = {
     "Найден": INITIAL_REVIEW_REQUISITES_PRECONFIRMED,
@@ -54,8 +55,17 @@ def calculate_batch_fingerprint(
     version = str(format_version or "").strip()
     if not version:
         raise ArchiveImportPersistenceError("format_version is required")
+    order_identity = all(row.source.source_file_id is not None and row.source.source_excel_order_id is not None for row in report.rows)
+    if order_identity and version == ARCHIVE_IMPORT_FORMAT_VERSION:
+        version = ORDER_IMPORT_FORMAT_VERSION
     source_files = sorted(
         (
+            row.source.source_file_id,
+            row.source.source_excel_order_id,
+            row.source.source_number,
+            row.source.relative_path,
+            row.sha256 or "",
+        ) if order_identity else (
             row.source.source_number,
             row.source.relative_path,
             row.sha256 or "",
@@ -120,6 +130,8 @@ def _prepare_persistence(
     version = str(format_version or "").strip()
     if not version:
         raise ArchiveImportPersistenceError("format_version is required")
+    if all(row.source.source_file_id is not None and row.source.source_excel_order_id is not None for row in report.rows) and version == ARCHIVE_IMPORT_FORMAT_VERSION:
+        version = ORDER_IMPORT_FORMAT_VERSION
     fingerprint = calculate_batch_fingerprint(
         report,
         source_manifest_sha256=manifest_sha256,
@@ -150,7 +162,8 @@ def _validate_pass_report(report: DryRunReport) -> None:
         raise ArchiveImportPersistenceError("PASS report summary contains error rows or inconsistent counts")
 
     source_numbers: set[str] = set()
-    relative_paths: set[str] = set()
+    path_sources: dict[str, tuple[int | None, str]] = {}
+    source_pairs: set[tuple[int, int]] = set()
     for result in report.rows:
         if not result.is_valid or any(issue.severity == "ERROR" for issue in result.issues):
             raise ArchiveImportPersistenceError(
@@ -180,10 +193,16 @@ def _validate_pass_report(report: DryRunReport) -> None:
             )
         if result.source.source_number in source_numbers:
             raise ArchiveImportPersistenceError("PASS report contains duplicate source_row_number")
-        if result.source.relative_path in relative_paths:
-            raise ArchiveImportPersistenceError("PASS report contains duplicate relative_path")
+        pair = (result.source.source_file_id, result.source.source_excel_order_id)
+        if pair[0] is not None or pair[1] is not None:
+            if pair[0] is None or pair[1] is None or pair in source_pairs:
+                raise ArchiveImportPersistenceError("PASS report contains incomplete or duplicate source identity")
+            source_pairs.add(pair)
+        prior = path_sources.get(result.source.relative_path)
+        if prior is not None and (pair[0] is None or prior != (pair[0], result.sha256)):
+            raise ArchiveImportPersistenceError("PASS report contains conflicting shared relative_path")
         source_numbers.add(result.source.source_number)
-        relative_paths.add(result.source.relative_path)
+        path_sources[result.source.relative_path] = (pair[0], result.sha256)
 
 
 def _persist_prepared(
@@ -258,7 +277,7 @@ def _persist_prepared(
             "total_rows": report.summary.total_rows,
             "valid_rows": report.summary.valid_rows,
             "error_rows": report.summary.error_rows,
-            "file_count": report.summary.existing_files,
+            "file_count": len({result.source.relative_path for result in report.rows}),
             "archive_section_count": report.summary.unique_archive_sections,
             "created_by_user_id": actor_user_id,
         },
@@ -273,7 +292,7 @@ def _persist_prepared(
         "total_rows": report.summary.total_rows,
         "valid_rows": report.summary.valid_rows,
         "error_rows": report.summary.error_rows,
-        "file_count": report.summary.existing_files,
+        "file_count": len({result.source.relative_path for result in report.rows}),
         "archive_section_count": report.summary.unique_archive_sections,
         "created_by_user_id": actor_user_id,
     }
@@ -305,6 +324,8 @@ def _persist_prepared(
                 INSERT INTO public.operational_order_import_rows (
                     batch_id,
                     source_row_number,
+                    source_file_id,
+                    source_excel_order_id,
                     source_filename,
                     source_document_type,
                     source_status,
@@ -322,6 +343,8 @@ def _persist_prepared(
                 ) VALUES (
                     :batch_id,
                     :source_row_number,
+                    :source_file_id,
+                    :source_excel_order_id,
                     :source_filename,
                     :source_document_type,
                     :source_status,
@@ -342,6 +365,8 @@ def _persist_prepared(
             {
                 "batch_id": batch_id,
                 "source_row_number": source.source_number,
+                "source_file_id": source.source_file_id,
+                "source_excel_order_id": source.source_excel_order_id,
                 "source_filename": source.file_name,
                 "source_document_type": source.document_type,
                 "source_status": source.source_status,
@@ -378,6 +403,8 @@ def _assert_existing_rows_match(
             """
             SELECT
                 source_row_number,
+                source_file_id,
+                source_excel_order_id,
                 source_filename,
                 source_document_type,
                 source_status,
@@ -403,6 +430,8 @@ def _assert_existing_rows_match(
         (
             {
                 "source_row_number": result.source.source_number,
+                "source_file_id": result.source.source_file_id,
+                "source_excel_order_id": result.source.source_excel_order_id,
                 "source_filename": result.source.file_name,
                 "source_document_type": result.source.document_type,
                 "source_status": result.source.source_status,

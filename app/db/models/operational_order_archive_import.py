@@ -111,6 +111,8 @@ class OperationalOrderImportBatch(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     source_manifest_name: Mapped[str] = mapped_column(Text, nullable=False)
     source_manifest_sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    source_orders_sha256: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    source_mapping_sha256: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     batch_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
     format_version: Mapped[str] = mapped_column(Text, nullable=False)
     source_root_name: Mapped[str] = mapped_column(Text, nullable=False)
@@ -149,10 +151,11 @@ class OperationalOrderImportRow(Base):
             "source_row_number",
             name="uq_oo_import_rows_batch_source_row",
         ),
-        UniqueConstraint(
-            "batch_id",
-            "relative_path",
-            name="uq_oo_import_rows_batch_relative_path",
+        Index(
+            "uq_oo_import_rows_source_pair",
+            "batch_id", "source_file_id", "source_excel_order_id",
+            unique=True,
+            postgresql_where=text("source_file_id IS NOT NULL AND source_excel_order_id IS NOT NULL"),
         ),
         CheckConstraint(
             "initial_review_state IN "
@@ -229,6 +232,8 @@ class OperationalOrderImportRow(Base):
         nullable=False,
     )
     source_row_number: Mapped[str] = mapped_column(Text, nullable=False)
+    source_file_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    source_excel_order_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     source_filename: Mapped[str] = mapped_column(Text, nullable=False)
     source_document_type: Mapped[str] = mapped_column(Text, nullable=False)
     source_status: Mapped[str] = mapped_column(Text, nullable=False)
@@ -246,6 +251,9 @@ class OperationalOrderImportRow(Base):
     confirmed_document_type: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confirmed_order_number: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confirmed_order_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    clarified_order_number: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    clarified_order_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    clarified_subject: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confirmed_subject: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     review_outcome: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     review_comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

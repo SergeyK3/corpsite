@@ -3,10 +3,15 @@ from __future__ import annotations
 
 from typing import Any
 from datetime import date
+import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 
 from app.auth import get_current_user
+from app.incoming_information.domain.content_disposition import build_attachment_content_disposition
+from app.incoming_information.infrastructure.attachment_storage import delete_staging_attachment, write_staging_attachment
+from app.services.table_export import build_table_workbook
 from app.directory.common import as_http500, call_service
 from app.operational_orders.auth_projection import has_any_operational_orders_read
 from app.operational_orders.errors import (
@@ -132,10 +137,12 @@ from app.operational_orders.schemas.archive_review import (
     ArchiveReviewOutcomeFilter,
     ArchiveReviewReturnIn,
     ArchiveReviewUpdateIn,
+    ArchiveReviewCardUpdateIn,
 )
 from app.operational_orders.schemas.journal import JournalListOut
 from app.operational_orders.services import draft_intake_service as svc
 from app.operational_orders.services import archive_review_service as archive_review_svc
+from app.operational_orders.services import archive_review_card_service as archive_card_svc
 from app.operational_orders.services import journal_service as journal_svc
 from app.operational_orders.services import editorial_workflow_service as editorial_svc
 from app.operational_orders.services import promotion_service as promotion_svc
@@ -154,7 +161,9 @@ def list_journal_endpoint(
     date_to: date | None = Query(default=None),
     source: str | None = Query(default=None),
     status: str | None = Query(default=None),
+    org_group_id: int | None = Query(default=None, ge=1),
     submitting_org_unit_id: int | None = Query(default=None, ge=1),
+    position_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     user: dict[str, Any] = Depends(get_current_user),
@@ -173,7 +182,9 @@ def list_journal_endpoint(
             date_to=date_to,
             source=source,
             status=status,
+            org_group_id=org_group_id,
             submitting_org_unit_id=submitting_org_unit_id,
+            position_id=position_id,
             scope_unit_ids=sorted(scope) if scope is not None else None,
             include_documents=can_read_documents,
             limit=limit,
@@ -182,6 +193,56 @@ def list_journal_endpoint(
         return JournalListOut.model_validate(result)
     except Exception as exc:
         raise _domain_http(exc) from exc
+
+
+_JOURNAL_STATUS_LABELS = {
+    "CREATED": "Создан", "READY_FOR_SIGNATURE": "Готов к подписи",
+    "SIGNED": "Подписан", "REGISTERED": "Зарегистрирован",
+    "PUBLISHED": "Опубликован", "VOIDED": "Аннулирован",
+    "CONFIRMED": "Подтверждён",
+}
+
+
+@router.get("/journal/export.xlsx")
+def export_journal_endpoint(
+    q: str | None = Query(default=None, max_length=200),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    source: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    org_group_id: int | None = Query(default=None, ge=1),
+    submitting_org_unit_id: int | None = Query(default=None, ge=1),
+    position_id: int | None = Query(default=None, ge=1),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> Response:
+    # The same query and authorization path as GET /journal, starting at page zero.
+    offset = 0
+    rows = []
+    while True:
+        page = list_journal_endpoint(q=q, date_from=date_from, date_to=date_to,
+                                     source=source, status=status,
+                                     org_group_id=org_group_id,
+                                     submitting_org_unit_id=submitting_org_unit_id,
+                                     position_id=position_id,
+                                     limit=200, offset=offset, user=user)
+        rows.extend(page.items)
+        offset += len(page.items)
+        if offset >= page.total:
+            break
+        if not page.items:
+            raise HTTPException(status_code=409, detail="Список изменился во время выгрузки. Повторите выгрузку.")
+    if len(rows) > 1048575:
+        raise HTTPException(status_code=422, detail="Слишком много строк для одного листа Excel.")
+    data = ((row.order_number or f"ID {row.record_id}", row.order_date,
+             row.title or "—", "Архив" if row.source == "ARCHIVE" else "В системе",
+             _JOURNAL_STATUS_LABELS.get(row.status, row.status)) for row in rows)
+    content = build_table_workbook(
+        ["Номер", "Дата приказа", "Заголовок", "Источник", "Статус"],
+        data, title="Приказы", widths=[22, 18, 70, 18, 24],
+    )
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="operational_orders.xlsx"',
+                             "Cache-Control": "no-store"})
 
 
 def _require_user_id(user: dict[str, Any]) -> int:
@@ -263,6 +324,9 @@ def list_archive_review_endpoint(
     initial_review_state: ArchiveInitialReviewState | None = Query(default=None),
     review_outcome: ArchiveReviewOutcomeFilter | None = Query(default=None),
     archive_section: str | None = Query(default=None, max_length=500),
+    org_group_id: int | None = Query(default=None, ge=1),
+    org_unit_id: int | None = Query(default=None, ge=1),
+    position_id: int | None = Query(default=None, ge=1),
     only_missing_requisites: bool = Query(default=False),
     only_duplicate_sha: bool = Query(default=False),
     only_order_298: bool = Query(default=False),
@@ -284,12 +348,32 @@ def list_archive_review_endpoint(
             initial_review_state=initial_review_state,
             review_outcome=review_outcome,
             archive_section=archive_section,
+            org_group_id=org_group_id,
+            org_unit_id=org_unit_id,
+            position_id=position_id,
             only_missing_requisites=only_missing_requisites,
             only_duplicate_sha=only_duplicate_sha,
             only_order_298=only_order_298,
             limit=limit,
             offset=offset,
         )
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/archive-review/filter-options")
+def archive_review_filter_options_endpoint(
+    org_group_id: int | None = Query(default=None, ge=1),
+    org_unit_id: int | None = Query(default=None, ge=1),
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    user_id = _require_user_id(user)
+    if not (is_privileged(user) or has_any_operational_orders_read(user)
+            or has_admin_permission(user_id, PERMISSION_ARCHIVE_REVIEW)):
+        raise HTTPException(status_code=403, detail={"code": "OO_FORBIDDEN", "message": "Access denied."})
+    try:
+        return call_service(archive_review_svc.archive_review_filter_options,
+                            org_group_id=org_group_id, org_unit_id=org_unit_id)
     except Exception as exc:
         raise _domain_http(exc) from exc
 
@@ -328,6 +412,101 @@ def save_archive_review_endpoint(
             actor_user_id=user_id,
             **body.model_dump(),
         )
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+
+
+@router.get("/archive-review/comment-author")
+def archive_comment_author_endpoint(user: dict[str, Any] = Depends(get_current_user)):
+    user_id = _require_user_id(user)
+    if not has_admin_permission(user_id, PERMISSION_ARCHIVE_REVIEW):
+        raise HTTPException(status_code=403, detail={"code": "OO_FORBIDDEN", "message": "Access denied."})
+    return call_service(archive_review_svc.current_review_comment_author, actor_user_id=user_id)
+
+
+@router.get("/archive-review/control-periodicities")
+def archive_control_periodicities_endpoint(user: dict[str, Any] = Depends(get_current_user)):
+    user_id = _require_user_id(user)
+    if not (is_privileged(user) or has_any_operational_orders_read(user)
+            or has_admin_permission(user_id, PERMISSION_ARCHIVE_REVIEW)):
+        raise HTTPException(status_code=403, detail={"code": "OO_FORBIDDEN", "message": "Access denied."})
+    return call_service(archive_card_svc.control_periodicities)
+
+
+@router.get("/archive-review/controller-candidates")
+def archive_controller_candidates_endpoint(user: dict[str, Any] = Depends(get_current_user)):
+    user_id = _require_user_id(user)
+    if not has_admin_permission(user_id, PERMISSION_ARCHIVE_REVIEW):
+        raise HTTPException(status_code=403, detail={"code": "OO_FORBIDDEN", "message": "Access denied."})
+    return call_service(archive_card_svc.controller_candidates)
+
+
+@router.get("/archive-review/unit-candidates")
+def archive_unit_candidates_endpoint(user: dict[str, Any] = Depends(get_current_user)):
+    user_id = _require_user_id(user)
+    if not has_admin_permission(user_id, PERMISSION_ARCHIVE_REVIEW):
+        raise HTTPException(status_code=403, detail={"code": "OO_FORBIDDEN", "message": "Access denied."})
+    return call_service(archive_card_svc.unit_candidates)
+
+
+@router.post("/archive-review/rows/{row_id}/save", response_model=ArchiveReviewDetailOut)
+async def save_archive_review_card_endpoint(
+    row_id: int,
+    payload: str = Form(...),
+    files: list[UploadFile] | None = File(default=None),
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    user_id = _require_user_id(user)
+    if not has_admin_permission(user_id, PERMISSION_ARCHIVE_REVIEW):
+        raise HTTPException(status_code=403, detail={"code": "OO_FORBIDDEN", "message": "Access denied."})
+    try:
+        body = ArchiveReviewCardUpdateIn.model_validate_json(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    uploads = files or []
+    if len(uploads) > 5:
+        raise HTTPException(status_code=422, detail="At most five DOCX files per save.")
+    staged: list[dict[str, str]] = []
+    try:
+        for upload in uploads:
+            filename = (upload.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+            if not filename.lower().endswith(".docx") or len(filename) > 255 or len(filename) <= 5:
+                raise HTTPException(status_code=422, detail="Only .docx attachments are allowed.")
+            content = await upload.read(10 * 1024 * 1024 + 1)
+            if len(content) > 10 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="DOCX exceeds 10 MB.")
+            if not content:
+                raise HTTPException(status_code=422, detail="DOCX file is empty.")
+            staging_id = uuid.uuid4().hex
+            write_staging_attachment(staging_id, content)
+            staged.append({"staging_id": staging_id, "filename": filename})
+        return call_service(archive_card_svc.save_review_card, row_id=row_id,
+                            actor_user_id=user_id, update=body.model_dump(), staged_files=staged)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _domain_http(exc) from exc
+    finally:
+        for item in staged:
+            delete_staging_attachment(item["staging_id"])
+
+
+@router.get("/archive-review/rows/{row_id}/attachments/{attachment_id}/download")
+def download_archive_review_attachment_endpoint(
+    row_id: int,
+    attachment_id: int,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    user_id = _require_user_id(user)
+    if not (is_privileged(user) or has_any_operational_orders_read(user)
+            or has_admin_permission(user_id, PERMISSION_ARCHIVE_REVIEW)):
+        raise HTTPException(status_code=403, detail={"code": "OO_FORBIDDEN", "message": "Access denied."})
+    try:
+        attachment, content = call_service(archive_card_svc.read_attachment,
+                                           row_id=row_id, attachment_id=attachment_id)
+        return Response(content, media_type=attachment["content_type"],
+                        headers={"Content-Disposition": build_attachment_content_disposition(attachment["original_filename"]),
+                                 "Cache-Control": "no-store"})
     except Exception as exc:
         raise _domain_http(exc) from exc
 

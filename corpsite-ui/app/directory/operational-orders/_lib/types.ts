@@ -345,13 +345,18 @@ export type ArchiveReviewStats = {
 export type ArchiveReviewRow = {
   row_id: number;
   excel_row: number;
+  source_file_id?: number | null;
+  source_excel_order_id?: number | null;
   archive_section: string;
   file_name: string;
   source_status: string;
   initial_review_state: ArchiveInitialReviewState;
   order_number: string | null;
   order_date: string | null;
+  clarified_order_number?: string | null;
+  clarified_order_date?: string | null;
   subject: string;
+  source_subject?: string;
   relative_path: string;
   duplicate_sha: boolean;
   repeated_298: boolean;
@@ -368,8 +373,88 @@ export type ArchiveReviewDetail = ArchiveReviewRow & {
   confirmed_order_number: string | null;
   confirmed_order_date: string | null;
   confirmed_subject: string | null;
+  clarified_subject?: string | null;
   review_comment: string | null;
   return_history: ArchiveReviewReturnHistory[];
+  unit_links?: ArchiveUnitLink[];
+  acknowledgements?: ArchiveAcknowledgement[];
+  controls?: ArchiveControl[];
+  controllers?: ArchiveController[];
+  attachments?: ArchiveReviewAttachment[];
+  comments?: ArchiveReviewComment[];
+};
+
+export type ArchiveUnitLink = {
+  id?: number;
+  archive_code: string;
+  archive_name: string;
+  unit_id: number | null;
+  system_code: string | null;
+  system_name: string | null;
+  origin: string;
+  comment: string | null;
+  removed_at?: string | null;
+};
+
+export type ArchiveAcknowledgement = {
+  source_record_id: number;
+  person_name: string | null;
+  position_name: string | null;
+  role_name: string | null;
+  fact_text: string | null;
+  acknowledged_on: string | null;
+  source_text: string | null;
+  archive_code: string | null;
+  needs_review: string | null;
+  note: string | null;
+};
+
+export type ArchiveControl = {
+  source_record_id: number;
+  controller_position: string | null;
+  controller_name: string | null;
+  periodicity_text: string | null;
+  periodicity_code?: string | null;
+  periodicity_label?: string | null;
+  next_due_on: string | null;
+  reporting_form: string | null;
+  last_checked_on: string | null;
+  last_result: string | null;
+  note: string | null;
+};
+
+export type ArchiveController = {
+  id: number;
+  controller_key: string;
+  employee_id: number;
+  person_name: string;
+  position_name: string;
+  acting_for_position: string | null;
+  periodicity_code: string | null;
+  periodicity_label: string | null;
+};
+
+export type ArchiveControllerCandidate = Omit<ArchiveController, "id" | "person_name" | "periodicity_code" | "periodicity_label"> & {
+  full_name: string;
+  display_name: string;
+};
+
+export type ArchiveReviewAttachment = {
+  id: number;
+  original_filename: string;
+  content_type: string;
+  size_bytes: number;
+  created_at: string;
+};
+
+export type ArchiveReviewComment = {
+  id: number;
+  review_version: number;
+  comment_text: string;
+  author_user_id: number;
+  author_name: string;
+  author_position: string | null;
+  created_at: string;
 };
 
 export type ArchiveReviewReturnHistory = {
@@ -396,8 +481,18 @@ export type ArchiveReviewUpdate = {
   confirmed_document_type?: string | null;
   confirmed_order_number?: string | null;
   confirmed_order_date?: string | null;
+  clarified_order_number?: string | null;
+  clarified_order_date?: string | null;
   confirmed_subject?: string | null;
+  clarified_subject?: string | null;
   review_comment?: string | null;
+};
+
+export type ArchiveReviewCardUpdate = ArchiveReviewUpdate & {
+  unit_ids_to_add: number[];
+  unit_link_ids_to_remove: number[];
+  control_periodicities: Array<{ source_record_id: number; periodicity_code: string | null }>;
+  controllers: Array<{ controller_key: string; periodicity_code: string | null }>;
 };
 
 export type ArchiveReviewResponse = {
