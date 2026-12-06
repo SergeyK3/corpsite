@@ -394,15 +394,6 @@ export default function ArchiveReviewDialog({
                   </label>
                 </>
               ) : null}
-              {showClarifiedFields ? (
-                <>
-                  <p className="sm:col-span-2 text-sm text-zinc-500">Можно указать только номер, только дату или оба реквизита. Исходные данные Excel сохраняются отдельно.</p>
-                  <TextField label="Уточнённый номер" value={form.clarifiedNumber} maxLength={100} onChange={(clarifiedNumber) => setForm({ ...form, clarifiedNumber })} />
-                  <label className="flex flex-col gap-1 text-sm">Уточнённая дата
-                    <input aria-label="Уточнённая дата" type="date" min={MIN_ORDER_DATE} max={MAX_ORDER_DATE} className="rounded-md border px-2 py-2 dark:bg-zinc-900" value={form.clarifiedDate} onChange={(e) => { setForm({ ...form, clarifiedDate: e.target.value }); setValidation(null); }} />
-                  </label>
-                </>
-              ) : null}
               {showComment ? (
                 <>
                   <label className="flex min-w-0 flex-col gap-1 text-sm sm:col-span-2">Комментарий проверяющего
