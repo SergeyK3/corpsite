@@ -11,6 +11,54 @@ import PersonnelOrderFromApplicationAction from "./PersonnelOrderFromApplication
 
 type Props = { applicationId: number | null; initialLocale: ApplicationLocale; onClose: () => void; onSaved: () => void };
 const INPUT = "mt-1 w-full rounded border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100";
+type RecordField = {key: string; label: string; date?: boolean; multiline?: boolean; optional?: boolean;
+  options?: Array<{value: string; label: string}>};
+const RECORD_FIELDS: Record<string, RecordField[]> = {
+  "EDUCATION_INFORMATION_CHANGE.REQUEST": [
+    {key:"education_level_ru",label:"Уровень образования RU"},{key:"education_level_kk",label:"Білім деңгейі KK"},
+    {key:"education_specialty_ru",label:"Специальность RU"},{key:"education_specialty_kk",label:"Мамандық KK"},
+    {key:"education_document_kind_ru",label:"Вид документа RU"},{key:"education_document_kind_kk",label:"Құжат түрі KK"},
+    {key:"education_document_number",label:"Номер документа"},{key:"education_document_date",label:"Дата выдачи документа",date:true},
+  ],
+  "QUALIFICATION_CATEGORY.REQUEST": [
+    {key:"medical_specialty_ru",label:"Медицинская специальность RU"},{key:"medical_specialty_kk",label:"Медициналық мамандық KK"},
+    {key:"category_level_ru",label:"Квалификационная категория RU"},{key:"category_level_kk",label:"Біліктілік санаты KK"},
+    {key:"category_valid_until",label:"Действует до",date:true},{key:"certificate_number",label:"Номер сертификата"},
+    {key:"certificate_date",label:"Дата выдачи сертификата",date:true},
+  ],
+  "SERVICE_LENGTH_CHANGE.REQUEST": [
+    {key:"service_length_ru",label:"Уточнённый трудовой стаж RU"},{key:"service_length_kk",label:"Нақтыланған еңбек өтілі KK"},
+    {key:"basis_ru",label:"Подтверждающие документы RU",multiline:true},{key:"basis_kk",label:"Растаушы құжаттар KK",multiline:true},
+  ],
+  "LEAVE.ANNUAL.RECALL.REQUEST": [
+    {key:"recall_initiator",label:"Инициатор отзыва",options:[{value:"EMPLOYER",label:"Работодатель — согласие работника"},{value:"EMPLOYEE",label:"Работник — просьба прервать отпуск"}]},
+    {key:"original_leave_start",label:"Начало исходного отпуска",date:true},
+    {key:"original_leave_end",label:"Конец исходного отпуска",date:true},
+    {key:"original_leave_order_number",label:"Номер приказа о предоставлении отпуска (необязательно)",optional:true},
+    {key:"original_leave_order_date",label:"Дата приказа о предоставлении отпуска (необязательно)",date:true,optional:true},
+  ],
+  "TERMINATION.EMPLOYEE_INITIATIVE.REQUEST": [
+    {key:"termination_reason_ru",label:"Дополнительная причина RU (необязательно)",optional:true,multiline:true},
+    {key:"termination_reason_kk",label:"Қосымша себеп KK (міндетті емес)",optional:true,multiline:true},
+  ],
+  "LEAVE.CHILDCARE.RETURN.REQUEST": [
+    {key:"return_mode",label:"Порядок выхода",options:[{value:"EARLY",label:"Досрочный выход"}]},
+    {key:"source_order_number",label:"Номер приказа о предоставлении отпуска (необязательно)",optional:true},
+    {key:"source_order_date",label:"Дата приказа о предоставлении отпуска (необязательно)",date:true,optional:true},
+  ],
+  "PERSONAL_NAME_CHANGE.REQUEST": [
+    {key:"old_surname",label:"Прежняя фамилия (если меняется)",optional:true},
+    {key:"new_surname",label:"Новая фамилия (если меняется)",optional:true},
+    {key:"old_patronymic",label:"Прежнее отчество (если меняется)",optional:true},
+    {key:"new_patronymic",label:"Новое отчество (если меняется)",optional:true},
+    {key:"identity_document_kind_ru",label:"Вид подтверждающего документа RU"},
+    {key:"identity_document_kind_kk",label:"Растайтын құжат түрі KK"},
+    {key:"identity_document_number",label:"Номер подтверждающего документа"},
+    {key:"identity_document_date",label:"Дата подтверждающего документа",date:true},
+    {key:"identity_document_issuer_ru",label:"Выдавший орган RU (необязательно)",optional:true},
+    {key:"identity_document_issuer_kk",label:"Құжатты берген орган KK (міндетті емес)",optional:true},
+  ],
+};
 
 function errorText(cause: unknown): string {
   const error = cause as { details?: { detail?: { message?: string } }; message?: string };
@@ -43,6 +91,12 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
   const [allowancePercent, setAllowancePercent] = useState("");
   const [allowanceBasisRu, setAllowanceBasisRu] = useState("");
   const [allowanceBasisKk, setAllowanceBasisKk] = useState("");
+  const [supplementaryPercent, setSupplementaryPercent] = useState("");
+  const [supplementaryBasisRu, setSupplementaryBasisRu] = useState("");
+  const [supplementaryBasisKk, setSupplementaryBasisKk] = useState("");
+  const [certificateDate, setCertificateDate] = useState("");
+  const [certificateNumber, setCertificateNumber] = useState("");
+  const [recordFields, setRecordFields] = useState<Record<string, string>>({});
   const [replacementEmployeeId, setReplacementEmployeeId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -76,6 +130,12 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
           setAllowancePercent(nextDetail.concurrent_details?.allowance?.percent ?? "");
           setAllowanceBasisRu(nextDetail.concurrent_details?.allowance?.basis_type === "MANUAL" ? nextDetail.concurrent_details.allowance.basis_ru : "");
           setAllowanceBasisKk(nextDetail.concurrent_details?.allowance?.basis_type === "MANUAL" ? nextDetail.concurrent_details.allowance.basis_kk : "");
+          setSupplementaryPercent(nextDetail.application_details?.percent ?? "");
+          setSupplementaryBasisRu(nextDetail.application_details?.basis_ru ?? "");
+          setSupplementaryBasisKk(nextDetail.application_details?.basis_kk ?? "");
+          setCertificateDate(nextDetail.application_details?.birth_certificate_date ?? "");
+          setCertificateNumber(nextDetail.application_details?.birth_certificate_number ?? "");
+          setRecordFields(Object.fromEntries(Object.entries(nextDetail.application_details ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string")));
           setReplacementEmployeeId(nextDetail.concurrent_details?.replacement?.employee_id ?? null);
           setSourceOrderItemId(nextDetail.concurrent_details?.cessation?.source_order_item_id ?? null);
           if (nextDetail.concurrent_details) {
@@ -128,7 +188,29 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
 
   const isTransfer = typeCode === "TRANSFER.REQUEST";
   const isConcurrent = typeCode === "CONCURRENT_DUTY.REQUEST";
-  const isSingleDate = isTransfer || isConcurrent;
+  const isSupplementary = typeCode === "SUPPLEMENTARY_PAY.REQUEST";
+  const isMaterialAssistance = typeCode === "MATERIAL_ASSISTANCE.REQUEST";
+  const isChildcare = typeCode === "LEAVE.CHILDCARE.REQUEST";
+  const recordSpecs = RECORD_FIELDS[typeCode] ?? [];
+  const isRecordChange = recordSpecs.length > 0;
+  const recordValues = Object.fromEntries(recordSpecs.map(({key}) => [key, (recordFields[key] ?? "").trim()]));
+  const pairFilled = (left: string, right: string) => Boolean(recordValues[left]) === Boolean(recordValues[right]);
+  const variantValid = typeCode === "LEAVE.ANNUAL.RECALL.REQUEST"
+    ? pairFilled("original_leave_order_number", "original_leave_order_date") &&
+      recordValues.original_leave_start <= start && start <= recordValues.original_leave_end &&
+      recordValues.original_leave_start <= recordValues.original_leave_end
+    : typeCode === "TERMINATION.EMPLOYEE_INITIATIVE.REQUEST"
+    ? pairFilled("termination_reason_ru", "termination_reason_kk")
+    : typeCode === "LEAVE.CHILDCARE.RETURN.REQUEST"
+    ? pairFilled("source_order_number", "source_order_date")
+    : typeCode === "PERSONAL_NAME_CHANGE.REQUEST"
+    ? pairFilled("old_surname", "new_surname") && pairFilled("old_patronymic", "new_patronymic") &&
+      pairFilled("identity_document_issuer_ru", "identity_document_issuer_kk") &&
+      Boolean(recordValues.old_surname || recordValues.old_patronymic)
+    : true;
+  const recordValid = recordSpecs.every(({key,date,optional}) => (optional || recordValues[key]) &&
+    (!date || !recordValues[key] || /^\d{4}-\d{2}-\d{2}$/.test(recordValues[key]))) && variantValid;
+  const isSingleDate = isTransfer || isConcurrent || isSupplementary || isRecordChange || isMaterialAssistance;
   const editable = !detail || detail.status === "DRAFT" || detail.status === "RETURNED";
   const sentVersion = !editable ? detail?.submitted_snapshot : null;
   const template = sentVersion && detail ? { ...detail, ...sentVersion } : detail ?? templates.find(item => item.version_id === selectedVersionId) ?? null;
@@ -216,17 +298,37 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
         org_unit_ru: chosenReplacement?.unit_name || "", org_unit_kk: chosenReplacement?.unit_name_kk || "",
         position_ru: chosenReplacement?.position_name || "", position_kk: chosenReplacement?.position_name_kk || ""}} : {}),
     } : null);
-  const document = template && snapshot ? renderApplicationDocument(template, snapshot, locale, previewStart, previewEnd, previewTransfer, previewConcurrent) : null;
+  const previewSpecial = sentVersion?.application_details ?? (isSupplementary
+    ? {percent: supplementaryPercent, basis_ru: supplementaryBasisRu, basis_kk: supplementaryBasisKk}
+    : isChildcare ? {birth_certificate_date: certificateDate, birth_certificate_number: certificateNumber}
+    : isRecordChange ? recordValues : null);
+  const document = template && snapshot ? renderApplicationDocument(template, snapshot, locale, previewStart, previewEnd, previewTransfer, previewConcurrent, previewSpecial) : null;
+  const recordDateLabel = typeCode === "LEAVE.ANNUAL.RECALL.REQUEST" ? "Дата выхода после отзыва"
+    : typeCode === "TERMINATION.EMPLOYEE_INITIATIVE.REQUEST" ? "Дата расторжения трудового договора"
+    : typeCode === "LEAVE.CHILDCARE.RETURN.REQUEST" ? "Дата выхода на работу"
+    : typeCode === "PERSONAL_NAME_CHANGE.REQUEST" ? "Дата изменения персональных данных" : "Дата начала действия";
   const dateHint = isCessation ? locale === "kk" ? "Қоса атқаруды тоқтататын күнді көрсетіңіз" : "Укажите первый день без совмещения"
     : isConcurrent ? locale === "kk" ? "Қоса атқарудың басталу күнін көрсетіңіз" : "Укажите дату начала совмещения"
     : isTransfer ? locale === "kk" ? "Ауыстыру күнін көрсетіңіз" : "Укажите дату перевода"
+    : isSupplementary ? locale === "kk" ? "Қосымша ақы басталатын күнді көрсетіңіз" : "Укажите дату начала доплаты"
+    : isMaterialAssistance ? locale === "kk" ? "Өтініш күнін көрсетіңіз" : "Укажите дату заявления"
+    : isRecordChange ? locale === "kk" ? "Күшіне енетін күнді көрсетіңіз" : `Укажите: ${recordDateLabel.toLocaleLowerCase("ru-RU")}`
     : locale === "kk" ? "Демалыс күндерін көрсетіңіз" : "Укажите даты отпуска";
   const missingRequisites = document?.missing.filter(name => name !== "leave_start_date" && name !== "leave_end_date") ?? [];
   const savedFieldsUnchanged = Boolean(detail && locale === detail.language && start === detail.leave_start_date &&
-    (isTransfer ? transferFieldsUnchanged : isConcurrent ? concurrentFieldsUnchanged : end === detail.leave_end_date && substituteEmployeeId === (detail.substitute_employee_id ?? null)) &&
+    (isTransfer ? transferFieldsUnchanged : isConcurrent ? concurrentFieldsUnchanged :
+      isSupplementary ? supplementaryPercent === detail.application_details?.percent &&
+        supplementaryBasisRu.trim() === detail.application_details?.basis_ru && supplementaryBasisKk.trim() === detail.application_details?.basis_kk :
+      isRecordChange ? recordSpecs.every(({key}) => recordValues[key] === (detail.application_details?.[key] ?? "")) :
+      end === detail.leave_end_date && substituteEmployeeId === (detail.substitute_employee_id ?? null) &&
+        (!isChildcare || certificateDate === detail.application_details?.birth_certificate_date && certificateNumber.trim() === detail.application_details?.birth_certificate_number)) &&
     explanation.trim() === (detail.explanation ?? ""));
   const canSave = editable && !loading && !busy && Boolean(detail || context?.status === "READY") && Boolean(template && snapshot &&
     (isTransfer ? start && targetUnitId && targetPositionId && Number(transferRate) > 0 :
+      isSupplementary ? start && [25, 50].includes(Number(supplementaryPercent)) && supplementaryBasisRu.trim() && supplementaryBasisKk.trim() :
+      isMaterialAssistance ? start :
+      isRecordChange ? start && recordValid :
+      isChildcare ? days && certificateDate && certificateNumber.trim() :
       isCessation ? cessationValid : isConcurrent ? start && baseAssignmentId && effectiveUnitId && effectivePositionId && (!isReplacement || replacementEmployeeId && end && end >= start) &&
         (isPayReplacement ? Number(allowancePercent) > 0 && (!isOwnSalary || [25, 50].includes(Number(allowancePercent))) &&
           (isOwnSalary || Boolean(allowanceBasisRu.trim() && allowanceBasisKk.trim())) : Number(additionalRate) > 0) : days));
@@ -240,6 +342,10 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
     let created = false;
     try {
       const fields = isCessation ? {language: locale, source_order_item_id: sourceOrderItemId!, cessation_date: start}
+        : isSupplementary ? {language: locale, effective_date: start, supplementary_percent: supplementaryPercent,
+          supplementary_basis_ru: supplementaryBasisRu.trim(), supplementary_basis_kk: supplementaryBasisKk.trim()}
+        : isRecordChange ? {language: locale, effective_date: start, application_fields: recordValues}
+        : isMaterialAssistance ? {language: locale, leave_start_date: start, leave_end_date: start}
         : isTransfer ? {language: locale, transfer_date: start,
         target_org_unit_id: targetUnitId!, target_position_id: targetPositionId!, transfer_rate: transferRate}
         : isConcurrent ? {language: locale, concurrent_start_date: start, base_assignment_id: baseAssignmentId!,
@@ -248,7 +354,8 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
             ...(!isOwnSalary ? {allowance_basis_ru: allowanceBasisRu.trim(), allowance_basis_kk: allowanceBasisKk.trim()} : {})}
             : {additional_rate: additionalRate}),
           ...(isReplacement ? {replacement_employee_id: replacementEmployeeId!, replacement_end_date: end} : {})}
-        : { language: locale, leave_start_date: start, leave_end_date: end };
+        : { language: locale, leave_start_date: start, leave_end_date: end,
+          ...(isChildcare ? {birth_certificate_date: certificateDate, birth_certificate_number: certificateNumber.trim()} : {}) };
       let current = detail;
       if (!current) {
         current = await createMyApplication({ ...fields, type_code: template.type_code, template_version_id: template.version_id });
@@ -266,7 +373,13 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
               !isOwnSalary && (current.concurrent_details?.allowance?.basis_ru !== allowanceBasisRu.trim() || current.concurrent_details?.allowance?.basis_kk !== allowanceBasisKk.trim())
               : Number(current.concurrent_details?.additional_rate) !== Number(additionalRate)) ||
             isReplacement && (current.concurrent_details?.replacement?.employee_id !== replacementEmployeeId || current.leave_end_date !== end)
-          : current.leave_end_date !== end || (current.substitute_employee_id ?? null) !== substituteEmployeeId) ||
+          : isSupplementary ? current.application_details?.percent !== supplementaryPercent ||
+            current.application_details?.basis_ru !== supplementaryBasisRu.trim() ||
+            current.application_details?.basis_kk !== supplementaryBasisKk.trim() :
+          isRecordChange ? recordSpecs.some(({key}) => (current!.application_details?.[key] ?? "") !== recordValues[key]) :
+            current.leave_end_date !== end || (current.substitute_employee_id ?? null) !== substituteEmployeeId ||
+            isChildcare && (current.application_details?.birth_certificate_date !== certificateDate ||
+              current.application_details?.birth_certificate_number !== certificateNumber.trim())) ||
         (current.explanation ?? "") !== explanation.trim();
       if (changed) current = await updateMyApplication(current.application_id, { ...fields, expected_revision: current.revision,
         explanation: explanation.trim() || null, substitute_employee_id: isSingleDate ? null : substituteEmployeeId });
@@ -312,7 +425,15 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
             : {additional_rate: detail.concurrent_details?.additional_rate}),
           ...(isReplacement ? {replacement_employee_id: detail.concurrent_details?.replacement?.employee_id,
             replacement_end_date: detail.leave_end_date} : {})}
-        : {language: detail.language, leave_start_date: detail.leave_start_date, leave_end_date: detail.leave_end_date};
+        : isSupplementary ? {language: detail.language, effective_date: detail.leave_start_date,
+          supplementary_percent: detail.application_details?.percent,
+          supplementary_basis_ru: detail.application_details?.basis_ru,
+          supplementary_basis_kk: detail.application_details?.basis_kk}
+        : isRecordChange ? {language: detail.language, effective_date: detail.leave_start_date,
+          application_fields: recordValues}
+        : {language: detail.language, leave_start_date: detail.leave_start_date, leave_end_date: detail.leave_end_date,
+          ...(isChildcare ? {birth_certificate_date: detail.application_details?.birth_certificate_date,
+            birth_certificate_number: detail.application_details?.birth_certificate_number} : {})};
       const updated = await updateMyApplication(detail.application_id, {
         ...fields, expected_revision: detail.revision,
         refresh_context: true, explanation: detail.explanation, substitute_employee_id: isSingleDate ? null : detail.substitute_employee_id,
@@ -336,11 +457,35 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
         <fieldset disabled={!editable || busy} className="space-y-4">
         <label className="block text-sm font-medium">Вид заявления
           {detail ? <p className="mt-1 rounded border p-2">{locale === "kk" ? detail.name_kk : detail.name_ru}</p>
-            : <select className={INPUT} value={selectedVersionId ?? ""} onChange={event => { const selected = templates.find(item => item.version_id === Number(event.target.value)); setSelectedVersionId(selected?.version_id ?? null); setTypeCode(selected?.type_code ?? ""); setTargetUnitId(null); setTargetPositionId(null); setReplacementEmployeeId(null); setSourceOrderItemId(null); setSavedFeedback(false); }} data-testid="my-application-type">
+            : <select className={INPUT} value={selectedVersionId ?? ""} onChange={event => { const selected = templates.find(item => item.version_id === Number(event.target.value)); setSelectedVersionId(selected?.version_id ?? null); setTypeCode(selected?.type_code ?? ""); setTargetUnitId(null); setTargetPositionId(null); setReplacementEmployeeId(null); setSourceOrderItemId(null); setRecordFields({}); setSavedFeedback(false); }} data-testid="my-application-type">
               {templates.map(item => <option key={item.version_id} value={item.version_id}>{locale === "kk" ? item.name_kk : item.name_ru}</option>)}
             </select>}
         </label>
-        {isCessation ? <>
+        {isMaterialAssistance ? <label className="block text-sm font-medium">Дата заявления
+          <input type="date" className={INPUT} value={start} onChange={event => {setStart(event.target.value); setEnd(event.target.value); setSavedFeedback(false);}} data-testid="material-assistance-application-date" />
+        </label> : isSupplementary ? <>
+          <label className="block text-sm font-medium">Дата начала доплаты<input type="date" className={INPUT} value={start}
+            onChange={event => {setStart(event.target.value); setEnd(event.target.value); setSavedFeedback(false);}} data-testid="supplementary-effective-date" /></label>
+          <label className="block text-sm font-medium">Размер доплаты<select className={INPUT} value={supplementaryPercent}
+            onChange={event => {setSupplementaryPercent(event.target.value); setSavedFeedback(false);}} data-testid="supplementary-percent">
+            <option value="">Выберите процент</option><option value="25">25%</option><option value="50">50%</option></select></label>
+          <label className="block text-sm font-medium">Основание RU<input className={INPUT} maxLength={500} value={supplementaryBasisRu}
+            onChange={event => {setSupplementaryBasisRu(event.target.value); setSavedFeedback(false);}} data-testid="supplementary-basis-ru" /></label>
+          <label className="block text-sm font-medium">Негіз KK<input className={INPUT} maxLength={500} value={supplementaryBasisKk}
+            onChange={event => {setSupplementaryBasisKk(event.target.value); setSavedFeedback(false);}} data-testid="supplementary-basis-kk" /></label>
+        </> : isRecordChange ? <>
+          <label className="block text-sm font-medium">{recordDateLabel}<input type="date" className={INPUT} value={start}
+            onChange={event => {setStart(event.target.value); setEnd(event.target.value); setSavedFeedback(false);}} data-testid="record-change-effective-date" /></label>
+          {recordSpecs.map(field => <label key={field.key} className="block text-sm font-medium">{field.label}
+            {field.options ? <select className={INPUT} value={recordFields[field.key] ?? ""}
+              onChange={event => {setRecordFields(current => ({...current,[field.key]:event.target.value})); setSavedFeedback(false);}} data-testid={`record-change-${field.key}`}>
+                <option value="">Выберите</option>{field.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select> : field.multiline ? <textarea className={INPUT} maxLength={2000} value={recordFields[field.key] ?? ""}
+              onChange={event => {setRecordFields(current => ({...current,[field.key]:event.target.value})); setSavedFeedback(false);}} data-testid={`record-change-${field.key}`} />
+              : <input type={field.date ? "date" : "text"} className={INPUT} maxLength={field.date ? undefined : 2000} value={recordFields[field.key] ?? ""}
+                onChange={event => {setRecordFields(current => ({...current,[field.key]:event.target.value})); setSavedFeedback(false);}} data-testid={`record-change-${field.key}`} />}
+          </label>)}
+        </> : isCessation ? <>
           <label className="block text-sm font-medium">Какое совмещение прекратить
             <select className={INPUT} value={sourceOrderItemId ?? ""} onChange={event => { setSourceOrderItemId(event.target.value ? Number(event.target.value) : null); setSavedFeedback(false); }} data-testid="cessation-source-order-item">
               <option value="">Выберите совмещение</option>
@@ -409,6 +554,12 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
         </> : <>
           <label className="block text-sm font-medium">Дата начала<input type="date" className={INPUT} value={start} onChange={event => { setStart(event.target.value); setSavedFeedback(false); }} /></label>
           <label className="block text-sm font-medium">Дата окончания (включительно)<input type="date" className={INPUT} value={end} onChange={event => { setEnd(event.target.value); setSavedFeedback(false); }} /></label>
+          {isChildcare ? <>
+            <label className="block text-sm font-medium">Дата свидетельства о рождении<input type="date" className={INPUT} value={certificateDate}
+              onChange={event => {setCertificateDate(event.target.value); setSavedFeedback(false);}} data-testid="childcare-certificate-date" /></label>
+            <label className="block text-sm font-medium">Номер свидетельства о рождении<input className={INPUT} maxLength={100} value={certificateNumber}
+              onChange={event => {setCertificateNumber(event.target.value); setSavedFeedback(false);}} data-testid="childcare-certificate-number" /></label>
+          </> : null}
         </>}
         <label className="block text-sm font-medium">Пояснение к заявлению<textarea className={INPUT} maxLength={2000} value={explanation} onChange={event => { setExplanation(event.target.value); setSavedFeedback(false); }} /></label>
         {!isSingleDate ? <label className="block text-sm font-medium">Замещающий (необязательно)
@@ -435,6 +586,7 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
           applicationId={detail.application_id}
           canPrepare={detail.can_prepare_personnel_order === true}
           orderId={detail.personnel_order_id}
+          typeCode={detail.type_code}
           onLinked={orderId => setDetail(current => current ? { ...current, personnel_order_id: orderId } : current)}
         /> : null}
         <ApplicationHistory events={detail?.history ?? []} />

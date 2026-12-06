@@ -33,6 +33,9 @@ export type ConcurrentDetails = Omit<TransferDetails, "rate"> & {
   replacement?: { employee_id: number; employee_name_ru: string; employee_name_kk: string; end_date: string;
     org_unit_id: number; position_id: number; org_unit_ru: string; org_unit_kk: string;
     position_ru: string; position_kk: string } };
+export type SpecialApplicationDetails = { percent?: string; basis_ru?: string; basis_kk?: string;
+  birth_certificate_date?: string; birth_certificate_number?: string;
+  [field: string]: string | undefined };
 export type TransferOptions = { units: Array<{ unit_id: number; name_ru: string; name_kk: string }>;
   positions: Array<{ position_id: number; name_ru: string; name_kk: string }> };
 export type ConcurrentOptions = TransferOptions & { assignments: Array<{ assignment_id: number; rate: string;
@@ -51,6 +54,7 @@ export type MyApplicationSummary = {
   language: ApplicationLocale; leave_start_date: string; leave_end_date: string;
   transfer_details?: TransferDetails | null;
   concurrent_details?: ConcurrentDetails | null;
+  application_details?: SpecialApplicationDetails | null;
   template_version_id: number; version_number: number; revision: number; created_at: string; updated_at: string;
   status: "DRAFT" | "ON_VISA" | "VISA_APPROVED" | "RETURNED" | "SUBSTITUTE_PENDING";
   submitted_at: string | null; visa_decided_at: string | null;
@@ -65,7 +69,7 @@ export type MyApplicationDetail = MyApplicationSummary & PublishedApplicationTem
   can_prepare_personnel_order?: boolean; personnel_order_id?: number | null;
 };
 export type ApplicationRoute = { ok: boolean; code: string; reason: string | null; reviewer: { user_id: number; employee_id: number; fio: string; position: string } | null };
-export type SubmittedApplication = Pick<PublishedApplicationTemplate, "type_code" | "header_ru" | "header_kk" | "title_ru" | "title_kk" | "body_ru" | "body_kk" | "signature_ru" | "signature_kk"> & { application_id: number; language: ApplicationLocale; leave_start_date: string; leave_end_date: string; transfer_details?: TransferDetails | null; concurrent_details?: ConcurrentDetails | null; template_version_id: number; revision: number; context_snapshot: ApplicationSnapshot; org_unit_id: number; org_group_id: number; reviewer: NonNullable<ApplicationRoute["reviewer"]>; route_code: string; explanation: string | null; substitute: { employee_id: number; user_id: number; full_name: string } | null };
+export type SubmittedApplication = Pick<PublishedApplicationTemplate, "type_code" | "header_ru" | "header_kk" | "title_ru" | "title_kk" | "body_ru" | "body_kk" | "signature_ru" | "signature_kk"> & { application_id: number; language: ApplicationLocale; leave_start_date: string; leave_end_date: string; transfer_details?: TransferDetails | null; concurrent_details?: ConcurrentDetails | null; application_details?: SpecialApplicationDetails | null; template_version_id: number; revision: number; context_snapshot: ApplicationSnapshot; org_unit_id: number; org_group_id: number; reviewer: NonNullable<ApplicationRoute["reviewer"]>; route_code: string; explanation: string | null; substitute: { employee_id: number; user_id: number; full_name: string } | null };
 export type VisaInboxItem = { application_id: number; status: "ON_VISA" | "VISA_APPROVED"; submitted_snapshot: SubmittedApplication; submitted_at: string; visa_decided_at: string | null; visa_decided_by_user_id: number | null; can_visa: boolean; history?: ApplicationEvent[]; can_prepare_personnel_order?: boolean; personnel_order_id?: number | null };
 export type SubstituteCandidate = { employee_id: number; full_name: string; position_name: string;
   position_name_kk?: string; position_id?: number; unit_name?: string; unit_name_kk?: string; org_unit_id?: number };
@@ -82,6 +86,9 @@ export const getPublishedApplicationTemplates = () => apiFetchJson<PublishedAppl
 export const listMyApplications = () => apiFetchJson<MyApplicationSummary[]>(BASE);
 export const getMyApplication = (id: number) => apiFetchJson<MyApplicationDetail>(`${BASE}/${id}`);
 export type ApplicationWriteFields = { language: ApplicationLocale; leave_start_date?: string; leave_end_date?: string;
+  effective_date?: string; supplementary_percent?: string; supplementary_basis_ru?: string; supplementary_basis_kk?: string;
+  birth_certificate_date?: string; birth_certificate_number?: string;
+  application_fields?: Record<string, string>;
   transfer_date?: string; target_org_unit_id?: number; target_position_id?: number; transfer_rate?: string;
   concurrent_start_date?: string; base_assignment_id?: number; additional_rate?: string;
   source_order_item_id?: number; cessation_date?: string;
@@ -97,7 +104,7 @@ export const listVisaInbox = () => apiFetchJson<VisaInboxItem[]>(`${BASE}/visa/i
 export const getVisaInboxItem = (id: number) => apiFetchJson<VisaInboxItem>(`${BASE}/visa/inbox/${id}`);
 export const approveVisa = (id: number) => apiFetchJson<VisaInboxItem>(`${BASE}/visa/inbox/${id}/approve`, { method: "POST" });
 export const returnVisa = (id: number, reason: string) => apiFetchJson<{ application_id: number; status: "RETURNED" }>(`${BASE}/visa/inbox/${id}/return`, {method:"POST",body:{reason}});
-export const createPersonnelOrderFromApplication = (id: number) => apiFetchJson<{ order_id: number; created: boolean; order_type_code: string }>(`${BASE}/visa/inbox/${id}/personnel-order`, {method:"POST"});
+export const createPersonnelOrderFromApplication = (id: number, amountTenge?: string) => apiFetchJson<{ order_id: number; created: boolean; order_type_code: string }>(`${BASE}/visa/inbox/${id}/personnel-order`, {method:"POST", ...(amountTenge ? {body:{amount_tenge:amountTenge}} : {})});
 export const listSubstituteCandidates = () => apiFetchJson<SubstituteCandidate[]>(`${BASE}/substitutes`);
 export const listSubstitutionInbox = () => apiFetchJson<SubstitutionInboxItem[]>(`${BASE}/substitution/inbox`);
 export const decideSubstitution = (id: number, agree: boolean, comment: string | null) => apiFetchJson<{application_id:number; status:string; decision:string}>(`${BASE}/substitution/inbox/${id}/decision`, {method:"POST",body:{agree,comment}});
