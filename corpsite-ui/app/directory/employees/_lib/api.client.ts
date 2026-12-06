@@ -616,11 +616,12 @@ export async function getPositions(args?: {
   org_unit_id?: number;
   org_group_id?: number;
   scope?: "used" | "allowed";
+  selectable_only?: boolean;
 }): Promise<any> {
   const qs = buildQuery({
     limit: args?.limit ?? 200,
     offset: args?.offset ?? 0,
-    selectable_only: "true",
+    selectable_only: args?.selectable_only === false ? "false" : "true",
     org_unit_id: args?.org_unit_id,
     org_group_id: args?.org_group_id,
     scope: args?.scope,
