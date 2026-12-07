@@ -129,6 +129,12 @@ export async function savePprPersonContacts(personId: string | number, body: { c
   const payload=await readJsonSafe(res); if(!res.ok) throw toApiError(res.status,payload,{method:"PUT",url:path}); return payload as PprPersonContacts["canonical"];
 }
 
+export type ApprovedCardRecord = {
+  section: "education" | "training" | "category";
+  record_id: number;
+  document: import("@/app/profile/personal-card/_lib/selfPersonalCardApi.client").CardDocument;
+};
+
 export type PprCardSectionCommand = {
   command_id: string;
   correlation_id?: string;

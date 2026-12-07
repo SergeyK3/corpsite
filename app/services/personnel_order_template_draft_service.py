@@ -416,7 +416,7 @@ def save_draft(item_type_code: str, expected_revision: int, values: Mapping[str,
     return _row(row)
 
 
-def preview_draft(item_type_code: str, values: Mapping[str, str]) -> dict[str, Any]:
+def preview_draft(item_type_code: str, values: Mapping[str, str], *, preview_values: Mapping[str, str] | None = None) -> dict[str, Any]:
     _assert_type(item_type_code); _validate(values, item_type_code, require_complete=False)
     values = printable_template({**dict.fromkeys(PRINT_TITLE_FIELDS), **values}, preview=True)
     spec = get_personnel_order_template_spec(item_type_code)
@@ -435,6 +435,9 @@ def preview_draft(item_type_code: str, values: Mapping[str, str]) -> dict[str, A
     }
     for locale, overrides in spec.preview_context.items():
         locale_samples[locale].update(overrides)
+    if preview_values:
+        for locale_samples_for_language in locale_samples.values():
+            locale_samples_for_language.update(preview_values)
     if item_type_code == 'QUALIFICATION_CATEGORY':
         from app.services.personnel_order_category_classifier_contract import CONTRACT, is_classifier_template, classifier_values
         if is_classifier_template(values):

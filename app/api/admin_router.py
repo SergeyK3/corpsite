@@ -372,7 +372,7 @@ def admin_publish_personnel_order_template_draft(item_type_code: str, body: Pers
 
 @router.post("/personnel-order-templates/{item_type_code}/draft/preview")
 def admin_preview_personnel_order_template_draft(item_type_code: str, body: PersonnelOrderTemplateDraftPreview, _admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
-    try: return {"previews": preview_draft(item_type_code, body.model_dump())}
+    try: return {"previews": preview_draft(item_type_code, body.model_dump(exclude={"preview_values"}), preview_values=body.preview_values)}
     except TemplateDraftError as exc: raise _template_draft_error(exc) from exc
 
 

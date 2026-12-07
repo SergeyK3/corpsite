@@ -180,7 +180,7 @@ class PersonnelOrderTemplateCopy(BaseModel):
 
 
 class PersonnelOrderTemplateDraftPreview(PersonnelOrderTemplateDraftText):
-    pass
+    preview_values: Optional[Dict[str, str]] = None
 
 
 class MatchedGrantOut(BaseModel):

@@ -100,6 +100,52 @@ export const supersedeMyExternalEmployment = (recordId: number, body: { expected
 export const getMyContacts = (opts?: { signal?: AbortSignal }) => selfGet<{ canonical: (Record<string, unknown> & { version?: number }) | null; fallback: Record<string, unknown> | null }>("/api/ppr/me/contacts", opts);
 export const getMyForeignLanguages = (opts?: { signal?: AbortSignal }) => selfGet<{ foreign_languages: { language: string; proficiency: string }[]; updated_at: string | null }>("/api/ppr/me/foreign-languages", opts);
 
+export type CardDocument = {
+  document_id: string; document_type: string; original_name: string;
+  mime_type: "application/pdf" | "image/jpeg" | "image/png"; page_count: number;
+};
+
+export type CardChangeRequest = {
+  request_id: string;
+  section: "general" | "contacts" | "education" | "training" | "category" | "employment_biography" | "military" | "languages" | "awards";
+  request_kind: "addition" | "correction" | "deletion";
+  record_id: number | null; current: Record<string, unknown>; proposed: Record<string, unknown>;
+  approved_record_id?: number | null;
+  status: "pending" | "approved" | "returned" | "withdrawn"; revision: number; reason: string;
+  submitted_at: string; decided_at: string | null;
+  current_document: CardDocument | null; proposed_document: CardDocument | null;
+  request_document?: CardDocument | null;
+};
+
+export const withdrawMyCardChangeRequest = (request: CardChangeRequest) =>
+  selfCommand<CardChangeRequest>(`/api/ppr/me/card-change-requests/${request.request_id}/withdraw`, "POST", { expected_revision: request.revision });
+
+/** Open a card document with the session token in a separate browser tab. */
+export async function openCardDocumentInNewTab(documentId: string): Promise<void> {
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) throw new Error("Разрешите открытие новой вкладки для просмотра документа.");
+  const path = `/api/ppr/card-documents/${documentId}/open`;
+  try {
+    const response = await fetch(resolveApiUrl(path), {
+      headers: buildHeaders({ Accept: "application/pdf,image/jpeg,image/png" }), cache: "no-store",
+    });
+    if (!response.ok) throw toApiError(response.status, await readJsonSafe(response), { method: "GET", url: path });
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const viewer = tab.document.createElement(blob.type === "application/pdf" ? "iframe" : "img");
+    viewer.setAttribute("src", url);
+    if (blob.type === "application/pdf") viewer.setAttribute("title", "Документ PDF");
+    viewer.style.cssText = "display:block;width:100%;height:100vh;border:0;object-fit:contain";
+    tab.document.title = "Документ";
+    tab.document.body.style.cssText = "margin:0;background:#f4f4f5";
+    tab.document.body.replaceChildren(viewer);
+    tab.opener = null;
+  } catch (error) {
+    tab.close();
+    throw error;
+  }
+}
+
 async function selfGet<T>(path: string, opts?: { signal?: AbortSignal }): Promise<T> {
   const response = await fetch(resolveApiUrl(path), { method: "GET", headers: buildHeaders({ Accept: "application/json" }), cache: "no-store", signal: opts?.signal });
   const body = await readJsonSafe(response);
