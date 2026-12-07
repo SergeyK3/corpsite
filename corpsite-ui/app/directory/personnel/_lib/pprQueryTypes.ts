@@ -34,7 +34,10 @@ export type PprGeneralResponse = {
 
 export type PprEducationRecordResponse = {
   record_id: number | null;
+  control_list_document_checked?: boolean | null;
   education_kind: string;
+  education_level?: string | null;
+  education_document?: string | null;
   education_kind_name_ru?: string|null;
   education_kind_name_kk?: string|null;
   education_kind_active?: boolean|null;
@@ -44,6 +47,10 @@ export type PprEducationRecordResponse = {
   qualification: string | null;
   started_at: string | null;
   completed_at: string | null;
+  started_at_calculated?: boolean;
+  completed_at_calculated?: boolean;
+  graduation_year?: string | null;
+  source_education_level?: string | null;
   diploma_number: string | null;
   document_date: string | null;
   verification_status: string;
@@ -53,6 +60,7 @@ export type PprEducationRecordResponse = {
 
 export type PprTrainingRecordResponse = {
   record_id: number | null;
+  control_list_document_checked?: boolean | null;
   training_kind: string;
   title: string | null;
   organization_name: string | null;
@@ -159,6 +167,8 @@ export type PprEventSummaryItemResponse = {
   occurred_at: string;
   section_code: string | null;
   domain_code: string | null;
+  actor_id?: string | null;
+  reason?: string | null;
 };
 
 export type PprEventSummaryResponse = {
@@ -224,11 +234,13 @@ export type PprAdditionalAcademicTitleResponse = {
 
 export type PprQualificationCategoryRecordResponse = {
   specialty: string;
+  control_list_document_checked?: boolean | null;
   medical_specialty_id?: number | null;
   category: "highest" | "first" | "second" | string;
   assigned_at: string;
   document_number?: string;
   document_date?: string;
+  document_basis?: string;
   valid_until?: string;
   assigned_at_calculated: boolean;
   review_status: "AUTO_READY" | "REVIEW_REQUIRED" | string;

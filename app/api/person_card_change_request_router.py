@@ -105,6 +105,16 @@ def submit_record_document(section: Literal["education", "training", "category"]
         request_id, expected_revision)
 
 
+@router.post("/persons/{person_id}/record-documents", status_code=201)
+def attach_record_document_direct(person_id: int,
+                                  section: Literal["education", "training", "category"] = Form(...),
+                                  record_id: int = Form(...), document_type: str = Form(...),
+                                  file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    content = file.file.read(storage.MAX_BYTES + 1)
+    return service.attach_record_document_direct(user, person_id, section, record_id,
+        document_type, content, (file.content_type or "").lower(), file.filename or "document")
+
+
 @router.get("/me/card-documents")
 def my_card_documents(user: dict = Depends(get_current_user)):
     return {"items": documents.list_mine(user)}

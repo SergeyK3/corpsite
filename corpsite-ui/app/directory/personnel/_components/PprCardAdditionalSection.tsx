@@ -26,6 +26,8 @@ import PprAdditionalStatusFactsEditor from "./PprAdditionalStatusFactsEditor";
 import { cardCompareColumns, compareCellValue } from "../self-change-review/CardRequestCompare";
 import { SelfCardFileCell } from "@/app/profile/personal-card/_components/SelfCardProposalRow";
 import type { ApprovedCardRecord } from "../_lib/pprQueryApi.client";
+import { CardCertificateDetails, groupCategoryCertificates, type CardCertificate } from "./PprCardCertificatesSection";
+import DirectCardDocumentAction from "./DirectCardDocumentAction";
 
 type Props = {
   additional: PprAdditionalProfileResponse;
@@ -35,6 +37,9 @@ type Props = {
   showStatusFacts?: boolean;
   onStatusFactsSaved?: () => void;
   approvedCategoryRecords?: ApprovedCardRecord[];
+  certificates?: CardCertificate[];
+  certificatesError?: string | null;
+  directUpload?: { personId: number; onSaved: () => Promise<void> };
 };
 
 function EmptyRecordsMessage({ label }: { label: string }) {
@@ -270,30 +275,43 @@ function StatusFactsBlock({ additional }: { additional: PprAdditionalProfileResp
   );
 }
 
-function QualificationCategoriesBlock({ items, approvedRecords = [] }: { items: PprQualificationCategoryRecordResponse[]; approvedRecords?: ApprovedCardRecord[] }) {
-  if (items.length === 0) return <EmptyRecordsMessage label="Категория" />;
+function QualificationCategoriesBlock({ items, approvedRecords = [], certificates = [], certificatesError, directUpload }: { items: PprQualificationCategoryRecordResponse[]; approvedRecords?: ApprovedCardRecord[]; certificates?: CardCertificate[]; certificatesError?: string | null; directUpload?: Props["directUpload"] }) {
+  const grouped = groupCategoryCertificates(items, certificates);
+  if (items.length === 0 && grouped.unmatched.length === 0) return <>{certificatesError ? <p role="alert">{certificatesError}</p> : null}<EmptyRecordsMessage label="Категория" /></>;
   return (
-    <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
+    <div className="space-y-3">
+    {certificatesError ? <p role="alert" className="text-sm text-red-700">{certificatesError}</p> : null}
+    {items.length ? <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
       <table className="w-full min-w-[1150px] table-fixed divide-y divide-zinc-200 text-left text-sm dark:divide-zinc-800" data-testid="ppr-qualification-categories-table">
         <thead className="bg-zinc-50 dark:bg-zinc-900/60"><tr>
           <th className="w-24 px-2 py-2">Версия</th>
           {cardCompareColumns.category.map((column) => <th key={column.key} className="px-2 py-2">{column.label}</th>)}
+          <th className="w-64 px-2 py-2">Сертификат категории</th>
           <th className="w-48 px-2 py-2">Файл</th><th className="w-44 px-2 py-2">Статус документа</th>
         </tr></thead>
-        <tbody>{items.map((item, index) => { const document = approvedRecords.find((entry) => entry.record_id === index + 1)?.document;
+        <tbody>{items.map((item, index) => { const linked = approvedRecords.find((entry) => entry.record_id === index + 1); const document = linked?.document;
           return <tr key={`ppr-category-${index}`} data-testid={`ppr-qualification-category-row-${index}`} className="border-t">
             <th scope="row" className="px-2 py-2 text-left">Сейчас</th>
             {cardCompareColumns.category.map((column) => { const value = compareCellValue("category", column, item as unknown as Record<string, unknown>);
-              return <td key={column.key} className="truncate px-2 py-2" title={value}>{value}</td>; })}
-            <td className="px-2 py-2"><SelfCardFileCell document={document} /></td>
-            <td className={`px-2 py-2 ${document ? "bg-lime-100/70 dark:bg-lime-950/35" : ""}`}>{document ? "Одобрен кадровиком" : "Нет документа"}</td>
+              const categoryLabel = item.category === "second" ? "Вторая категория" : item.category === "first" ? "Первая категория" : item.category === "highest" ? "Высшая категория" : `${value} категория`;
+              return <td key={column.key} className="truncate px-2 py-2" title={value}>{column.key === "category" ? `${categoryLabel} · ${item.specialty}` : value}</td>; })}
+            <td className="px-2 py-2">{grouped.linked.get(index)?.length ? grouped.linked.get(index)!.map((certificate) =>
+              <CardCertificateDetails key={certificate.document_id} item={certificate} context="category" />) : "—"}</td>
+            <td className="px-2 py-2"><SelfCardFileCell document={document} />{directUpload &&
+              <DirectCardDocumentAction personId={directUpload.personId} section="category" recordId={index + 1} onSaved={directUpload.onSaved} />}</td>
+            <td className={`px-2 py-2 ${document ? "bg-lime-100/70 dark:bg-lime-950/35" : ""}`}>{item.control_list_document_checked === true ? "Сверено с документом" :
+              item.control_list_document_checked === false ? "Требует сверки с документом" : document ? linked?.direct_upload ? "Прикреплён кадровой службой" : "Одобрен кадровиком" : "Нет документа"}</td>
           </tr>; })}</tbody>
-      </table>
+      </table></div> : <EmptyRecordsMessage label="Категория" />}
+      {grouped.unmatched.length ? <div className="rounded border border-amber-300 p-3 text-sm">
+        <p className="font-medium">Сертификаты без однозначной связи с категорией — сверьте исходный документ.</p>
+        {grouped.unmatched.map((certificate) => <CardCertificateDetails key={certificate.document_id} item={certificate} context="category" />)}
+      </div> : null}
     </div>
   );
 }
 
-export default function PprCardAdditionalSection({ additional, mode = "additional", personId, editableStatusFacts = false, showStatusFacts = true, onStatusFactsSaved, approvedCategoryRecords = [] }: Props) {
+export default function PprCardAdditionalSection({ additional, mode = "additional", personId, editableStatusFacts = false, showStatusFacts = true, onStatusFactsSaved, approvedCategoryRecords = [], certificates = [], certificatesError, directUpload }: Props) {
   if (mode === "languages") {
     return (
       <div className="space-y-3" data-testid="ppr-foreign-languages-section">
@@ -302,7 +320,7 @@ export default function PprCardAdditionalSection({ additional, mode = "additiona
     );
   }
   if (mode === "category") {
-    return <QualificationCategoriesBlock items={additional.qualification_categories ?? []} approvedRecords={approvedCategoryRecords} />;
+    return <QualificationCategoriesBlock items={additional.qualification_categories ?? []} approvedRecords={approvedCategoryRecords} certificates={certificates} certificatesError={certificatesError} directUpload={directUpload} />;
   }
   if (mode === "awards") {
     return <AwardsBlock items={additional.awards} declaredEmpty={additional.awards_none} />;

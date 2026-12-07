@@ -2,7 +2,8 @@ import type { CardChangeRequest, CardRecordDocument } from "./selfPersonalCardAp
 
 export type DocumentStatus = {
   label: "Нет документа" | "На проверке у кадровика" | "Одобрен кадровиком" |
-    "Возвращён на исправление" | "Замена на проверке";
+    "Возвращён на исправление" | "Замена на проверке" |
+    "Сверено с документом" | "Из контрольного списка · требует сверки с документом";
   comment?: string;
 };
 

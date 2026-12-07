@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { russianTransferAccusative } from "../_lib/personnelOrderTransferAccusative";
 import PersonalCardSectionTabs from "@/components/PersonalCardSectionTabs";
+import { apiFetchJson } from "@/lib/api";
 
 import { PERSONAL_CARD_TITLE } from "@/lib/personnelCardTerminology";
 import { useCurrentUser } from "@/lib/currentUser";
@@ -50,6 +51,7 @@ import type { PprEmploymentBiographyRoute, PprMilitaryServiceRoute } from "../_l
 import { PprCardSection, ReviewCardSectionContext } from "./PprCardSection";
 import { PprCardSectionNav } from "./PprCardSectionNav";
 import PprCardGeneralSection from "./PprCardGeneralSection";
+import PprGeneralQuickEdit, { type GeneralEditField } from "./PprGeneralQuickEdit";
 import PprCardContactsSection from "./PprCardContactsSection";
 import PprCardEducationSection from "./PprCardEducationSection";
 import PprCardTrainingSection from "./PprCardTrainingSection";
@@ -58,11 +60,13 @@ import PprCardVersionedSectionEditor from "./PprCardVersionedSectionEditor";
 import PprCardMilitarySection from "./PprCardMilitarySection";
 import PprCardEmploymentBiographySection from "./PprCardEmploymentBiographySection";
 import PprCardAdditionalSection from "./PprCardAdditionalSection";
+import type { CardCertificate } from "./PprCardCertificatesSection";
 import PprForeignLanguagesEditor from "./PprForeignLanguagesEditor";
 import PprQualificationCategoryEditor from "./PprQualificationCategoryEditor";
 import PprCardEventHistorySection from "./PprCardEventHistorySection";
 import PprCardApplicationsSection from "./PprCardApplicationsSection";
 import PprPersonPhoto from "./PprPersonPhoto";
+import ControlListCardPreviewDialog from "./ControlListCardPreviewDialog";
 import EmployeeOperationalAssignmentSection from "./EmployeeOperationalAssignmentSection";
 import EmployeeCardOrdersSection from "./EmployeeCardOrdersSection";
 import EmployeeOnboardingSection from "./EmployeeOnboardingSection";
@@ -198,7 +202,13 @@ export default function PprPersonalCardPageClient({
   const [migrationCells, setMigrationCells] = React.useState<Partial<Record<MigrationSection, MigrationCell>>>({});
   const [migrationUniverses, setMigrationUniverses] = React.useState<MigrationUniverse[]>([]);
   const [correctionMode, setCorrectionMode] = React.useState(false);
+  const [educationEditTarget, setEducationEditTarget] = React.useState<{ record: PprEducationRecordResponse; requestId: number } | null>(null);
+  const [generalEditField, setGeneralEditField] = React.useState<GeneralEditField | null>(searchParams.get("edit_name") === "1" ? "name" : null);
+  const [controlListPreviewOpen, setControlListPreviewOpen] = React.useState(false);
+  const [trainingReviewTarget, setTrainingReviewTarget] = React.useState<{ batchId: number; rowNumber: number } | null>(null);
   const [approvedCardRecords, setApprovedCardRecords] = React.useState<ApprovedCardRecord[]>([]);
+  const [certificates, setCertificates] = React.useState<CardCertificate[]>([]);
+  const [certificatesError, setCertificatesError] = React.useState<string | null>(null);
   const scrolledSectionRef = React.useRef<PprCardSectionId | null>(null);
 
   const resolvedPersonId = selfMode ? null : ppr?.identity.resolved_person_id ?? (personId ? Number(personId) : null);
@@ -264,6 +274,16 @@ export default function PprPersonalCardPageClient({
     void loadCard(controller.signal);
     return () => controller.abort();
   }, [loadCard]);
+
+  React.useEffect(() => {
+    if (!ppr || (!selfMode && resolvedPersonId == null)) { setCertificates([]); return; }
+    let live = true;
+    const path = selfMode ? "/api/ppr/me/certificates" : `/api/ppr/persons/${resolvedPersonId}/certificates`;
+    void apiFetchJson<{ items: CardCertificate[] }>(path)
+      .then((response) => { if (live) { setCertificates(response.items); setCertificatesError(null); } })
+      .catch(() => { if (live) { setCertificates([]); setCertificatesError("Не удалось загрузить сертификаты."); } });
+    return () => { live = false; };
+  }, [ppr, resolvedPersonId, selfMode]);
 
   React.useEffect(() => {
     if (!canReadMigration || !resolvedPersonId) { setMigrationCells({}); return; }
@@ -417,6 +437,16 @@ export default function PprPersonalCardPageClient({
     (!ppr.materialization.materialized ||
       ppr.materialization.lifecycle_state === PPR_LIFECYCLE_NOT_MATERIALIZED);
   const canCorrectCard = !review && !selfMode && !managerView && (currentUser?.has_personnel_card_edit === true || currentUser?.is_documentation_viewer === true || currentUser?.is_sysadmin_assistant === true);
+  const directUploadRole = ["HR_REG", "HR_HEAD"].includes(String(currentUser?.role_code || "").toUpperCase()) || currentUser?.is_system_admin === true;
+  const directUpload = canCorrectCard && directUploadRole && resolvedPersonId != null ? {
+    personId: resolvedPersonId,
+    onSaved: async () => {
+      const records = await getApprovedCardRecords(resolvedPersonId);
+      setApprovedCardRecords(records);
+      await loadCard();
+    },
+  } : undefined;
+  const canEditGeneral = !review && !selfMode && !managerView && (currentUser?.has_personnel_card_edit === true || currentUser?.is_system_admin === true);
   const reviewMode = Boolean(review);
   React.useEffect(() => {
     if (!resolvedPersonId || selfMode || managerView || (!reviewMode && currentUser?.has_personnel_card_edit !== true)) {
@@ -455,6 +485,15 @@ export default function PprPersonalCardPageClient({
     setPdfError(null);
     const result = await downloadMyPersonalCardPdf();
     if (!result.ok) setPdfError(result.error);
+  }
+
+  function closeGeneralEdit() {
+    setGeneralEditField(null);
+    if (searchParams.get("edit_name") === "1") {
+      const params = new URLSearchParams(searchParams.toString());
+      params.delete("edit_name");
+      router.replace(`${window.location.pathname}${params.size ? `?${params}` : ""}`);
+    }
   }
 
   async function openHireOrderFromCard(nameAccusativeRu?: string) {
@@ -525,6 +564,10 @@ export default function PprPersonalCardPageClient({
               {correctionMode ? "Завершить редактирование" : "Редактировать"}
             </button>
           ) : null}
+          {canCorrectCard && !review && (currentUser?.has_personnel_admin || currentUser?.is_privileged) && resolvedPersonId != null ? <button type="button"
+            onClick={() => { setTrainingReviewTarget(null); setControlListPreviewOpen(true); }}
+            className="rounded border border-violet-500 bg-violet-50 px-4 py-2 text-sm font-medium text-violet-900 dark:bg-violet-950/40 dark:text-violet-100"
+            data-testid="ppr-control-list-preview-button">Дополнить из контрольного списка</button> : null}
           {canCreateHireOrder ? (
             <button
               type="button"
@@ -635,7 +678,11 @@ export default function PprPersonalCardPageClient({
                 description="Основные персональные и кадровые сведения."
               >
                 <MigrationStatusBlock cell={migrationCells.general} />
-                <PprCardGeneralSection ppr={selfMode ? { ...ppr, general: { ...ppr.general, iin: selfAssignment?.iin ?? ppr.general.iin } } : ppr} />
+                <PprCardGeneralSection ppr={selfMode ? { ...ppr, general: { ...ppr.general, iin: selfAssignment?.iin ?? ppr.general.iin } } : ppr}
+                  onEdit={canEditGeneral ? setGeneralEditField : undefined} />
+                {canEditGeneral && resolvedPersonId != null ? <PprGeneralQuickEdit personId={resolvedPersonId}
+                  general={ppr.general} editing={generalEditField} onClose={closeGeneralEdit}
+                  onSaved={() => { void loadCard(); }} /> : null}
                 {review?.generalPanel}
               </PprCardSection>
 
@@ -648,7 +695,7 @@ export default function PprPersonalCardPageClient({
                     <SelfField label="Адрес регистрации" value={selfContactValue(selfContacts.canonical ?? selfContacts.fallback, "registration_address")} />
                     <SelfField label="Адрес проживания" value={selfContactValue(selfContacts.canonical ?? selfContacts.fallback, "residence_address")} />
                   </dl>
-                </> : resolvedPersonId != null ? <PprCardContactsSection personId={resolvedPersonId} editable={correctionMode && canCorrectCard} onSaved={() => void loadCard()} /> : null}
+                </> : resolvedPersonId != null ? <PprCardContactsSection personId={resolvedPersonId} editable={canEditGeneral} onSaved={() => void loadCard()} /> : null}
               </PprCardSection> : null}
 
               <PprCardSection
@@ -662,8 +709,10 @@ export default function PprPersonalCardPageClient({
                   superseded={educationSuperseded}
                   voided={educationVoided}
                   approvedRecords={approvedCardRecords.filter((item) => item.section === "education")}
+                  directUpload={directUpload}
+                  onEditRecord={resolvedPersonId != null && canCorrectCard ? (record) => setEducationEditTarget((current) => ({ record, requestId: (current?.requestId ?? 0) + 1 })) : undefined}
                 />
-                {resolvedPersonId != null && correctionMode && canCorrectCard ? <PprCardVersionedSectionEditor personId={resolvedPersonId} section="education" active={educationActive} onSaved={() => void loadCard()} /> : null}
+                {resolvedPersonId != null && canCorrectCard && (correctionMode || educationEditTarget) ? <PprCardVersionedSectionEditor key={educationEditTarget?.requestId ?? "new"} personId={resolvedPersonId} section="education" active={educationActive} initialEditRecord={educationEditTarget?.record} onCancelEdit={() => setEducationEditTarget(null)} onSaved={() => { setEducationEditTarget(null); void loadCard(); }} /> : null}
               </PprCardSection>
 
               <PprCardSection
@@ -677,18 +726,22 @@ export default function PprPersonalCardPageClient({
                   superseded={trainingSuperseded}
                   voided={trainingVoided}
                   approvedRecords={approvedCardRecords.filter((item) => item.section === "training")}
+                  directUpload={directUpload}
+                  certificates={certificates}
+                  certificatesError={certificatesError}
                    employeeId={managerView ? null : resolvedEmployeeId}
+                  onReviewCourses={(batchId, rowNumber) => { setTrainingReviewTarget({ batchId, rowNumber }); setControlListPreviewOpen(true); }}
                 />
                 {resolvedPersonId != null && correctionMode && canCorrectCard ? <PprCardVersionedSectionEditor personId={resolvedPersonId} section="training" active={trainingActive} onSaved={() => void loadCard()} /> : null}
               </PprCardSection>
 
               <PprCardSection
                 id="category"
-                title="Категория"
-                description="Сведения о квалификационной категории."
+                title="Квалификационные категории"
+                description="Присвоенные квалификационные категории и документы-основания."
               >
                 <MigrationStatusBlock cell={migrationCells.category} />
-                {editCategory && correctionMode && canCorrectCard && resolvedPersonId ? <PprQualificationCategoryEditor personId={resolvedPersonId} items={ppr.additional.qualification_categories ?? []} version={ppr.additional.qualification_categories_version ?? ""} onSaved={() => { void loadCard(); router.replace("?section=category"); }} /> : <><PprCardAdditionalSection additional={ppr.additional} mode="category" approvedCategoryRecords={approvedCardRecords.filter((item) => item.section === "category")} />{correctionMode && canCorrectCard ? <button type="button" className="mt-3 rounded border px-3 py-1 text-sm" onClick={() => router.replace("?section=category&edit=1")}>Редактировать</button> : null}</>}
+                {editCategory && correctionMode && canCorrectCard && resolvedPersonId ? <PprQualificationCategoryEditor personId={resolvedPersonId} items={ppr.additional.qualification_categories ?? []} version={ppr.additional.qualification_categories_version ?? ""} onSaved={() => { void loadCard(); router.replace("?section=category"); }} /> : <><PprCardAdditionalSection additional={ppr.additional} mode="category" approvedCategoryRecords={approvedCardRecords.filter((item) => item.section === "category")} certificates={certificates} certificatesError={certificatesError} directUpload={directUpload} />{correctionMode && canCorrectCard ? <button type="button" className="mt-3 rounded border px-3 py-1 text-sm" onClick={() => router.replace("?section=category&edit=1")}>Редактировать</button> : null}</>}
               </PprCardSection>
 
               <PprCardSection
@@ -893,6 +946,7 @@ export default function PprPersonalCardPageClient({
             {review?.footer}
           </>
         ) : null}
+      {controlListPreviewOpen && resolvedPersonId != null ? <ControlListCardPreviewDialog personId={resolvedPersonId} initialBatchId={trainingReviewTarget?.batchId} initialRowNumber={trainingReviewTarget?.rowNumber} onClose={() => { setControlListPreviewOpen(false); setTrainingReviewTarget(null); }} onSaved={() => void loadCard()} /> : null}
       </div>
     </div>
   );
