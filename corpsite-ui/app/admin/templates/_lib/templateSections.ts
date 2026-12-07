@@ -1,6 +1,7 @@
 export const TEMPLATE_SECTIONS = {
   tasks: "tasks",
   personnelOrders: "personnel-orders",
+  applications: "applications",
 } as const;
 
 export type TemplateSection = (typeof TEMPLATE_SECTIONS)[keyof typeof TEMPLATE_SECTIONS];
@@ -8,9 +9,9 @@ export type TemplateSection = (typeof TEMPLATE_SECTIONS)[keyof typeof TEMPLATE_S
 type SearchParamsRecord = Record<string, string | string[] | undefined>;
 
 export function resolveTemplateSection(value: string | null | undefined): TemplateSection {
-  return value === TEMPLATE_SECTIONS.personnelOrders
-    ? TEMPLATE_SECTIONS.personnelOrders
-    : TEMPLATE_SECTIONS.tasks;
+  if (value === TEMPLATE_SECTIONS.personnelOrders) return TEMPLATE_SECTIONS.personnelOrders;
+  if (value === TEMPLATE_SECTIONS.applications) return TEMPLATE_SECTIONS.applications;
+  return TEMPLATE_SECTIONS.tasks;
 }
 
 export function buildTemplateSectionHref(section: TemplateSection, currentSearch: URLSearchParams): string {

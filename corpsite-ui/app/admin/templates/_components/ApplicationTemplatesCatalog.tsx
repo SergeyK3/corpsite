@@ -1,10 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useCurrentUser } from "@/lib/currentUser";
 import { usePersonnelSectionLanguage } from "@/app/directory/personnel/_lib/personnelSectionLanguage";
-import { PERSONNEL_ORDER_GROUPS, PERSONNEL_ORDER_TYPE_GROUP } from "@/app/directory/personnel/_lib/personnelOrderTypeGroups";
 import { INITIAL_APPLICATION_TEMPLATE, INITIAL_TRANSFER_APPLICATION_TEMPLATE, INITIAL_CONCURRENT_APPLICATION_TEMPLATE, parseApplicationTemplateDraft, type ApplicationTemplateDraft } from "../_lib/applicationTemplateDraft";
 import { loadApplicationPreviewContext, type ApplicationPreviewContext } from "../_lib/applicationTemplatePreviewContext.client";
 import ApplicationTemplateCopyDialog from "./ApplicationTemplateCopyDialog";
@@ -28,44 +27,6 @@ import {
 } from "../_lib/applicationTemplatesApi.client";
 
 type Locale = "ru" | "kk";
-type CatalogStatusFilter = "ALL" | "PUBLISHED_DRAFT" | "PUBLISHED" | "DRAFT" | "NONE";
-function catalogStatus(item: ApplicationTemplateCatalogItem): Exclude<CatalogStatusFilter, "ALL"> {
-  if (item.has_published && item.has_draft) return "PUBLISHED_DRAFT";
-  if (item.has_published) return "PUBLISHED";
-  if (item.has_draft) return "DRAFT";
-  return "NONE";
-}
-const CATALOG_STATUS_LABELS: Record<Exclude<CatalogStatusFilter, "ALL">, string> = {
-  PUBLISHED_DRAFT: "Опубликовано · есть черновик",
-  PUBLISHED: "Опубликовано",
-  DRAFT: "Черновик",
-  NONE: "Нет сохранённой версии",
-};
-const APPLICATION_GROUPS = [
-  ...PERSONNEL_ORDER_GROUPS,
-  { id: "independent", ru: "Самостоятельные заявления", kk: "Дербес өтініштер" },
-] as const;
-type ApplicationGroupId = (typeof APPLICATION_GROUPS)[number]["id"];
-const APPLICATION_ORDER_TYPE: Partial<Record<ApplicationTypeCode, keyof typeof PERSONNEL_ORDER_TYPE_GROUP>> = {
-  "LEAVE.ANNUAL.GRANT": "LEAVE.ANNUAL.GRANT",
-  "LEAVE.UNPAID.REQUEST": "LEAVE.UNPAID.GRANT",
-  "TRANSFER.REQUEST": "TRANSFER",
-  "CONCURRENT_DUTY.REQUEST": "CONCURRENT_DUTY_START",
-  "SUPPLEMENTARY_PAY.REQUEST": "SUPPLEMENTARY_PAY",
-  "LEAVE.CHILDCARE.REQUEST": "LEAVE.CHILDCARE.GRANT",
-  "EDUCATION_INFORMATION_CHANGE.REQUEST": "EDUCATION_INFORMATION_CHANGE",
-  "QUALIFICATION_CATEGORY.REQUEST": "QUALIFICATION_CATEGORY",
-  "SERVICE_LENGTH_CHANGE.REQUEST": "SERVICE_LENGTH_CHANGE",
-  "LEAVE.ANNUAL.RECALL.REQUEST": "LEAVE.ANNUAL.RECALL",
-  "TERMINATION.EMPLOYEE_INITIATIVE.REQUEST": "TERMINATION",
-  "LEAVE.CHILDCARE.RETURN.REQUEST": "RETURN_FROM_CHILDCARE_LEAVE",
-  "PERSONAL_NAME_CHANGE.REQUEST": "PERSONAL_DATA_CHANGE",
-  "MATERIAL_ASSISTANCE.REQUEST": "MATERIAL_ASSISTANCE",
-};
-function applicationGroupId(typeCode: ApplicationTypeCode): ApplicationGroupId {
-  const orderType = APPLICATION_ORDER_TYPE[typeCode];
-  return orderType ? PERSONNEL_ORDER_TYPE_GROUP[orderType] : "independent";
-}
 const INPUT = "mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50";
 const PREFIX = "corpsite.application-template.annual-paid-leave.v1";
 const TYPE_NAME_RU = "Заявление на отпуск (трудовой)";
@@ -96,37 +57,6 @@ const VARIABLES = [
   ["replacement_org_unit", "Подразделение замещаемого / Алмастырылатын қызметкердің бөлімшесі"],
   ["replacement_position", "Должность замещаемого / Алмастырылатын қызметкердің лауазымы"],
   ["allowance_percent", "Процент доплаты / Қосымша ақы пайызы"],
-  ["effective_date", "Дата начала доплаты / Қосымша ақы басталатын күн"],
-  ["supplementary_percent", "Доплата за расширение зоны, 25% или 50%"],
-  ["supplementary_basis", "Основание доплаты RU/KK / Қосымша ақы негізі"],
-  ["birth_certificate_date", "Дата свидетельства о рождении / Туу туралы куәліктің күні"],
-  ["birth_certificate_number", "Номер свидетельства о рождении / Туу туралы куәліктің нөмірі"],
-  ["education_level_ru", "Уровень образования RU"], ["education_level_kk", "Білім деңгейі KK"],
-  ["education_specialty_ru", "Специальность образования RU"], ["education_specialty_kk", "Білім мамандығы KK"],
-  ["education_document_kind_ru", "Вид документа об образовании RU"], ["education_document_kind_kk", "Білім құжатының түрі KK"],
-  ["education_document_number", "Номер документа об образовании"], ["education_document_date", "Дата выдачи документа об образовании"],
-  ["medical_specialty_ru", "Медицинская специальность RU"], ["medical_specialty_kk", "Медициналық мамандық KK"],
-  ["category_level_ru", "Квалификационная категория RU"], ["category_level_kk", "Біліктілік санаты KK"],
-  ["category_valid_until", "Срок действия категории"], ["certificate_number", "Номер сертификата"],
-  ["certificate_date", "Дата выдачи сертификата"],
-  ["service_length_ru", "Уточнённый трудовой стаж RU"], ["service_length_kk", "Нақтыланған еңбек өтілі KK"],
-  ["basis_ru", "Подтверждающие документы RU"], ["basis_kk", "Растаушы құжаттар KK"],
-  ["original_leave_start", "Начало исходного отпуска"], ["original_leave_end", "Конец исходного отпуска"],
-  ["recall_statement_ru", "Согласие или просьба об отзыве RU"], ["recall_statement_kk", "Кері шақыртуға келісім немесе өтініш KK"],
-  ["original_leave_order_clause_ru", "Исходный приказ об отпуске RU, необязательно"],
-  ["original_leave_order_clause_kk", "Демалыс туралы бастапқы бұйрық KK, міндетті емес"],
-  ["termination_reason_clause_ru", "Причина увольнения RU, необязательно"],
-  ["termination_reason_clause_kk", "Жұмыстан шығу себебі KK, міндетті емес"],
-  ["return_statement_ru", "Досрочный или плановый выход RU"], ["return_statement_kk", "Мерзімінен бұрын не жоспарлы шығу KK"],
-  ["source_order_clause_ru", "Приказ о предоставлении отпуска RU, необязательно"],
-  ["source_order_clause_kk", "Демалыс беру туралы бұйрық KK, міндетті емес"],
-  ["name_change_subject_ru", "Заголовок изменения данных RU"], ["name_change_subject_kk", "Деректерді өзгерту тақырыбы KK"],
-  ["name_change_details_ru", "Изменение фамилии и/или отчества RU"],
-  ["name_change_details_kk", "Тегінің және/немесе әкесінің атының өзгеруі KK"],
-  ["identity_document_kind_ru", "Вид подтверждающего документа RU"], ["identity_document_kind_kk", "Растайтын құжат түрі KK"],
-  ["identity_document_number", "Номер подтверждающего документа"], ["identity_document_date", "Дата документа"],
-  ["identity_document_issuer_clause_ru", "Выдавший орган RU, необязательно"],
-  ["identity_document_issuer_clause_kk", "Құжатты берген орган KK, міндетті емес"],
   ["allowance_basis", "База доплаты RU/KK / Қосымша ақы базасы"],
   ["own_salary_basis", "Собственный должностной оклад / Өз лауазымдық айлықақысы"],
 ] as const;
@@ -170,20 +100,18 @@ function PreviewArticle({ locale, values, context }: { locale: Locale; values: A
 }
 
 export default function ApplicationTemplatesCatalog() {
+  const searchParams = useSearchParams();
+  const requestedType = searchParams.get("type");
+  const initialType: ApplicationTypeCode = requestedType === UNPAID_APPLICATION_TYPE_CODE || requestedType === TRANSFER_APPLICATION_TYPE_CODE || requestedType === CONCURRENT_APPLICATION_TYPE_CODE
+    ? requestedType : APPLICATION_TYPE_CODE;
+  const requestedTemplateId = Number(searchParams.get("template_id"));
+  const initialTemplateId = Number.isSafeInteger(requestedTemplateId) && requestedTemplateId > 0 ? requestedTemplateId : null;
   const user = useCurrentUser();
   const { language } = usePersonnelSectionLanguage();
-  const searchParams = useSearchParams();
-  const initialLinkOpened = useRef(false);
   const key = `${PREFIX}:${user?.user_id ?? "local"}`;
-  const [selectedType, setSelectedType] = useState<ApplicationTypeCode>(APPLICATION_TYPE_CODE);
-  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null);
+  const [selectedType, setSelectedType] = useState<ApplicationTypeCode>(initialType);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(initialTemplateId);
   const [catalog, setCatalog] = useState<ApplicationTemplateCatalogItem[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(true);
-  const [idQuery, setIdQuery] = useState("");
-  const [nameQuery, setNameQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<CatalogStatusFilter>("ALL");
-  const [nameSort, setNameSort] = useState<"asc" | "desc">("asc");
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<ApplicationGroupId>>(() => new Set());
   const [saved, setSaved] = useState<ApplicationTemplateDraft>(INITIAL_APPLICATION_TEMPLATE);
   const [values, setValues] = useState<ApplicationTemplateDraft>(INITIAL_APPLICATION_TEMPLATE);
   const [server, setServer] = useState<ApplicationTemplateState | null>(null);
@@ -195,8 +123,7 @@ export default function ApplicationTemplatesCatalog() {
   const [previewMode, setPreviewMode] = useState<"editor" | "published">("editor");
   const [context, setContext] = useState<ApplicationPreviewContext | null>(null);
   const [contextError, setContextError] = useState("");
-  const [open, setOpen] = useState(false);
-  const [variablesOpen, setVariablesOpen] = useState(false);
+  const [open, setOpen] = useState(initialTemplateId !== null);
   const [copyOpen, setCopyOpen] = useState(false);
   const [variantCopyOpen, setVariantCopyOpen] = useState(false);
   const [notice, setNotice] = useState("");
@@ -212,8 +139,7 @@ export default function ApplicationTemplatesCatalog() {
   });
   useEffect(() => {
     let active = true;
-    listApplicationTemplates().then(items => { if (active) setCatalog(items); }).catch(() => { if (active) setError("Не удалось загрузить каталог шаблонов заявлений."); })
-      .finally(() => { if (active) setCatalogLoading(false); });
+    listApplicationTemplates().then(items => { if (active) setCatalog(items); }).catch(() => { if (active) setError("Не удалось загрузить каталог шаблонов заявлений."); });
     return () => { active = false; };
   }, []);
   useEffect(() => {
@@ -271,54 +197,34 @@ export default function ApplicationTemplatesCatalog() {
   const previewDayWord = previewDays === null ? "" : new Intl.PluralRules("ru").select(previewDays) === "one" ? "день"
     : new Intl.PluralRules("ru").select(previewDays) === "few" ? "дня" : "дней";
   const formatPreviewDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value.slice(8, 10)}.${value.slice(5, 7)}.${value.slice(0, 4)}` : value;
-  const singleDate = selectedType === TRANSFER_APPLICATION_TYPE_CODE || selectedType === CONCURRENT_APPLICATION_TYPE_CODE ||
-    ["SUPPLEMENTARY_PAY.REQUEST", "EDUCATION_INFORMATION_CHANGE.REQUEST", "QUALIFICATION_CATEGORY.REQUEST", "SERVICE_LENGTH_CHANGE.REQUEST",
-      "LEAVE.ANNUAL.RECALL.REQUEST", "TERMINATION.EMPLOYEE_INITIATIVE.REQUEST", "LEAVE.CHILDCARE.RETURN.REQUEST",
-      "PERSONAL_NAME_CHANGE.REQUEST"].includes(selectedType);
-  const previewValid = isReplacement ? previewDays !== null : singleDate ? Number.isFinite(dateStart) : previewDays !== null;
+  const previewValid = isReplacement ? previewDays !== null
+    : selectedType === TRANSFER_APPLICATION_TYPE_CODE || selectedType === CONCURRENT_APPLICATION_TYPE_CODE ? Number.isFinite(dateStart) : previewDays !== null;
   const sampleTotalRate = Number(replacementSample.base_rate) + Number(replacementSample.additional_rate);
   const replacementCommon = { replacement_start_date: formatPreviewDate(previewStart), replacement_end_date: formatPreviewDate(previewEnd),
     additional_rate: replacementSample.additional_rate.replace(".", ","),
     total_rate: Number.isFinite(sampleTotalRate) ? String(sampleTotalRate).replace(".", ",") : "",
     allowance_percent: replacementSample.allowance_percent.replace(".", ",") };
+  const cessationCommon = { cessation_date: formatPreviewDate(previewStart),
+    source_order_number: "123", source_order_date: "01.06.2027",
+    cessation_rate: replacementSample.additional_rate.replace(".", ","),
+    remaining_rate: replacementSample.base_rate.replace(".", ",") };
   const previewContext = context && previewValid ? {
     ...context,
     values: {
-      ru: { ...context.values.ru, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart), concurrent_start_date: formatPreviewDate(previewStart), effective_date: formatPreviewDate(previewStart), ...replacementCommon,
+      ru: { ...context.values.ru, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart), concurrent_start_date: formatPreviewDate(previewStart), ...replacementCommon, ...cessationCommon,
         replacement_employee: replacementSample.employee_ru, replacement_org_unit: replacementSample.unit_ru, replacement_position: replacementSample.position_ru,
+        cessation_org_unit: replacementSample.unit_ru, cessation_position: replacementSample.position_ru,
         allowance_basis: replacementSample.allowance_basis_ru, own_salary_basis: "собственного должностного оклада" },
-      kk: { ...context.values.kk, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart), concurrent_start_date: formatPreviewDate(previewStart), effective_date: formatPreviewDate(previewStart), ...replacementCommon,
+      kk: { ...context.values.kk, leave_start_date: formatPreviewDate(previewStart), leave_end_date: formatPreviewDate(previewEnd), transfer_date: formatPreviewDate(previewStart), concurrent_start_date: formatPreviewDate(previewStart), ...replacementCommon, ...cessationCommon,
         replacement_employee: replacementSample.employee_kk, replacement_org_unit: replacementSample.unit_kk, replacement_position: replacementSample.position_kk,
+        cessation_org_unit: replacementSample.unit_kk, cessation_position: replacementSample.position_kk,
         allowance_basis: replacementSample.allowance_basis_kk, own_salary_basis: "өз лауазымдық айлықақымнан" },
     },
   } : context;
-  const visibleCatalog = useMemo(() => {
-    const id = idQuery.trim();
-    const name = nameQuery.trim().toLocaleLowerCase();
-    const collator = new Intl.Collator(language === "kk" ? "kk-KZ" : "ru-RU", { sensitivity: "base", numeric: true });
-    const localizedName = (item: ApplicationTemplateCatalogItem) => language === "kk" ? item.name_kk || item.name_ru : item.name_ru || item.name_kk;
-    return catalog.filter(item =>
-      (!id || String(item.template_id) === id) &&
-      (!name || item.name_ru.toLocaleLowerCase().includes(name) || item.name_kk.toLocaleLowerCase().includes(name)) &&
-      (statusFilter === "ALL" || catalogStatus(item) === statusFilter)
-    ).sort((a, b) => (nameSort === "asc" ? 1 : -1) * (collator.compare(localizedName(a), localizedName(b)) || a.template_id - b.template_id));
-  }, [catalog, idQuery, nameQuery, statusFilter, nameSort, language]);
-  const searchActive = Boolean(idQuery.trim() || nameQuery.trim());
-  const filtersActive = searchActive || statusFilter !== "ALL";
-  const visibleGroups = APPLICATION_GROUPS.map(group => ({
-    group,
-    items: visibleCatalog.filter(item => applicationGroupId(item.type_code) === group.id),
-  })).filter(entry => entry.items.length > 0 || !filtersActive);
-  useEffect(() => {
-    if (!searchActive) return;
-    const matchingGroups = new Set(visibleCatalog.map(item => applicationGroupId(item.type_code)));
-    setCollapsedGroups(current => {
-      const next = new Set(current);
-      let changed = false;
-      for (const group of matchingGroups) changed = next.delete(group) || changed;
-      return changed ? next : current;
-    });
-  }, [searchActive, visibleCatalog]);
+  const annualCatalog = catalog.find(item => item.type_code === APPLICATION_TYPE_CODE && item.is_default);
+  const unpaidCatalog = catalog.find(item => item.type_code === UNPAID_APPLICATION_TYPE_CODE && item.is_default);
+  const transferCatalog = catalog.find(item => item.type_code === TRANSFER_APPLICATION_TYPE_CODE && item.is_default);
+  const concurrentCatalog = catalog.find(item => item.type_code === CONCURRENT_APPLICATION_TYPE_CODE && item.is_default);
   const status = server?.published ? server.draft ? "Опубликовано · есть черновик" : "Опубликовано" : server?.draft ? "Черновик" : "Нет сохранённой версии";
   const publishDisabledReason = loading ? "Загрузка шаблона…"
     : busy ? "Дождитесь завершения операции."
@@ -330,25 +236,13 @@ export default function ApplicationTemplatesCatalog() {
     : "";
   function openEditor(typeCode: ApplicationTypeCode, templateId: number | null = null) {
     if (selectedType !== typeCode || selectedTemplateId !== templateId) {
-      if (open && isDirty && !window.confirm("Несохранённые правки будут потеряны. Открыть другой тип?")) return false;
+      if (open && isDirty && !window.confirm("Несохранённые правки будут потеряны. Открыть другой тип?")) return;
       const initial = typeCode === TRANSFER_APPLICATION_TYPE_CODE ? INITIAL_TRANSFER_APPLICATION_TEMPLATE : typeCode === CONCURRENT_APPLICATION_TYPE_CODE ? INITIAL_CONCURRENT_APPLICATION_TEMPLATE : INITIAL_APPLICATION_TEMPLATE;
       setLoading(true); setServer(null); setSaved(initial); setValues(initial);
       setLocalConflict(false); setSelectedType(typeCode); setSelectedTemplateId(templateId);
     } else if (!open) setValues(saved);
-    setNotice(""); setError(""); setOpen(true); setPreviewMode("editor"); setVariablesOpen(false);
-    return true;
+    setNotice(""); setError(""); setOpen(true); setPreviewMode("editor");
   }
-  useEffect(() => {
-    if (initialLinkOpened.current || !catalog.length) return;
-    initialLinkOpened.current = true;
-    const idText = searchParams.get("template_id");
-    const typeCode = searchParams.get("type");
-    const id = idText && /^\d+$/.test(idText) ? Number(idText) : null;
-    const item = id !== null
-      ? catalog.find(candidate => candidate.template_id === id && (!typeCode || candidate.type_code === typeCode))
-      : typeCode ? catalog.find(candidate => candidate.type_code === typeCode && candidate.is_default) : null;
-    if (item) openEditor(item.type_code, item.is_default ? null : item.template_id);
-  }, [catalog, searchParams]);
   function openCopiedType() {
     setCopyOpen(false);
     void listApplicationTemplates().then(setCatalog).catch(() => setError("Не удалось обновить каталог шаблонов заявлений."));
@@ -432,73 +326,32 @@ export default function ApplicationTemplatesCatalog() {
   return <section className="space-y-4" aria-labelledby="application-templates-heading" data-testid="application-templates-catalog">
     <div>
       <h2 id="application-templates-heading" className="text-xl font-semibold">Шаблоны заявлений</h2>
-      <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">Выберите шаблон, чтобы открыть редактор заявления на русском и казахском.</p>
+      <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">Выберите группу, чтобы открыть черновик заявления на русском и казахском.</p>
     </div>
-    <div className="grid gap-3 md:grid-cols-[12rem_minmax(0,1fr)_16rem]" data-testid="application-template-filters">
-      <label className="text-sm">Поиск по ID
-        <input type="search" inputMode="numeric" className={INPUT} value={idQuery} onChange={event => setIdQuery(event.target.value)} placeholder="Точный ID" />
-      </label>
-      <label className="text-sm">Поиск по названию
-        <input type="search" className={INPUT} value={nameQuery} onChange={event => setNameQuery(event.target.value)} placeholder="Русское или казахское название" />
-      </label>
-      <label className="text-sm">Состояние
-        <select className={INPUT} value={statusFilter} onChange={event => setStatusFilter(event.target.value as CatalogStatusFilter)}>
-          <option value="ALL">Все состояния</option>
-          <option value="PUBLISHED_DRAFT">Опубликовано · есть черновик</option>
-          <option value="PUBLISHED">Опубликовано</option>
-          <option value="DRAFT">Черновик</option>
-          <option value="NONE">Нет сохранённой версии</option>
-        </select>
-      </label>
-    </div>
-    <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-700">
-      <table className="w-full min-w-[34rem] border-collapse text-left text-sm" data-testid="application-templates-table">
-        <caption className="sr-only">Каталог шаблонов заявлений</caption>
-        <thead className="bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
-          <tr>
-            <th scope="col" className="w-24 px-4 py-3 font-semibold">ID</th>
-            <th scope="col" aria-sort={nameSort === "asc" ? "ascending" : "descending"} className="px-4 py-3 font-semibold">
-              <button type="button" onClick={() => setNameSort(current => current === "asc" ? "desc" : "asc")} className="inline-flex items-center gap-2 hover:text-blue-700 dark:hover:text-blue-300">
-                Название <span aria-hidden="true">{nameSort === "asc" ? "↑" : "↓"}</span>
-              </button>
-            </th>
-            <th scope="col" className="w-64 px-4 py-3 font-semibold">Состояние</th>
-          </tr>
-        </thead>
-        {visibleGroups.map(({ group, items }) => {
-          const expanded = !collapsedGroups.has(group.id);
-          return <tbody key={group.id} className="divide-y divide-zinc-200 dark:divide-zinc-700" data-application-group={group.id}>
-            <tr className="bg-zinc-100 dark:bg-zinc-800"><th colSpan={3} scope="rowgroup" className="p-0 text-left">
-              <button type="button" className="flex w-full items-center gap-2 px-4 py-3 font-semibold hover:bg-zinc-200 dark:hover:bg-zinc-700"
-                aria-expanded={expanded} data-testid={`application-template-group-${group.id}`}
-                onClick={() => setCollapsedGroups(current => {
-                  const next = new Set(current);
-                  if (next.has(group.id)) next.delete(group.id); else next.add(group.id);
-                  return next;
-                })}>
-                <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
-                <span>{language === "kk" ? group.kk : group.ru}</span>
-                <span className="text-xs font-normal text-zinc-500">{items.length}</span>
-              </button>
-            </th></tr>
-            {expanded ? items.map(item => {
-            const selected = open && selectedType === item.type_code && selectedTemplateId === (item.is_default ? null : item.template_id);
-            const name = language === "kk" ? item.name_kk || item.name_ru : item.name_ru || item.name_kk;
-            const href = `/admin/templates?section=applications&type=${encodeURIComponent(item.type_code)}&template_id=${item.template_id}`;
-            return <tr key={item.template_id} data-catalog-template-id={item.template_id} className={selected ? "bg-blue-50 dark:bg-blue-950/40" : "bg-white dark:bg-zinc-950"}>
-              <td className="px-4 py-3 tabular-nums">{item.template_id}</td>
-              <td className="px-4 py-3"><a href={href} aria-current={selected ? "page" : undefined} className="font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-300" onClick={event => {
-                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                if (openEditor(item.type_code, item.is_default ? null : item.template_id)) window.history.pushState(null, "", href);
-              }}>{name}</a></td>
-              <td className="px-4 py-3 text-zinc-600 dark:text-zinc-300">{CATALOG_STATUS_LABELS[catalogStatus(item)]}</td>
-            </tr>;
-            }) : null}
-          </tbody>;
-        })}
-        {!visibleCatalog.length ? <tbody><tr><td colSpan={3} className="px-4 py-6 text-center text-zinc-500">{catalogLoading ? "Загрузка шаблонов…" : "Шаблоны не найдены."}</td></tr></tbody> : null}
-      </table>
+    <div role="group" aria-label="Группы заявлений" className="flex flex-wrap gap-2" data-testid="application-template-type-picker">
+      <button type="button" onClick={() => openEditor(APPLICATION_TYPE_CODE)} aria-pressed={open && selectedType === APPLICATION_TYPE_CODE && selectedTemplateId === null} className={`rounded border px-3 py-2 text-left text-sm font-medium transition hover:bg-blue-100 dark:hover:bg-blue-900/60 ${open && selectedType === APPLICATION_TYPE_CODE && selectedTemplateId === null ? "border-blue-600 bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-100" : "border-blue-300 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-100"}`}>
+        <span className="block">Трудовой отпуск</span>
+        <span className="mt-1 block text-xs font-normal">{language === "kk" ? annualCatalog?.name_kk ?? TYPE_NAME_KK : annualCatalog?.name_ru ?? TYPE_NAME_RU}</span>
+      </button>
+      {unpaidCatalog ? <button type="button" onClick={() => openEditor(UNPAID_APPLICATION_TYPE_CODE)} aria-pressed={open && selectedType === UNPAID_APPLICATION_TYPE_CODE} className={`rounded border px-3 py-2 text-left text-sm font-medium transition hover:bg-blue-100 dark:hover:bg-blue-900/60 ${open && selectedType === UNPAID_APPLICATION_TYPE_CODE ? "border-blue-600 bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-100" : "border-blue-300 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-100"}`}>
+        <span className="block">Отпуск без сохранения заработной платы</span>
+        <span className="mt-1 block text-xs font-normal">{language === "kk" ? unpaidCatalog.name_kk ?? UNPAID_TYPE_NAME_KK : unpaidCatalog.name_ru ?? UNPAID_TYPE_NAME_RU}</span>
+        {unpaidCatalog.has_draft ? <span className="mt-1 block text-xs font-semibold">Черновик</span> : null}
+      </button> : null}
+      {transferCatalog ? <button type="button" onClick={() => openEditor(TRANSFER_APPLICATION_TYPE_CODE)} aria-pressed={open && selectedType === TRANSFER_APPLICATION_TYPE_CODE} className={`rounded border px-3 py-2 text-left text-sm font-medium transition hover:bg-blue-100 dark:hover:bg-blue-900/60 ${open && selectedType === TRANSFER_APPLICATION_TYPE_CODE ? "border-blue-600 bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-100" : "border-blue-300 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-100"}`}>
+        <span className="block">Перевод</span>
+        <span className="mt-1 block text-xs font-normal">{language === "kk" ? transferCatalog.name_kk : transferCatalog.name_ru}</span>
+        {transferCatalog.has_draft ? <span className="mt-1 block text-xs font-semibold">Черновик</span> : null}
+      </button> : null}
+      {concurrentCatalog ? <button type="button" onClick={() => openEditor(CONCURRENT_APPLICATION_TYPE_CODE)} aria-pressed={open && selectedType === CONCURRENT_APPLICATION_TYPE_CODE} className={`rounded border px-3 py-2 text-left text-sm font-medium transition hover:bg-blue-100 dark:hover:bg-blue-900/60 ${open && selectedType === CONCURRENT_APPLICATION_TYPE_CODE ? "border-blue-600 bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-100" : "border-blue-300 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-100"}`}>
+        <span className="block">Совмещение</span>
+        <span className="mt-1 block text-xs font-normal">{language === "kk" ? concurrentCatalog.name_kk : concurrentCatalog.name_ru}</span>
+        {concurrentCatalog.has_draft ? <span className="mt-1 block text-xs font-semibold">Черновик</span> : null}
+      </button> : null}
+      {catalog.filter(item => !item.is_default).map(item => <button key={item.template_id} type="button" onClick={() => openEditor(item.type_code, item.template_id)} aria-pressed={open && selectedTemplateId === item.template_id} className="rounded border border-violet-300 bg-violet-50 px-3 py-2 text-left text-sm hover:bg-violet-100 dark:border-violet-700 dark:bg-violet-950/40">
+        <span className="block">{language === "kk" ? item.name_kk : item.name_ru}</span>
+        <span className="mt-1 block text-xs">ID {item.template_id} · {item.has_draft ? "Черновик" : item.has_published ? "Опубликовано" : "Без версии"}</span>
+      </button>)}
     </div>
     {open ? <div className="space-y-5 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40" data-testid="application-template-editor">
       <div>
@@ -527,18 +380,13 @@ export default function ApplicationTemplatesCatalog() {
         <label className="block text-sm font-medium">{`Подпись ${locale.toUpperCase()}`}<input className={INPUT} value={values[`signature_${locale}`]} onChange={event => update(`signature_${locale}`, event.target.value)} /></label>
       </section>)}</div>
       <section className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-950" aria-labelledby="application-variables-heading">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 id="application-variables-heading" className="font-semibold">Доступные переменные</h4>
-          <button type="button" aria-expanded={variablesOpen} aria-controls="application-variables-content" onClick={() => setVariablesOpen(current => !current)} className="rounded-lg border border-blue-700 px-4 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50 dark:text-blue-300">{variablesOpen ? "Скрыть переменные" : "Показать переменные"}</button>
-        </div>
-        {variablesOpen ? <div id="application-variables-content" data-testid="application-variables-content">
+        <h4 id="application-variables-heading" className="font-semibold">Доступные переменные</h4>
         <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">Вставьте код с фигурными скобками в текст на любом языке.</p>
         <dl className="mt-3 grid gap-2 text-sm md:grid-cols-2">{VARIABLES.map(([code, label]) => <div key={code}><dt className="font-mono text-xs text-blue-800 dark:text-blue-300">{`{{${code}}}`}</dt><dd className="text-zinc-600 dark:text-zinc-400">{label}</dd></div>)}</dl>
         {context ? <div className="mt-3 space-y-1 text-xs text-zinc-600 dark:text-zinc-400" data-testid="application-preview-sources">
           <p>Организация RU: {context.organizationSourceRu}. Организация KK: {context.organizationSourceKk}.</p>
           <p>Адресат: {context.directorSource}. Сотрудник: {context.employeeSource}.</p>
           {context.issues.map(issue => <p key={issue} className="text-amber-800 dark:text-amber-300">{issue}</p>)}
-        </div> : null}
         </div> : null}
       </section>
       <div className="flex flex-wrap items-center gap-2">
@@ -555,7 +403,7 @@ export default function ApplicationTemplatesCatalog() {
         <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">Пример с подставленными данными. Предпросмотр обновляется при редактировании.</p>
         <div className="mt-3 flex flex-wrap items-end gap-3 text-sm" data-testid="application-preview-dates">
           <label>{selectedType === TRANSFER_APPLICATION_TYPE_CODE ? "Дата перевода (пример)" : isReplacement ? "Начало замещения (пример)" : selectedType === CONCURRENT_APPLICATION_TYPE_CODE ? "Дата начала совмещения (пример)" : "Начало (пример)"}<input type="date" className={INPUT} value={previewStart} onChange={event => setPreviewStart(event.target.value)} /></label>
-          {isReplacement || !singleDate ? <>
+          {isReplacement || (selectedType !== TRANSFER_APPLICATION_TYPE_CODE && selectedType !== CONCURRENT_APPLICATION_TYPE_CODE) ? <>
             <label>Конец (пример, включительно)<input type="date" className={INPUT} value={previewEnd} min={previewStart} onChange={event => setPreviewEnd(event.target.value)} /></label>
             <span className="pb-2 text-zinc-600 dark:text-zinc-400">{previewDays ? `${previewDays} ${previewDayWord} (конечная дата включена)` : "Укажите конечную дату не раньше начальной."}</span>
           </> : null}
