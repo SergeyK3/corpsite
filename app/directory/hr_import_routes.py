@@ -143,6 +143,7 @@ from app.services.hr_import_review_exception_detail_service import (
 )
 from app.services.hr_import_training_date_quality_service import list_training_date_quality_report
 from app.services.hr_import_training_review_service import (
+    TrainingReviewAlreadyInCardError,
     TrainingReviewConflictError,
     TrainingReviewNotFoundError,
     TrainingReviewPermissionError,
@@ -1768,6 +1769,8 @@ def patch_import_training_review_record(
         return _with_conn(_update)
     except TrainingReviewNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except TrainingReviewAlreadyInCardError as e:
+        raise HTTPException(status_code=409, detail={"code": "TRAINING_ALREADY_IN_CARD", "message": str(e)})
     except TrainingReviewConflictError as e:
         raise HTTPException(status_code=409, detail={"code": "TRAINING_REVIEW_VERSION_CONFLICT", "message": str(e)})
     except TrainingReviewValidationError as e:

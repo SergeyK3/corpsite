@@ -31,6 +31,7 @@ from app.services.hr_import_normalized_record_service import (
     normalized_records_available,
 )
 from app.services.hr_import_document_parser import parse_training_fragment, split_numbered_training_fragments
+from app.control_list_import.training_normalization.records import is_composite_training_cell
 
 _META_KEY = "_training_review_v1"
 _DATE_RE = re.compile(r"\b(\d{1,2})[./](\d{1,2})[./](\d{2,4})\b")
@@ -53,6 +54,10 @@ class TrainingReviewNotFoundError(TrainingReviewError):
 
 
 class TrainingReviewConflictError(TrainingReviewError):
+    pass
+
+
+class TrainingReviewAlreadyInCardError(TrainingReviewConflictError):
     pass
 
 
@@ -277,7 +282,51 @@ def _review_display_status(db_status: str, meta: dict[str, Any]) -> str:
     }.get(db_status, "REQUIRES_REVIEW")
 
 
-def _training_record(conn: Connection, row: dict[str, Any]) -> dict[str, Any]:
+def _card_context(conn: Connection, employee_id: int | None) -> tuple[int | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    if employee_id is None:
+        return None, [], []
+    person_id = conn.execute(text("SELECT person_id FROM public.employees WHERE employee_id=:e"),
+                             {"e": int(employee_id)}).scalar()
+    if person_id is None:
+        return None, [], []
+    canonical = [dict(item) for item in conn.execute(text("""
+        SELECT training_id,training_kind,title,organization_name,hours,completed_at,certificate_number
+          FROM public.person_training
+         WHERE person_id=:p AND lifecycle_status='active'
+    """), {"p": int(person_id)}).mappings()]
+    events = [dict(item) for item in conn.execute(text("""
+        SELECT event_payload FROM public.personnel_record_events
+         WHERE person_id=:p AND event_type='PPR_CONTROL_LIST_SUPPLEMENT_SAVED'
+    """), {"p": int(person_id)}).mappings()]
+    return int(person_id), canonical, events
+
+
+def _training_in_card(row: dict[str, Any], context: tuple[int | None, list[dict[str, Any]], list[dict[str, Any]]]) -> bool:
+    person_id, canonical, events = context
+    if person_id is None or not canonical:
+        return False
+    active_ids = {int(item["training_id"]) for item in canonical}
+    proposal_id = f"training:{row['row_id']}:{row['normalized_record_id']}"
+    for event in events:
+        for change in (event.get("event_payload") or {}).get("changes") or []:
+            source = change.get("source") or {}
+            if (change.get("section") == "training" and change.get("proposal_id") == proposal_id
+                    and int(source.get("batch_id") or 0) == int(row["batch_id"])
+                    and int(source.get("source_row_id") or 0) == int(row["row_id"])
+                    and int(change.get("record_id") or 0) in active_ids):
+                return True
+    # Reuse the same exact canonical comparison as the card supplement preview.
+    from app.services.ppr_stage3_training_service import Stage3ValidationError, _fragment_view
+    fragment = {**row, "_matched_person_id": person_id}
+    try:
+        comparison = _fragment_view(fragment, canonical, stage_run_id=0, participant_id=0,
+                                    version=1, expected_person_id=person_id)
+    except (Stage3ValidationError, KeyError, ValueError):
+        return False
+    return comparison["outcome"] == "ALREADY_APPLIED"
+
+
+def _training_record(conn: Connection, row: dict[str, Any], *, card_context=None) -> dict[str, Any]:
     serialized = _serialize_normalized_record(row, conn=conn)
     override = _parse_review_override_json(row.get("review_override_json"))
     meta = _meta(override)
@@ -297,6 +346,9 @@ def _training_record(conn: Connection, row: dict[str, Any]) -> dict[str, Any]:
         "proposal": meta.get("proposal") if isinstance(meta.get("proposal"), dict) else None,
         "split": meta.get(_SPLIT_KEY) if isinstance(meta.get(_SPLIT_KEY), dict) else None,
         "history": list(meta.get("history") or []),
+        "in_card": _training_in_card(row, card_context if card_context is not None else
+                                      _card_context(conn, row.get("employee_id"))),
+        "is_composite": is_composite_training_cell(row.get("source_text")),
     }
     return serialized
 
@@ -324,7 +376,8 @@ def list_training_review_records(conn: Connection, *, employee_id: int) -> dict[
         ),
         {"employee_id": int(employee_id)},
     ).mappings().all()
-    items = [_training_record(conn, dict(row)) for row in rows]
+    card_context = _card_context(conn, employee_id)
+    items = [_training_record(conn, dict(row), card_context=card_context) for row in rows]
     items.sort(
         key=lambda item: (
             str(item["training_review"]["dates"].get("end_date") or ""),
@@ -511,7 +564,7 @@ def training_review_hours_summary(items: Iterable[dict[str, Any]], *, as_of: dat
         status = review.get("status")
         hours = _normalized_hours(item.get("hours"))
         end = _date((review.get("dates") or {}).get("end_date"))
-        if status not in {"CHECKED", "REQUIRES_REVIEW"} or hours is None or end is None:
+        if review.get("in_card") or status not in {"CHECKED", "REQUIRES_REVIEW"} or hours is None or end is None:
             continue
         try:
             expiry = end.replace(year=end.year + 5) + timedelta(days=1)
@@ -645,6 +698,8 @@ def update_training_review(
     current_version = int(meta.get("version") or 1)
     if current_version != expected_version:
         raise TrainingReviewConflictError("Запись была изменена другим пользователем. Обновите страницу и повторите действие.")
+    if action in {"approve", "reject"} and is_composite_training_cell(row.get("source_text")):
+        raise TrainingReviewValidationError("Составную строку нужно разобрать по курсам.")
     actor = _actor_snapshot(conn, actor_user_id)
     overrides = _strip_meta(override)
     parsed = _parsed_payload_from_row(row)
@@ -653,6 +708,8 @@ def update_training_review(
     review_before = _review_snapshot(conn, row)
     proposal = meta.get("proposal") if isinstance(meta.get("proposal"), dict) else None
 
+    if action == "approve" and _training_in_card(row, _card_context(conn, row.get("employee_id"))):
+        raise TrainingReviewAlreadyInCardError("Курс уже внесён в личную карточку.")
     if action == "approve" and db_status == REVIEW_STATUS_APPROVED and not (proposal and proposal.get("status") == "PENDING"):
         return _training_record(conn, row)
     if action == "reject" and db_status == REVIEW_STATUS_REJECTED:

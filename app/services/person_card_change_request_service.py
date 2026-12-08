@@ -31,7 +31,7 @@ from app.services.personnel_record_event_service import emit_personnel_record_ev
 from app.services import person_card_document_service as documents
 from app.services.medical_specialties_directory_service import list_specialties
 from app.services.relative_change_request_service import _ensure_ppr_envelope
-from app.services.iin_writer_protocol import acquire_iin_advisory_locks_tx, ensure_employee_iin_identity_tx, lock_and_recheck_iin_tx, IinWriterProtocolError
+from app.services.ppr_general_identity_correction_service import apply_general_identity_correction_tx
 from app.services.self_personal_card_access_service import SelfPersonalCardAccessService
 
 SECTIONS = {"general", "contacts", "education", "training", "category", "employment_biography", "military", "languages", "awards"}
@@ -247,6 +247,49 @@ def submit_record_document(user: dict, section: str, record_id: int, document_ty
     return submit_with_document(user, section, "correction", record_id, proposed, updated_at, None,
         resubmit_id, expected_revision, document_type, content, mime_type, filename)
 
+def attach_record_document_direct(user: dict, person_id: int, section: str, record_id: int,
+                                  document_type: str, content: bytes, mime_type: str,
+                                  filename: str) -> dict:
+    """Attach to the selected personnel card; self-service always uses proposals."""
+    if section not in documents.DOCUMENT_TYPES or record_id < 1:
+        raise HTTPException(422, "Выберите действующую запись с документом.")
+    role_code = str(user.get("role_code") or "").strip().upper()
+    if role_code not in {"HR_REG", "HR_HEAD"} and int(user.get("role_id") or 0) != 2:
+        raise HTTPException(403, "Прямая загрузка доступна только кадровой службе и системному администратору.")
+    require_personnel_card_edit_for_person(user, person_id)
+    try:
+        own_person_id, _ = _subject(user)
+    except HTTPException:
+        own_person_id = None
+    if own_person_id == person_id:
+        raise HTTPException(403, "Документы собственной карточки отправляются на проверку кадровику.")
+    prepared = documents.prepare(section, document_type, content, mime_type, filename)
+    try:
+        with engine.begin() as conn:
+            person = conn.execute(text("""SELECT p.person_id, e.employee_id FROM public.persons p
+                JOIN public.employees e ON e.person_id=p.person_id
+                WHERE p.person_id=:person_id AND p.person_status='active'
+                ORDER BY e.employee_id LIMIT 1 FOR NO KEY UPDATE OF p"""),
+                {"person_id": person_id}).mappings().one_or_none()
+            if person is None:
+                raise HTTPException(404, "Личная карточка не найдена.")
+            _current(conn, person_id, int(person["employee_id"]), section, record_id)
+            result = documents.attach_direct(conn, person_id, section, record_id, user, prepared)
+            emit_personnel_record_event(conn, person_id=person_id, employee_context_id=int(person["employee_id"]),
+                domain_code="general_information", record_table_name=TABLES[section][0] if section in TABLES else "personnel_record_metadata",
+                record_id=record_id if section in TABLES else person_id,
+                event_type="PPR_CARD_DOCUMENT_ATTACHED", actor_id=str(user["user_id"]),
+                event_payload={"section": section, "record_id": record_id,
+                               "document_id": prepared["document_id"], "uploaded_by": int(user["user_id"]),
+                               "uploaded_at": result["uploaded_at"].isoformat()})
+        return {"person_id": person_id, "section": section, "record_id": record_id,
+                **result, "document": {key: prepared[key] for key in
+                    ("document_id", "document_type", "original_name", "mime_type", "page_count")}}
+    except BaseException:
+        documents.discard(prepared)
+        raise
+
+
 def submit(user: dict, section: str, request_kind: str, record_id: int | None, proposed: dict,
            expected_updated_at: datetime | None = None, expected_version: int | None = None,
            resubmit_id: UUID | None = None, expected_revision: int | None = None,
@@ -276,6 +319,18 @@ def submit(user: dict, section: str, request_kind: str, record_id: int | None, p
                 if previous["status"] != "returned" or previous["revision"] != expected_revision or (previous["section"], previous["request_kind"], previous["record_id"]) != (section, request_kind, record_id):
                     raise HTTPException(409, "Заявка изменилась. Обновите карточку.")
             current, updated_at, version = _current(conn, person_id, employee_id, section, record_id)
+            if section == "general" and data.get("iin") and data["iin"] != current.get("iin"):
+                conflict = conn.execute(text("""
+                    SELECT EXISTS(
+                        SELECT 1 FROM public.persons WHERE iin=:iin AND person_id<>:pid
+                        UNION ALL
+                        SELECT 1 FROM public.employee_identities
+                        WHERE identity_type='IIN' AND identity_value=:iin
+                          AND valid_to IS NULL AND employee_id<>:eid
+                    )
+                """), {"iin": data["iin"], "pid": person_id, "eid": employee_id}).scalar_one()
+                if conflict:
+                    raise HTTPException(409, "Этот ИИН уже указан в другой карточке. Проверьте номер.")
             if resubmit_id and section == "category" and record_id is not None and not _same_profile_record(current, previous["current"]):
                 raise HTTPException(409, "Действующая категория изменилась. Выберите запись заново.")
             date_fields = {"category": (("assigned_at", "Дата присвоения"), ("document_date", "Дата документа")),
@@ -355,17 +410,18 @@ def review_queue(user: dict) -> list[dict]:
         return items
 
 def approved_records(user: dict, person_id: int) -> list[dict]:
-    """Record IDs accepted through the employee card request workflow for HR display."""
+    """Documents linked to the selected personnel card, with upload audit."""
     if not has_personnel_card_edit(user):
         raise HTTPException(403, "Недостаточно прав для просмотра решений.")
     require_personnel_card_edit_for_person(user, person_id)
     with engine.connect() as conn:
-        rows = conn.execute(text("""SELECT r.section,r.record_id,d.document_id,d.document_type,
-            d.original_name,d.mime_type,d.page_count FROM public.person_card_record_documents r
+        rows = conn.execute(text("""SELECT r.section,r.record_id,r.request_id,d.document_id,d.document_type,
+            d.original_name,d.mime_type,d.page_count,d.uploaded_by,d.uploaded_at FROM public.person_card_record_documents r
             JOIN public.person_card_change_documents d USING(document_id)
             WHERE r.person_id=:pid AND r.section IN ('education','training','category')"""), {"pid": person_id}).mappings()
         return [{"section": row["section"], "record_id": int(row["record_id"]),
-                 "document": {key: row[key] for key in ("document_id", "document_type", "original_name", "mime_type", "page_count")}}
+                 "direct_upload": row["request_id"] is None,
+                 "document": {key: row[key] for key in ("document_id", "document_type", "original_name", "mime_type", "page_count", "uploaded_by", "uploaded_at")}}
                 for row in rows]
 
 
@@ -522,28 +578,10 @@ def decide_participating(conn, user: dict, request_id: UUID, expected_revision: 
                     raise mapped from exc
                 raise
         elif row["section"] == "general":
-            employee_id = int(row["employee_context_id"])
-            new_iin = proposed.get("iin")
-            if new_iin:
-                active_identities = conn.execute(text("""SELECT identity_id,identity_value FROM public.employee_identities
-                    WHERE employee_id=:eid AND identity_type='IIN' AND valid_to IS NULL FOR UPDATE"""),
-                    {"eid": employee_id}).mappings().all()
-                acquire_iin_advisory_locks_tx(conn, [new_iin, *[str(item["identity_value"]) for item in active_identities]])
-                holders = lock_and_recheck_iin_tx(conn, iin=new_iin)
-                if set(holders.person_ids) - {person_id} or set(holders.active_identity_employee_ids) - {employee_id}:
-                    raise HTTPException(409, "ИИН уже связан с другой карточкой.")
-                for identity in active_identities:
-                    if identity["identity_value"] != new_iin:
-                        conn.execute(text("""UPDATE public.employee_identities SET valid_to=CURRENT_DATE,is_primary=FALSE
-                            WHERE identity_id=:id"""), {"id": identity["identity_id"]})
-                try:
-                    ensure_employee_iin_identity_tx(conn, employee_id=employee_id, iin=new_iin,
-                                                    created_by=int(user["user_id"]))
-                except IinWriterProtocolError as exc:
-                    raise HTTPException(409, "ИИН уже связан с другой карточкой.") from exc
-            conn.execute(text("""UPDATE public.persons SET iin=:iin,birth_date=:birth_date,updated_at=now()
-                WHERE person_id=:pid"""), {"iin": proposed.get("iin", current["iin"]),
-                "birth_date": proposed.get("birth_date", current["birth_date"]), "pid": person_id})
+            apply_general_identity_correction_tx(
+                conn, person_id=person_id, employee_id=int(row["employee_context_id"]),
+                proposed=proposed, actor_id=int(user["user_id"]),
+            )
             approved_id = person_id
         elif row["section"] == "contacts":
             conn.execute(text("""INSERT INTO public.person_contacts(person_id,mobile_phone,email,registration_address,residence_address,version,created_by_user_id,updated_by_user_id)

@@ -834,7 +834,9 @@ def list_workspaces(
     *,
     q: str | None = None,
     stage: str | None = None,
+    org_group_id: int | None = None,
     submitting_org_unit_id: int | None = None,
+    position_id: int | None = None,
     record_creator_user_id: int | None = None,
     drafting_path: str | None = None,
     promoted: bool | None = None,
@@ -861,9 +863,31 @@ def list_workspaces(
         clauses.append("(w.proposed_title ILIKE :search OR CAST(w.workspace_id AS text) = :exact_id)")
         params["search"] = f"%{q.strip()}%"
         params["exact_id"] = q.strip()
+    if org_group_id is not None:
+        clauses.append("""(
+            WITH RECURSIVE ancestry AS (
+                SELECT unit_id, parent_unit_id, group_id, 0 AS depth
+                FROM public.org_units WHERE unit_id = w.submitting_org_unit_id
+                UNION ALL
+                SELECT parent.unit_id, parent.parent_unit_id, parent.group_id, child.depth + 1
+                FROM public.org_units parent
+                JOIN ancestry child ON parent.unit_id = child.parent_unit_id
+            )
+            SELECT group_id FROM ancestry WHERE group_id IS NOT NULL
+            ORDER BY depth LIMIT 1
+        ) = :org_group_id""")
+        params["org_group_id"] = int(org_group_id)
     if submitting_org_unit_id is not None:
         clauses.append("w.submitting_org_unit_id = :submitting_org_unit_id")
         params["submitting_org_unit_id"] = int(submitting_org_unit_id)
+    if position_id is not None:
+        clauses.append("""EXISTS (
+            SELECT 1 FROM public.users creator
+            JOIN public.employees employee ON employee.employee_id = creator.employee_id
+            WHERE creator.user_id = w.record_creator_user_id
+              AND employee.position_id = :position_id
+        )""")
+        params["position_id"] = int(position_id)
     if record_creator_user_id is not None:
         clauses.append("w.record_creator_user_id = :record_creator_user_id")
         params["record_creator_user_id"] = int(record_creator_user_id)

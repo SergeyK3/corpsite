@@ -6,7 +6,7 @@ import json
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 
@@ -18,15 +18,219 @@ from app.ppr.application.section_service import PprSectionApplicationService
 from app.ppr.domain.section_models import SECTION_CODE_PPR_EDUCATION, SECTION_CODE_PPR_FAMILY, SECTION_CODE_PPR_TRAINING
 from app.api.ppr_errors import map_ppr_mutation_error
 from app.security.personnel_card_edit import require_personnel_card_edit_for_person
+from app.directory.rbac import require_personnel_admin_or_403
+from app.services.ppr_control_list_preview_service import list_preview_batches, build_control_list_preview
+from app.services.ppr_control_list_save_service import (
+    ControlListSaveError, confirm_fio_row, confirmed_rows_from_token,
+    save_selected_control_list_proposals,
+)
+from app.services.ppr_control_list_ai_training_service import AiTrainingError, analyze_training, validate_reviewed_training, accept_reviewed_training
+from app.services.ppr_control_list_ai_education_service import AiEducationError, analyze_education
 from app.services.personnel_record_event_service import emit_personnel_record_event
 
 router = APIRouter(prefix="/api/ppr/persons/{person_id}", tags=["ppr-card-corrections"])
 
+@router.get("/control-list-preview/batches")
+def control_list_preview_batches(person_id: int = Path(ge=1), user: dict = Depends(get_current_user)):
+    require_personnel_card_edit_for_person(user, person_id)
+    require_personnel_admin_or_403(user)
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        result = {"batches": list_preview_batches(conn)}
+        conn.rollback()
+    return result
+
+
+@router.get("/control-list-preview/batches/{batch_id}")
+def control_list_preview(
+    batch_id: int,
+    person_id: int = Path(ge=1),
+    confirmation_token: str | None = Query(default=None),
+    split_education_record_ids: list[int] | None = Query(default=None),
+    user: dict = Depends(get_current_user),
+):
+    require_personnel_card_edit_for_person(user, person_id)
+    require_personnel_admin_or_403(user)
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        try:
+            confirmed = confirmed_rows_from_token(confirmation_token, actor_id=int(user["user_id"]),
+                                                   person_id=person_id, batch_id=batch_id)
+            result = build_control_list_preview(
+                conn, person_id=person_id, batch_id=batch_id,
+                confirmed_row_ids=confirmed,
+                split_education_record_ids=set(split_education_record_ids or []),
+            )
+        except ControlListSaveError as exc:
+            raise HTTPException(409, {"code":exc.code}) from exc
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        finally:
+            conn.rollback()
+    return result
+
 class _Strict(BaseModel): model_config = ConfigDict(extra="forbid")
+class _ConfirmControlListRow(_Strict):
+    row_id: int = Field(ge=1)
+    confirmation_token: str | None = None
+
+class _SaveControlListSelection(_Strict):
+    request_id: str = Field(pattern=r"^[0-9a-fA-F-]{36}$")
+    preview_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    proposal_ids: list[str] = Field(default_factory=list, max_length=100)
+    replacement_ids: list[str] = Field(default_factory=list)
+    confirmation_token: str | None = None
+    ai_records: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
+    ai_education_records: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
+    ai_rejections: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
+    reviewed_records: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    split_education_record_ids: list[int] = Field(default_factory=list, max_length=100)
+
+class _AnalyzeControlListTraining(_Strict):
+    proposal_id: str = Field(min_length=1)
+    confirmation_token: str | None = None
+
+class _ValidateControlListTraining(_Strict):
+    confirmation_token: str | None = None
+    drafts: list[dict[str, Any]] = Field(min_length=1, max_length=5)
+
+class _AcceptControlListTraining(_Strict):
+    confirmation_token: str | None = None
+    draft: dict[str, Any]
+
+@router.post("/control-list-preview/batches/{batch_id}/analyze-education")
+def analyze_control_list_education(batch_id: int, body: _AnalyzeControlListTraining,
+                                   person_id: int = Path(ge=1), user: dict = Depends(get_current_user)):
+    require_personnel_card_edit_for_person(user, person_id)
+    require_personnel_admin_or_403(user)
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        try:
+            confirmed = confirmed_rows_from_token(body.confirmation_token, actor_id=int(user["user_id"]),
+                                                   person_id=person_id, batch_id=batch_id)
+            preview = build_control_list_preview(conn, person_id=person_id, batch_id=batch_id,
+                                                 confirmed_row_ids=confirmed)
+            return analyze_education(conn, preview=preview, actor_id=int(user["user_id"]),
+                                     person_id=person_id, batch_id=batch_id, proposal_id=body.proposal_id)
+        except (AiEducationError, ControlListSaveError) as exc:
+            raise HTTPException(409, {"code":exc.code}) from exc
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        finally:
+            conn.rollback()
+
+@router.post("/control-list-preview/batches/{batch_id}/analyze-training")
+def analyze_control_list_training(batch_id: int, body: _AnalyzeControlListTraining,
+                                  person_id: int = Path(ge=1), user: dict = Depends(get_current_user)):
+    require_personnel_card_edit_for_person(user, person_id)
+    require_personnel_admin_or_403(user)
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        try:
+            confirmed = confirmed_rows_from_token(body.confirmation_token, actor_id=int(user["user_id"]),
+                                                   person_id=person_id, batch_id=batch_id)
+            preview = build_control_list_preview(conn, person_id=person_id, batch_id=batch_id, confirmed_row_ids=confirmed)
+            return analyze_training(conn, preview=preview, actor_id=int(user["user_id"]),
+                                    person_id=person_id, batch_id=batch_id, proposal_id=body.proposal_id)
+        except (AiTrainingError, ControlListSaveError) as exc:
+            raise HTTPException(409, {"code":exc.code}) from exc
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        finally:
+            conn.rollback()
+
+@router.post("/control-list-preview/batches/{batch_id}/validate-ai-training")
+def validate_control_list_training(batch_id: int, body: _ValidateControlListTraining,
+                                   person_id: int = Path(ge=1), user: dict = Depends(get_current_user)):
+    require_personnel_card_edit_for_person(user, person_id)
+    require_personnel_admin_or_403(user)
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        try:
+            confirmed = confirmed_rows_from_token(body.confirmation_token, actor_id=int(user["user_id"]),
+                                                   person_id=person_id, batch_id=batch_id)
+            preview = build_control_list_preview(conn, person_id=person_id, batch_id=batch_id, confirmed_row_ids=confirmed)
+            checks = validate_reviewed_training(conn, preview=preview, actor_id=int(user["user_id"]),
+                person_id=person_id, batch_id=batch_id, drafts=body.drafts)
+            return {"checks":[{key:value for key,value in check.items() if key != "fingerprint"} for check in checks]}
+        except (AiTrainingError, ControlListSaveError) as exc:
+            raise HTTPException(409, {"code":exc.code}) from exc
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        finally:
+            conn.rollback()
+
+@router.post("/control-list-preview/batches/{batch_id}/accept-ai-training")
+def accept_control_list_training(batch_id: int, body: _AcceptControlListTraining,
+                                 person_id: int = Path(ge=1), user: dict = Depends(get_current_user)):
+    require_personnel_card_edit_for_person(user, person_id)
+    require_personnel_admin_or_403(user)
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        try:
+            confirmed = confirmed_rows_from_token(body.confirmation_token, actor_id=int(user["user_id"]),
+                                                   person_id=person_id, batch_id=batch_id)
+            preview = build_control_list_preview(conn, person_id=person_id, batch_id=batch_id, confirmed_row_ids=confirmed)
+            return accept_reviewed_training(conn, preview=preview, actor_id=int(user["user_id"]),
+                                            person_id=person_id, batch_id=batch_id, draft=body.draft)
+        except (AiTrainingError, ControlListSaveError) as exc:
+            raise HTTPException(409, {"code":exc.code}) from exc
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        finally:
+            conn.rollback()
+
+@router.post("/control-list-preview/batches/{batch_id}/confirm-row")
+def confirm_control_list_row(batch_id: int, body: _ConfirmControlListRow,
+                             person_id: int = Path(ge=1), user: dict = Depends(get_current_user)):
+    require_personnel_card_edit_for_person(user, person_id)
+    require_personnel_admin_or_403(user)
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        try:
+            return confirm_fio_row(conn, actor_id=int(user["user_id"]), person_id=person_id,
+                                   batch_id=batch_id, row_id=body.row_id, existing_token=body.confirmation_token)
+        except ControlListSaveError as exc:
+            raise HTTPException(409, {"code":exc.code}) from exc
+        finally:
+            conn.rollback()
+
+@router.post("/control-list-preview/batches/{batch_id}/save")
+def save_control_list_selection(batch_id: int, body: _SaveControlListSelection,
+                                person_id: int = Path(ge=1), user: dict = Depends(get_current_user)):
+    require_personnel_card_edit_for_person(user, person_id)
+    require_personnel_admin_or_403(user)
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            result, service, ppr_results = save_selected_control_list_proposals(
+                conn, user=user, person_id=person_id, batch_id=batch_id,
+                request_id=body.request_id, preview_revision=body.preview_revision,
+                proposal_ids=body.proposal_ids, replacement_ids=body.replacement_ids,
+                confirmation_token=body.confirmation_token, ai_records=body.ai_records,
+                ai_education_records=body.ai_education_records,
+                ai_rejections=body.ai_rejections, reviewed_records=body.reviewed_records,
+                split_education_record_ids=body.split_education_record_ids,
+            )
+        for ppr_result in ppr_results:
+            service.finalize_after_external_commit(ppr_result)
+        return result
+    except (ControlListSaveError, AiTrainingError, AiEducationError) as exc:
+        status = 409 if exc.code in {"PREVIEW_STALE", "CONFIRMATION_EXPIRED_OR_INVALID", "REQUEST_ID_REUSED_WITH_DIFFERENT_SELECTION",
+                                  "AI_REVIEW_STALE", "AI_REVIEW_EXPIRED_OR_INVALID", "AI_SOURCE_CHANGED",
+                                  "AI_ACCEPTED_VERSION_CHANGED", "AI_EDUCATION_TOKEN_INVALID",
+                                  "AI_EDUCATION_SOURCE_CHANGED"} else 422
+        raise HTTPException(status, {"code":exc.code,"stale_proposals":getattr(exc, "stale_proposals", [])}) from exc
+    except Exception as exc:
+        if getattr(getattr(exc, "orig", None), "pgcode", None) == "40001":
+            raise HTTPException(409, {"code":"PREVIEW_STALE","stale_proposals":[]}) from exc
+        mapped = map_ppr_mutation_error(exc)
+        if mapped: raise mapped
+        raise
 class _Command(_Strict): command_id: str = Field(min_length=1); correlation_id: str | None = None; comment: str | None = None
 class _Void(_Command): expected_updated_at: datetime; reason: str = Field(min_length=1)
 class Education(_Strict):
-    education_kind: str; institution_type: str | None=None; institution_name: str | None=None; specialty: str | None=None; qualification: str | None=None; started_at: date | None=None; completed_at: date | None=None; diploma_number: str | None=None; document_date: date | None=None
+    education_kind: str; education_level: str | None=None; education_document: str | None=None; institution_type: str | None=None; institution_name: str | None=None; specialty: str | None=None; qualification: str | None=None; started_at: date | None=None; completed_at: date | None=None; diploma_number: str | None=None; document_date: date | None=None
 class Training(_Strict):
     training_kind: str; title: str | None=None; organization_name: str | None=None; hours: float | None=None; started_at: date | None=None; completed_at: date | None=None; certificate_number: str | None=None; document_date: date | None=None
 class Relative(_Strict):
@@ -34,11 +238,18 @@ class Relative(_Strict):
 class _Create(_Command): record: dict[str, Any]
 class _Supersede(_Command): expected_updated_at: datetime; replacement: dict[str, Any]
 class Contacts(_Command):
+    comment: str = Field(min_length=3, max_length=1000)
     expected_version: int | None = Field(default=None, ge=1)
     mobile_phone: str | None = Field(default=None, max_length=64)
     email: str | None = None
     registration_address: str | None = Field(default=None, max_length=2000)
     residence_address: str | None = Field(default=None, max_length=2000)
+    @field_validator("comment")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if len(cleaned) < 3: raise ValueError("Укажите основание изменения")
+        return cleaned
     @field_validator("email")
     @classmethod
     def validate_email(cls, value: str | None) -> str | None:
@@ -206,7 +417,7 @@ def save_contacts(body:Contacts, person_id:int=Path(ge=1), user:dict=Depends(get
           VALUES(:p,:mobile_phone,:email,:registration_address,:residence_address,1,:u,:u)
           ON CONFLICT(person_id) DO UPDATE SET mobile_phone=EXCLUDED.mobile_phone,email=EXCLUDED.email,registration_address=EXCLUDED.registration_address,residence_address=EXCLUDED.residence_address,version=person_contacts.version+1,updated_at=now(),updated_by_user_id=:u
           RETURNING version,updated_at"""),{"p":person_id,"u":int(user["user_id"]),**after}).mappings().one()
-        emit_personnel_record_event(conn,person_id=person_id,domain_code="contacts",record_table_name="person_contacts",record_id=person_id,event_type="PPR_CONTACTS_HR_CORRECTED",actor_id=str(user["user_id"]),event_payload={"section":"contacts","action":"upsert","before":dict(before) if before else None,"after":after,"comment":body.comment,"command_id":body.command_id,"correlation_id":body.correlation_id})
+        emit_personnel_record_event(conn,person_id=person_id,domain_code="contacts",record_table_name="person_contacts",record_id=person_id,event_type="PPR_CONTACTS_HR_CORRECTED",actor_id=str(user["user_id"]),event_payload={"section":"contacts","action":"upsert","before":dict(before) if before else None,"after":after,"reason":body.comment,"comment":body.comment,"actor_user_id":int(user["user_id"]),"command_id":body.command_id,"correlation_id":body.correlation_id})
     return {"person_id":person_id,**after,"version":row["version"],"updated_at":row["updated_at"]}
 
 @router.put("/foreign-languages")

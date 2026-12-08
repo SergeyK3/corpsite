@@ -33,10 +33,17 @@ def save_categories(conn: Connection, *, person_id: int, employee_id: int, expec
         if valid_until:
             try: date.fromisoformat(valid_until)
             except ValueError: raise ValueError("valid_until must be a complete ISO date")
+        document_basis=str(row.get("document_basis") or (old.get("document_basis") if fingerprint else "") or "").strip()
+        document_number=str(row.get("document_number") or (old.get("document_number") if fingerprint else "") or "").strip()
+        document_date=str(row.get("document_date") or (old.get("document_date") if fingerprint else "") or "").strip()
+        if document_date:
+            try: date.fromisoformat(document_date)
+            except ValueError: raise ValueError("document_date must be a complete ISO date")
         provenance=dict(old.get("provenance") or {})
         provenance["override_origin"]="HR_CORRECTION"
         normalized.append({"specialty":specialty,"category":category,"assigned_at":assigned_at,
-                           "valid_until":valid_until,
+                           "valid_until":valid_until,"document_basis":document_basis,
+                           "document_number":document_number,"document_date":document_date,
                            "assigned_at_calculated":False,"review_status":"AUTO_READY","review_reason":None,
                            "provenance":provenance})
     profile["qualification_categories"]=normalized

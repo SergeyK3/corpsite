@@ -75,14 +75,14 @@ def normalize_qualification_category_entry(item: dict[str, Any]) -> dict[str, An
     provenance = item.get("provenance") if isinstance(item.get("provenance"), dict) else {}
     return {
         "specialty": str(item.get("specialty") or "").strip(),
-        "medical_specialty_id": int(item["medical_specialty_id"]) if str(item.get("medical_specialty_id") or "").isdigit() and int(item["medical_specialty_id"]) > 0 else None,
         "category": category,
         "assigned_at": str(item.get("assigned_at") or "").strip(),
-        "document_number": str(item.get("document_number") or "").strip(),
-        "document_date": str(item.get("document_date") or "").strip(),
         # An explicit expiry may be present in a canonical record. Never derive
         # it from the assignment date: category validity can vary by source.
         "valid_until": str(item.get("valid_until") or "").strip(),
+        "document_basis": str(item.get("document_basis") or "").strip(),
+        "document_number": str(item.get("document_number") or "").strip(),
+        "document_date": str(item.get("document_date") or "").strip(),
         "assigned_at_calculated": bool(item.get("assigned_at_calculated")),
         "review_status": str(item.get("review_status") or "REVIEW_REQUIRED").strip(),
         "review_reason": str(item.get("review_reason") or "").strip() or None,

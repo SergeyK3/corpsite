@@ -110,6 +110,11 @@ def split_training_fragments(raw: Any) -> list[str]:
     return [text_val]
 
 
+def is_composite_training_cell(raw: Any) -> bool:
+    """Whether a source cell contains more than one training record."""
+    return len(split_training_fragments(raw)) > 1
+
+
 @dataclass(frozen=True)
 class ParsedTrainingRecord:
     raw_fragment: str

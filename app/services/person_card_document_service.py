@@ -59,6 +59,35 @@ def attach(conn, request: dict, user: dict, prepared: dict) -> None:
          "preview_checksums": json.dumps(prepared["preview_checksums"]), "uploaded_by": int(user["user_id"])})
 
 
+def attach_direct(conn, person_id: int, section: str, record_id: int, user: dict, prepared: dict) -> dict:
+    """Link a verified file to an existing record without a review request."""
+    conn.execute(text("""UPDATE public.person_card_change_documents d SET is_current=false
+        FROM public.person_card_record_documents r
+        WHERE r.document_id=d.document_id AND r.person_id=:person_id AND r.section=:section
+          AND r.record_id=:record_id AND d.request_id IS NULL"""),
+        {"person_id": person_id, "section": section, "record_id": record_id})
+    conn.execute(text("""INSERT INTO public.person_card_change_documents
+        (document_id,request_id,person_id,section,document_type,record_id,approved_record_id,
+         original_name,mime_type,byte_size,storage_key,checksum_sha256,page_count,
+         preview_checksums,uploaded_by)
+        VALUES(:document_id,NULL,:person_id,:section,:document_type,:record_id,:record_id,
+               :original_name,:mime_type,:byte_size,:storage_key,:checksum_sha256,:page_count,
+               CAST(:preview_checksums AS jsonb),:uploaded_by)"""),
+        {**prepared, "person_id": person_id, "section": section, "record_id": record_id,
+         "preview_checksums": json.dumps(prepared["preview_checksums"]), "uploaded_by": int(user["user_id"])})
+    conn.execute(text("""INSERT INTO public.person_card_record_documents
+        (person_id,section,record_id,document_id,request_id)
+        VALUES(:person_id,:section,:record_id,:document_id,NULL)
+        ON CONFLICT (person_id,section,record_id) DO UPDATE SET
+          document_id=EXCLUDED.document_id,request_id=NULL"""),
+        {"person_id": person_id, "section": section, "record_id": record_id,
+         "document_id": prepared["document_id"]})
+    row = conn.execute(text("""SELECT uploaded_at FROM public.person_card_change_documents
+        WHERE document_id=:document_id"""), {"document_id": prepared["document_id"]}).one()
+    return {"document_id": prepared["document_id"], "uploaded_by": int(user["user_id"]),
+            "uploaded_at": row.uploaded_at}
+
+
 def detach_request_file(conn, request_id: UUID) -> None:
     """Remove the request's current attachment while retaining all file audit rows."""
     conn.execute(text("""UPDATE public.person_card_change_documents SET is_current=false

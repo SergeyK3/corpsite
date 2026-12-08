@@ -303,6 +303,7 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
         HR_ENROLLMENT_MANAGER_CODE,
         PERSONNEL_EVENTS_READ,
         USER_ACCESS_ADMIN,
+        OPENAI_INTEGRATION_MANAGE,
         PPR_MIGRATION_STATUS_READ_PERMISSION,
         TECHNICAL_PERSONNEL_ORDER_CLEANUP,
         has_admin_permission,
@@ -321,7 +322,7 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
             "is_sysadmin_assistant": is_assistant(out), "is_privileged": False,
             "is_system_admin": False, "has_sysadmin_api": False,
             "has_personnel_admin": False, "has_personnel_card_edit": False,
-            "has_user_access_admin": False, "has_hr_governance": False,
+            "has_user_access_admin": False, "has_openai_integration_manage": False, "has_hr_governance": False,
             "has_hr_enrollment_manager": False, "can_hard_delete_employee": False,
             "has_personnel_files_review": False,
             "can_view_all_tasks": False, "has_personnel_events_read": True,
@@ -361,6 +362,9 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
         out["has_personnel_admin"] or has_admin_permission(uid, PERSONNEL_EVENTS_READ)
     )
     out["has_user_access_admin"] = has_admin_permission(uid, USER_ACCESS_ADMIN)
+    out["has_openai_integration_manage"] = (
+        out["has_sysadmin_api"] and has_admin_permission(uid, OPENAI_INTEGRATION_MANAGE)
+    )
     out["has_hr_governance"] = out["has_sysadmin_api"] or has_hr_governance_permission(uid)
     out["has_hr_enrollment_manager"] = has_admin_permission(uid, HR_ENROLLMENT_MANAGER_CODE)
     # File reviewers are distinct from technical administrators and assistants.

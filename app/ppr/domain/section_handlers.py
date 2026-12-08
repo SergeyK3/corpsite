@@ -184,7 +184,8 @@ def handle_add_education_record(
         completed_at=command.completed_at,
         diploma_number=command.diploma_number,
         document_date=command.document_date,
-        metadata=dict(command.metadata) if command.metadata is not None else None,
+        metadata={**dict(command.metadata or {}), "education_level": command.education_level,
+                  "education_document": command.education_document},
     )
     _assert_no_duplicate_education(uow, person_id=command.person_id, candidate=candidate)
     mutations = uow.section_mutations()
@@ -218,7 +219,9 @@ def handle_update_education_record(
         completed_at=command.completed_at if command.completed_at is not None else current.completed_at,
         diploma_number=command.diploma_number if command.diploma_number is not None else current.diploma_number,
         document_date=command.document_date if command.document_date is not None else current.document_date,
-        metadata=dict(command.metadata) if command.metadata is not None else current.metadata,
+        metadata={**dict(command.metadata if command.metadata is not None else current.metadata or {}),
+                  "education_level": command.education_level if command.education_level is not None else (current.metadata or {}).get("education_level"),
+                  "education_document": command.education_document if command.education_document is not None else (current.metadata or {}).get("education_document")},
     )
     _require_education_kind(uow, updated.education_kind, current.education_kind)
 
@@ -264,6 +267,15 @@ def handle_supersede_education_record(
     if command.replacement.person_id != command.person_id:
         raise SectionValidationError("replacement.person_id must match supersede person_id")
 
+    inherited_metadata = dict(current.metadata or {})
+    inherited_metadata.update(command.replacement.metadata or {})
+    date_quality = dict(inherited_metadata.get("date_quality") or {})
+    for field in ("started_at", "completed_at"):
+        if getattr(command.replacement, field) != getattr(current, field):
+            date_quality.pop(field, None)
+    inherited_metadata["date_quality"] = date_quality
+    if command.replacement.education_kind != current.education_kind:
+        inherited_metadata["source_kind_unset"] = False
     replacement = EducationRecord(
         person_id=command.replacement.person_id,
         education_kind=command.replacement.education_kind,
@@ -276,7 +288,9 @@ def handle_supersede_education_record(
         completed_at=command.replacement.completed_at,
         diploma_number=command.replacement.diploma_number,
         document_date=command.replacement.document_date,
-        metadata=dict(command.replacement.metadata) if command.replacement.metadata is not None else None,
+        metadata={**inherited_metadata,
+                  "education_level": command.replacement.education_level,
+                  "education_document": command.replacement.education_document},
     )
     _require_education_kind(uow, replacement.education_kind, current.education_kind)
     _require_non_empty(replacement.education_kind, "education_kind")
