@@ -20,7 +20,7 @@ export const PERSONNEL_ORDER_GROUPS = [
 export type PersonnelOrderGroupId = (typeof PERSONNEL_ORDER_GROUPS)[number]["id"];
 
 // Display grouping only. These are the existing creation codes, not new actions.
-export const PERSONNEL_ORDER_TYPE_GROUP: Record<PersonnelOrderCreateType, PersonnelOrderGroupId> = {
+export const PERSONNEL_ORDER_TYPE_GROUP: Record<PersonnelOrderCreateType | "MATERIAL_ASSISTANCE", PersonnelOrderGroupId> = {
   PERSONAL_DATA_CHANGE: "record_changes",
   EDUCATION_INFORMATION_CHANGE: "record_changes",
   SERVICE_LENGTH_CHANGE: "record_changes",
@@ -30,6 +30,7 @@ export const PERSONNEL_ORDER_TYPE_GROUP: Record<PersonnelOrderCreateType, Person
   TERMINATION: "employment",
   CONCURRENT_DUTY_START: "concurrent_pay",
   CONCURRENT_DUTY_END: "concurrent_pay",
+  MATERIAL_ASSISTANCE: "concurrent_pay",
   RETURN_FROM_CHILDCARE_LEAVE: "parenthood",
   "LEAVE.ANNUAL.RECALL": "annual",
   "LEAVE.ANNUAL.GRANT": "annual",

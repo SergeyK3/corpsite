@@ -29,6 +29,7 @@ import EmployeeAssignmentCorrectionDrawer, {
 } from "./EmployeeAssignmentCorrectionDrawer";
 import ImportNormalizedRecordDrawer from "./ImportNormalizedRecordDrawer";
 import EmployeeAssignmentChangeForm from "./EmployeeAssignmentChangeForm";
+import CurrentAssignmentsTable, { type CurrentAssignmentRow } from "@/app/components/CurrentAssignmentsTable";
 
 type Props = {
   employeeId: string;
@@ -37,15 +38,6 @@ type Props = {
   refreshToken?: number;
   onAssignmentChanged?: () => void;
 };
-
-function SummaryField({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <div className="text-xs text-zinc-500">{label}</div>
-      <div className="mt-0.5 text-sm font-medium text-zinc-900 dark:text-zinc-50">{value || "—"}</div>
-    </div>
-  );
-}
 
 function enrollmentStatusLabel(enrolled: boolean, active: boolean): string {
   if (!enrolled) return "Не зачислен";
@@ -94,6 +86,7 @@ export default function EmployeeOperationalAssignmentSection({
   const [error, setError] = React.useState<string | null>(null);
   const [details, setDetails] = React.useState<EmployeeDetails | null>(null);
   const [groupName, setGroupName] = React.useState("—");
+  const [groupsByUnit, setGroupsByUnit] = React.useState<Record<number, string>>({});
 
   const [correctionOpen, setCorrectionOpen] = React.useState(false);
   const [correctionSaving, setCorrectionSaving] = React.useState(false);
@@ -117,7 +110,7 @@ export default function EmployeeOperationalAssignmentSection({
     setError(null);
     try {
       const [employee, groups, tree] = await Promise.all([
-        getEmployee(employeeId),
+        getEmployee(employeeId, true),
         fetchDepartmentGroups(),
         getOrgUnitsTree({ include_inactive: false }),
       ]);
@@ -133,9 +126,17 @@ export default function EmployeeOperationalAssignmentSection({
           ? groups.find((g) => g.group_id === groupId)?.group_name?.trim() || "—"
           : "—";
       setGroupName(groupLabel);
+      const labels: Record<number, string> = {};
+      for (const assignment of employee.assignments ?? []) {
+        const id = Number(assignment.org_unit_id);
+        const foundGroupId = findOrgGroupIdForUnit(tree.items ?? [], id);
+        labels[id] = groups.find((g) => g.group_id === foundGroupId)?.group_name?.trim() || "—";
+      }
+      setGroupsByUnit(labels);
     } catch (e) {
       setDetails(null);
       setGroupName("—");
+      setGroupsByUnit({});
       setError(mapApiErrorToMessage(e));
     } finally {
       setLoading(false);
@@ -148,6 +149,28 @@ export default function EmployeeOperationalAssignmentSection({
 
   const enrolled = isOperationallyEnrolled(details);
   const active = isActiveEmployee(details);
+  const assignmentRows: CurrentAssignmentRow[] = (details?.assignments ?? []).map((assignment) => {
+    const orderMatch = /^hire:order:(\d+):item:\d+$/.exec(assignment.assignment_key || "");
+    return {
+      assignment_id: assignment.assignment_id,
+      department_group_name: groupsByUnit[assignment.org_unit_id] || "—",
+      org_unit_name: assignment.org_unit?.name || "—",
+      position_name: assignment.position?.name || "—",
+      employment_type: assignment.employment_type,
+      operational_status: active ? "active" : "inactive",
+      employment_rate: Number(assignment.rate),
+      start_date: assignment.start_date,
+      order_id: orderMatch ? Number(orderMatch[1]) : null,
+    };
+  });
+  if (!assignmentRows.length && enrolled) assignmentRows.push({
+    department_group_name: groupName,
+    org_unit_name: employeeOrgUnitLabel(details),
+    position_name: employeePositionLabel(details),
+    employment_type: details?.type_name || null,
+    operational_status: active ? "active" : "inactive",
+    employment_rate: details?.rate == null ? null : Number(details.rate),
+  });
 
   async function handleOpenEnrollDrawer() {
     if (!batchId) {
@@ -253,16 +276,13 @@ export default function EmployeeOperationalAssignmentSection({
 
   return (
     <>
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <SummaryField label="Группа отделений" value={groupName} />
-        <SummaryField label="Отделение" value={employeeOrgUnitLabel(details)} />
-        <SummaryField label="Кадровая должность" value={employeePositionLabel(details)} />
-        <SummaryField label="Тип" value={`${details?.type_name || "Не указан"} · ${details?.type_source === "manual" ? "Указан вручную" : "Из должности"}`} />
-        <SummaryField
-          label="Статус зачисления в Operational Directory"
-          value={enrollmentStatusLabel(enrolled, active)}
-        />
-      </div>
+      <CurrentAssignmentsTable role="hr" testId="employee-assignment-fields" rows={assignmentRows}
+        legacyAction={enrolled ? <><button type="button" data-testid="assignment-correction-open"
+          className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+          onClick={handleOpenCorrection}>Изменить</button>
+          <EmployeeAssignmentChangeForm employeeId={employeeId} details={details} onChanged={async () => {
+            onAssignmentChanged?.(); await loadAssignment();
+          }} /></> : undefined} />
 
       {!enrolled ? (
         <div className="mt-4 rounded-lg border border-amber-200/80 bg-amber-50/60 px-3 py-2.5 text-sm text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-100">
@@ -275,26 +295,6 @@ export default function EmployeeOperationalAssignmentSection({
       ) : null}
 
       <div className="mt-4 flex flex-wrap gap-2">
-        {enrolled ? (
-          <EmployeeAssignmentChangeForm
-            employeeId={employeeId}
-            details={details}
-            onChanged={async () => {
-              onAssignmentChanged?.();
-              await loadAssignment();
-            }}
-          />
-        ) : null}
-        {enrolled ? (
-          <button
-            type="button"
-            onClick={handleOpenCorrection}
-            data-testid="assignment-correction-open"
-            className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-          >
-            Исправить ошибку в назначении
-          </button>
-        ) : null}
         {!enrolled ? (
           <button
             type="button"

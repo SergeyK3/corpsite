@@ -18,6 +18,7 @@ import UserLinkageReviewTab from "./tabs/UserLinkageReviewTab";
 import UsersTab from "./tabs/UsersTab";
 import VisibilityTab from "./tabs/VisibilityTab";
 import HireApprovalRolloutTab from "./tabs/HireApprovalRolloutTab";
+import MemoDiagnosticsTab from "./tabs/MemoDiagnosticsTab";
 import TelegramStatusPanel from "./TelegramStatusPanel";
 import PersonnelOrderQualityControlPanel from "./PersonnelOrderQualityControlPanel";
 import DataCleanupCenter from "../data-cleanup/_components/DataCleanupCenter";
@@ -32,7 +33,8 @@ type MainTab =
   | "user-linkage-review"
   | "quality-control"
   | "data-cleanup"
-  | "hire-approval-rollout";
+  | "hire-approval-rollout"
+  | "memo-diagnostics";
 
 const TABS: { id: MainTab; label: string }[] = [
   { id: "users", label: "Пользователи" },
@@ -89,6 +91,7 @@ export default function SystemAdminClient() {
         {canSeeTestPersonnelAdmin(me) ? <button type="button" onClick={() => setActiveTab("data-cleanup")} className={tabButtonClass(activeTab === "data-cleanup")}>Очистка данных</button> : null}
         {me?.is_system_admin ? <button type="button" onClick={() => setActiveTab("quality-control")} className={tabButtonClass(activeTab === "quality-control")} aria-current={activeTab === "quality-control" ? "page" : undefined}>Контроль качества приказов</button> : null}
         {canManageHireRollout ? <button type="button" onClick={() => setActiveTab("hire-approval-rollout")} className={tabButtonClass(activeTab === "hire-approval-rollout")} aria-current={activeTab === "hire-approval-rollout" ? "page" : undefined}>Внедрение электронного согласования</button> : null}
+        {me?.is_system_admin ? <button type="button" onClick={() => setActiveTab("memo-diagnostics")} className={tabButtonClass(activeTab === "memo-diagnostics")} aria-current={activeTab === "memo-diagnostics" ? "page" : undefined}>Диагностика записок</button> : null}
       </nav>
 
       <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-950">
@@ -101,6 +104,7 @@ export default function SystemAdminClient() {
         {activeTab === "audit" ? <AuditTab /> : null}
         {activeTab === "quality-control" ? <PersonnelOrderQualityControlPanel /> : null}
         {activeTab === "hire-approval-rollout" && canManageHireRollout ? <HireApprovalRolloutTab /> : null}
+        {activeTab === "memo-diagnostics" && me?.is_system_admin ? <MemoDiagnosticsTab /> : null}
         {activeTab === "data-cleanup" ? <DataCleanupCenter /> : null}
       </div>
     </div>

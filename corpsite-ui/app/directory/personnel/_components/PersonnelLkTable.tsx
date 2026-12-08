@@ -25,8 +25,7 @@ type Props = {
   allPageEmployeesSelected?: boolean;
   somePageEmployeesSelected?: boolean;
   canManageTestEmployees?: boolean;
-  onDeleteTestEmployee?: (employeeId: number, fullName: string) => void;
-  onMarkTestEmployee?: (employeeId: number, fullName: string) => void;
+  onOpenTestEmployeeCleanup?: (employeeId: number, fullName: string, isTestMarked: boolean) => void;
 };
 
 const actionClass =
@@ -44,8 +43,7 @@ export default function PersonnelLkTable({
   allPageEmployeesSelected = false,
   somePageEmployeesSelected = false,
   canManageTestEmployees = false,
-  onDeleteTestEmployee,
-  onMarkTestEmployee,
+  onOpenTestEmployeeCleanup,
 }: Props) {
   const [pdfLoadingId, setPdfLoadingId] = React.useState<number | null>(null);
   const [pdfError, setPdfError] = React.useState<{ applicationId: number; message: string } | null>(null);
@@ -183,17 +181,12 @@ export default function PersonnelLkTable({
                           Открыть
                         </Link>
                         {canManageTestEmployees && employeeId != null ? (
-                          item.is_test_marked ? <button
+                          <button
                             type="button"
-                            onClick={() => onDeleteTestEmployee?.(employeeId, item.fio || "")}
-                            className="rounded-md bg-red-700 px-2.5 py-1 text-[12px] leading-4 text-white hover:bg-red-800"
-                            data-testid={`personnel-lk-delete-test-employee-${employeeId}`}
-                          >Удалить</button> : <button
-                            type="button"
-                            onClick={() => onMarkTestEmployee?.(employeeId, item.fio || "")}
+                            onClick={() => onOpenTestEmployeeCleanup?.(employeeId, item.fio || "", item.is_test_marked === true)}
                             className={actionClass}
-                            data-testid={`personnel-lk-mark-test-employee-${employeeId}`}
-                          >Отметить тестовым</button>
+                            data-testid={`personnel-lk-test-cleanup-${employeeId}`}
+                          >Удалить тестовые данные</button>
                         ) : null}
                         {personPdfError?.personId === item.person_id ? <p className="basis-full text-xs text-red-600" role="alert" data-testid={`personnel-lk-pdf-person-error-${item.person_id}`}>{personPdfError.message}</p> : null}
                         </div>

@@ -27,6 +27,7 @@ import {
   isWritablePersonnelOrder,
   isPersonnelOrderApplied,
   mapPersonnelOrdersApiError,
+  PersonnelOrderLinkedApplicationDeleteError,
   PersonnelOrderDuplicateError,
   personnelOrderDuplicateMessage,
   personnelOrderTypeLabel,
@@ -118,25 +119,35 @@ function journalOrImportSourceTitle(storage: unknown): { title: string; locale: 
   };
 }
 
-function DraftDeletionPanel({ orderId, onDeleted }: { orderId: number; onDeleted: () => void }) {
+function deletionApplicationLink(cause: unknown, sourceApplicationId?: number | null): { href: string; id: number } | null {
+  const serverUrl = cause instanceof PersonnelOrderLinkedApplicationDeleteError ? cause.applicationUrl : null;
+  const match = serverUrl?.match(/^\/profile\/orders\?visa_application_id=(\d+)$/);
+  if (match) return { href: serverUrl!, id: Number(match[1]) };
+  return sourceApplicationId ? { href: `/profile/orders?visa_application_id=${sourceApplicationId}`, id: sourceApplicationId } : null;
+}
+
+function DraftDeletionPanel({ orderId, sourceApplicationId, onDeleted }: { orderId: number; sourceApplicationId?: number | null; onDeleted: () => void }) {
   const [preview, setPreview] = React.useState<{ can_delete: boolean; planned_deletions: Array<{ table: string; count: number }>; retained: string[]; blocking_dependencies: Array<{ table: string; count: number }>; confirmation_phrase: string } | null>(null);
   const [reason, setReason] = React.useState("");
   const [phrase, setPhrase] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
-  async function loadPreview() { setError(null); try { setPreview(await getPersonnelOrderDraftDeletionPreview(orderId)); } catch { setError("Не удалось подготовить безопасный предварительный просмотр удаления."); } }
-  async function remove() { if (!preview) return; setError(null); try { await deletePersonnelOrderDraft(orderId, { reason, confirmation_phrase: phrase }); onDeleted(); } catch { setError("Черновик не удалён: повторно проверьте зависимости и подтверждение."); } }
-  return <section data-testid="personnel-order-draft-delete" className="rounded-lg border border-red-200 p-3 dark:border-red-900/60"><h3 className="font-semibold">Удалить черновик</h3><p className="mt-1 text-sm text-zinc-500">Удаление доступно только после read-only проверки зависимостей.</p>{!preview ? <button type="button" className="mt-3 rounded border border-red-300 px-3 py-1.5 text-sm" onClick={() => void loadPreview()}>Проверить удаление</button> : <div className="mt-3 space-y-3"><p className="text-sm">Будет удалено: {preview.planned_deletions.map((entry) => `${entry.table} (${entry.count})`).join(", ") || "—"}</p><p className="text-sm">Сохранится: {preview.retained.join(", ")}</p>{preview.blocking_dependencies.length ? <p role="alert" className="text-sm text-red-700">Блокеры: {preview.blocking_dependencies.map((entry) => `${entry.table} (${entry.count})`).join(", ")}</p> : null}{preview.can_delete ? <><label className="block text-sm">Причина<textarea value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1 block w-full rounded border p-2" /></label><label className="block text-sm">Введите: {preview.confirmation_phrase}<input value={phrase} onChange={(event) => setPhrase(event.target.value)} className="mt-1 block w-full rounded border p-2" /></label><button type="button" disabled={!reason.trim() || phrase !== preview.confirmation_phrase} className="rounded bg-red-700 px-3 py-1.5 text-sm text-white disabled:opacity-50" onClick={() => void remove()}>Удалить черновик</button></> : null}</div>}{error ? <p role="alert" className="mt-2 text-sm text-red-700">{error}</p> : null}</section>;
+  const [errorLink, setErrorLink] = React.useState<{ href: string; id: number } | null>(null);
+  async function loadPreview() { setError(null); setErrorLink(null); try { setPreview(await getPersonnelOrderDraftDeletionPreview(orderId)); } catch (cause) { setError(mapPersonnelOrdersApiError(cause, "Не удалось подготовить проверку удаления.")); setErrorLink(deletionApplicationLink(cause, sourceApplicationId)); } }
+  async function remove() { if (!preview) return; setError(null); setErrorLink(null); try { await deletePersonnelOrderDraft(orderId, { reason, confirmation_phrase: phrase }); onDeleted(); } catch (cause) { setError(mapPersonnelOrdersApiError(cause, "Черновик не удалён.")); setErrorLink(deletionApplicationLink(cause, sourceApplicationId)); } }
+  return <section data-testid="personnel-order-draft-delete" className="rounded-lg border border-red-200 p-3 dark:border-red-900/60"><h3 className="font-semibold">Удалить черновик</h3><p className="mt-1 text-sm text-zinc-500">Удаление доступно только после проверки зависимостей.</p>{!preview ? <button type="button" className="mt-3 rounded border border-red-300 px-3 py-1.5 text-sm" onClick={() => void loadPreview()}>Проверить удаление</button> : <div className="mt-3 space-y-3"><p className="text-sm">Будет удалён приказ; связанные записи сохранятся.</p>{preview.blocking_dependencies.length ? <p role="alert" className="text-sm text-red-700">Удаление заблокировано связанными записями.</p> : null}{preview.can_delete ? <><label className="block text-sm">Причина<textarea value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1 block w-full rounded border p-2" /></label><label className="block text-sm">Введите: {preview.confirmation_phrase}<input value={phrase} onChange={(event) => setPhrase(event.target.value)} className="mt-1 block w-full rounded border p-2" /></label><button type="button" disabled={!reason.trim() || phrase !== preview.confirmation_phrase} className="rounded bg-red-700 px-3 py-1.5 text-sm text-white disabled:opacity-50" onClick={() => void remove()}>Удалить черновик</button></> : null}</div>}{error ? <p role="alert" className="mt-2 text-sm text-red-700">{error} {errorLink ? <a className="underline" href={errorLink.href}>Открыть заявление №{errorLink.id}</a> : null}</p> : null}</section>;
 }
 
-function HrHeadDeletionPanel({ orderId, orderNumber, onDeleted }: { orderId: number; orderNumber: string | null | undefined; onDeleted: () => void }) {
+function HrHeadDeletionPanel({ orderId, orderNumber, sourceApplicationId, onDeleted }: { orderId: number; orderNumber: string | null | undefined; sourceApplicationId?: number | null; onDeleted: () => void }) {
   const [error, setError] = React.useState<string | null>(null);
+  const [errorLink, setErrorLink] = React.useState<{ href: string; id: number } | null>(null);
   async function remove() {
     if (!window.confirm(`Удалить приказ ${orderNumber || `#${orderId}`}?`)) return;
     setError(null);
+    setErrorLink(null);
     try { await deletePersonnelOrderAsHrHead(orderId); onDeleted(); }
-    catch { setError("Не удалось удалить приказ из рабочего контура."); }
+    catch (cause) { setError(mapPersonnelOrdersApiError(cause, "Не удалось удалить приказ из рабочего контура.")); setErrorLink(deletionApplicationLink(cause, sourceApplicationId)); }
   }
-  return <div data-testid="personnel-order-hr-head-delete" className="shrink-0"><button type="button" className="rounded bg-red-700 px-3 py-1.5 text-sm text-white" onClick={() => void remove()}>Удалить</button>{error ? <p role="alert" className="mt-2 text-sm text-red-700">{error}</p> : null}</div>;
+  return <div data-testid="personnel-order-hr-head-delete" className="shrink-0"><button type="button" className="rounded bg-red-700 px-3 py-1.5 text-sm text-white" onClick={() => void remove()}>Удалить</button>{error ? <p role="alert" className="mt-2 text-sm text-red-700">{error} {errorLink ? <a className="underline" href={errorLink.href}>Открыть заявление №{errorLink.id}</a> : null}</p> : null}</div>;
 }
 
 function PersonnelOrderAcknowledgements({ detail, onChanged }: { detail: PersonnelOrderDetailResponse; onChanged: (next: PersonnelOrderDetailResponse) => void }) {
@@ -569,6 +580,9 @@ export default function PersonnelOrderDetailDrawer({
   const editable = order ? isWritablePersonnelOrder(order.status, order.is_archived) : false;
   const isHrHead = ["ADMIN", "HR_HEAD"].includes(String(me?.role_code || "").trim().toUpperCase());
   const journalSource = journalOrImportSourceTitle(order?.storage_json);
+  const sourceApplication = order?.storage_json?.source_application;
+  const sourceApplicationId = sourceApplication && typeof sourceApplication === "object"
+    ? Number((sourceApplication as Record<string, unknown>).application_id) : NaN;
   const sourceTitle = journalSource.title;
   const currentTitle = editorial?.order_blocks.find((block) => block.block_type === "title" && block.locale === orderLanguage)?.effective_text?.trim() || order?.source_title?.trim() || "—";
   const documentAvailable = personnelOrderDocumentAvailable(detail, orderLanguage, editorial);
@@ -696,6 +710,9 @@ export default function PersonnelOrderDetailDrawer({
 
           {order ? (
             <div hidden={activeTab !== "data"}>
+              {Number.isInteger(sourceApplicationId) && sourceApplicationId > 0 ? <p className="mb-4 rounded border border-blue-200 bg-blue-50 p-3 text-sm" data-testid="personnel-order-source-application">
+                Основание: {order.basis_summary || `Заявление №${sourceApplicationId}`} · <a className="text-blue-700 underline" href={`/profile/orders?visa_application_id=${sourceApplicationId}`}>Открыть заявление №{sourceApplicationId}</a>
+              </p> : null}
               {order.order_type_code === "HIRE" ? <ElectronicHireVisaPanel orderId={order.order_id} /> : null}
               {documentReview ? <section data-testid="personnel-order-document-review">
                 <h3 className="mb-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Проверка документа</h3>
@@ -715,8 +732,8 @@ export default function PersonnelOrderDetailDrawer({
                   onChanged={handleChanged}
                   onToast={(message, kind = "success") => setToast({ message, kind })}
                 />
-                <div className="mt-3 flex flex-wrap items-start gap-2">{editable ? <button type="button" data-testid="personnel-order-open-header-editor" onClick={() => { setActiveTab("data"); window.requestAnimationFrame(() => { const editor = headerEditorRef.current; if (!editor) return; if (typeof editor.scrollIntoView === "function") editor.scrollIntoView({ block: "start", behavior: "smooth" }); editor.querySelector<HTMLInputElement>("input:not([disabled])")?.focus(); }); }} className="rounded border border-blue-300 px-3 py-1.5 text-sm text-blue-800">Редактировать</button> : null}{isHrHead ? <HrHeadDeletionPanel orderId={order.order_id} orderNumber={order.order_number} onDeleted={() => { onChanged?.(detail); onClose(); }} /> : null}</div>
-                {editable && !isHrHead && (!me?.is_sysadmin_assistant || order.created_by === me.user_id) ? <DraftDeletionPanel orderId={order.order_id} onDeleted={() => { onChanged?.(detail); onClose(); }} /> : null}
+                <div className="mt-3 flex flex-wrap items-start gap-2">{editable ? <button type="button" data-testid="personnel-order-open-header-editor" onClick={() => { setActiveTab("data"); window.requestAnimationFrame(() => { const editor = headerEditorRef.current; if (!editor) return; if (typeof editor.scrollIntoView === "function") editor.scrollIntoView({ block: "start", behavior: "smooth" }); editor.querySelector<HTMLInputElement>("input:not([disabled])")?.focus(); }); }} className="rounded border border-blue-300 px-3 py-1.5 text-sm text-blue-800">Редактировать</button> : null}{isHrHead ? <HrHeadDeletionPanel orderId={order.order_id} orderNumber={order.order_number} sourceApplicationId={Number.isInteger(sourceApplicationId) ? sourceApplicationId : null} onDeleted={() => { onChanged?.(detail); onClose(); }} /> : null}</div>
+                {editable && !isHrHead && (!me?.is_sysadmin_assistant || order.created_by === me.user_id) ? <DraftDeletionPanel orderId={order.order_id} sourceApplicationId={Number.isInteger(sourceApplicationId) ? sourceApplicationId : null} onDeleted={() => { onChanged?.(detail); onClose(); }} /> : null}
               </section>
 
               <section ref={headerEditorRef} data-testid="personnel-order-header-editor-section">

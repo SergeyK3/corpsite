@@ -9,6 +9,9 @@ vi.mock("../_lib/adminOrgUnitsApi.client", async (importOriginal) => {
     ...actual,
     fetchAdminOrgUnits: vi.fn(),
     fetchAdminOrgUnitDependencies: vi.fn(),
+    fetchUnitCurator: vi.fn(),
+    fetchCuratorCandidates: vi.fn(),
+    saveUnitCurator: vi.fn(),
     createAdminOrgUnit: vi.fn(),
     updateAdminOrgUnit: vi.fn(),
     deleteAdminOrgUnit: vi.fn(),
@@ -35,6 +38,9 @@ import {
   deleteAdminOrgUnit,
   fetchAdminOrgUnitDependencies,
   fetchAdminOrgUnits,
+  fetchUnitCurator,
+  fetchCuratorCandidates,
+  saveUnitCurator,
   mapAdminOrgUnitsApiError,
   SINGLE_ROOT_INVARIANT_MESSAGE,
   updateAdminOrgUnit,
@@ -42,6 +48,9 @@ import {
 
 const mockedList = vi.mocked(fetchAdminOrgUnits);
 const mockedDeps = vi.mocked(fetchAdminOrgUnitDependencies);
+const mockedCurator = vi.mocked(fetchUnitCurator);
+const mockedCuratorCandidates = vi.mocked(fetchCuratorCandidates);
+const mockedSaveCurator = vi.mocked(saveUnitCurator);
 const mockedCreate = vi.mocked(createAdminOrgUnit);
 const mockedUpdate = vi.mocked(updateAdminOrgUnit);
 const mockedDelete = vi.mocked(deleteAdminOrgUnit);
@@ -122,6 +131,9 @@ describe("OrgUnitsAdminClient", () => {
     unit202Active = false;
     mockedList.mockImplementation(async (params) => listForParams(params ?? {}));
     mockedDeps.mockResolvedValue({ can_delete: true, dependencies: {} });
+    mockedCurator.mockImplementation(async (unitId) => ({ unit_id: unitId, unit_name: "Тестовое подразделение", on_date: "2026-12-03", current: null, ambiguous: false, history: [] }));
+    mockedCuratorCandidates.mockResolvedValue({ items: [{ user_id: 7, employee_id: 8, full_name: "Заместитель Тестовый", job_code: "DEP_MED", position_name: "Заместитель директора" }] });
+    mockedSaveCurator.mockImplementation(async (unitId, payload) => ({ unit_id: unitId, unit_name: "Тестовое подразделение", on_date: payload.date_from, current: payload.curator_user_id ? { manager_id: 1, unit_id: unitId, user_id: payload.curator_user_id, curator_name: "Заместитель Тестовый", date_from: payload.date_from, date_to: payload.date_to, is_active: true } : null, ambiguous: false, history: [] }));
     mockedCreate.mockResolvedValue({ item: { ...sampleUnits[0], unit_id: 303 } });
     mockedUpdate.mockResolvedValue({ item: { ...sampleUnits[0], name: "Обновлено" } });
     mockedDelete.mockResolvedValue({ ok: true, unit_id: 101 });

@@ -15,16 +15,17 @@ export default function WorkspaceProgressTimeline({ steps }: Props) {
   return (
     <section className="rounded-xl border p-4 dark:border-zinc-800" data-testid="workspace-progress-timeline">
       <h3 className="mb-3 text-sm font-semibold">Ход обработки</h3>
-      <ol className="flex flex-wrap gap-2">
+      <ol className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
         {steps.map((step, index) => (
           <li
             key={step.id}
-            className={`rounded-lg border px-3 py-2 text-xs font-medium ${STATE_CLASS[step.state]}`}
+            className={`min-w-0 rounded-lg border px-3 py-2 text-xs font-medium break-words ${STATE_CLASS[step.state]}`}
             data-testid={`workspace-timeline-step-${step.id}`}
             data-state={step.state}
           >
             <span className="mr-1 text-[10px] opacity-60">{index + 1}.</span>
             {step.label}
+            {step.state === "future" && <span className="ml-1 text-[10px] font-normal">· позже</span>}
           </li>
         ))}
       </ol>

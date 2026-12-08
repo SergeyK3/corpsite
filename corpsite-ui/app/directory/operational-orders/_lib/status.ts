@@ -1,4 +1,5 @@
 const WORKSPACE_STAGE_LABELS: Record<string, string> = {
+  DRAFT: "Черновик",
   SUBMITTED: "Передан",
   ACCEPTED: "Принят",
   INTAKE_REVIEW: "Проверка приёма",
@@ -17,6 +18,7 @@ const DOCUMENT_STATUS_LABELS: Record<string, string> = {
   READY_FOR_SIGNATURE: "Готов к подписи",
   SIGNED: "Подписан",
   REGISTERED: "Зарегистрирован",
+  PUBLISHED: "Опубликован",
   VOIDED: "Аннулирован",
 };
 
@@ -179,4 +181,8 @@ export const WORKSPACE_STAGE_FILTER_OPTIONS = Object.entries(WORKSPACE_STAGE_LAB
 export const DOCUMENT_STATUS_FILTER_OPTIONS = [
   { value: "CREATED", label: documentStatusLabel("CREATED") },
   { value: "READY_FOR_SIGNATURE", label: documentStatusLabel("READY_FOR_SIGNATURE") },
+  { value: "SIGNED", label: documentStatusLabel("SIGNED") },
+  { value: "REGISTERED", label: documentStatusLabel("REGISTERED") },
+  { value: "PUBLISHED", label: documentStatusLabel("PUBLISHED") },
+  { value: "VOIDED", label: documentStatusLabel("VOIDED") },
 ];

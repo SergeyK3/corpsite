@@ -215,6 +215,9 @@ export default function EmployeesPageClient(props: Props) {
 
   const [employeeRefreshToken, setEmployeeRefreshToken] = React.useState(0);
   const me = useCurrentUser();
+  const canManualCreate = !readOnly || (
+    isStaffRoute && me?.is_privileged === true && me?.is_sysadmin_assistant !== true
+  );
   const [deletingEmployeeId, setDeletingEmployeeId] = React.useState<string | null>(null);
   const [testCleanupDialog, setTestCleanupDialog] = React.useState<{
     employeeId: number; fullName: string; mode: "mark" | "delete";
@@ -540,6 +543,18 @@ export default function EmployeesPageClient(props: Props) {
     }
   }
 
+  function handleNameCorrectionSaved(fullName: string) {
+    const employeeId = String(statusCorrectionEmployee?.id ?? "").trim();
+    if (!employeeId) return;
+    setStatusCorrectionEmployee((current) => current ? { ...current, fio: fullName } : null);
+    setData((current) => ({
+      ...current,
+      items: current.items.map((item) => String(item.id ?? "") === employeeId
+        ? { ...item, fio: fullName } : item),
+    }));
+    void loadItems();
+  }
+
   async function handlePositionCorrection(values: { expected_assignment_id: number; expected_position_id: number; position_id: number; reason: string }) {
     const employeeId = String(statusCorrectionEmployee?.id ?? "").trim();
     if (!employeeId) return;
@@ -694,16 +709,6 @@ export default function EmployeesPageClient(props: Props) {
               </select>
 
               {isStaffRoute ? (
-                <button
-                  type="button"
-                  onClick={() => setControlListDialogOpen(true)}
-                  className="h-9 shrink-0 rounded-lg border border-zinc-300 bg-white px-3 text-[13px] font-medium text-zinc-900 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50 dark:hover:bg-zinc-900"
-                >
-                  + Из контр. списка
-                </button>
-              ) : null}
-
-              {isStaffRoute ? (
                 <Link
                   href="/directory/personnel/applicants"
                   className="flex h-9 items-center rounded-lg border border-sky-300 bg-sky-50 px-3 text-[13px] text-sky-900 transition hover:bg-sky-100 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200"
@@ -721,7 +726,7 @@ export default function EmployeesPageClient(props: Props) {
                 Обновить
               </button>
 
-              {!readOnly ? (
+              {!isStaffRoute && canManualCreate ? (
                 <button
                   type="button"
                   onClick={handleOpenCreateDrawer}
@@ -762,6 +767,19 @@ export default function EmployeesPageClient(props: Props) {
             {exportMessage ? <p role="status" className="mb-3 text-sm">{exportMessage}</p> : null}
             {cleanupMessage ? <p role="status" className="mb-3 text-sm text-emerald-700">{cleanupMessage}</p> : null}
 
+            {isStaffRoute ? <div className="mb-3 flex flex-wrap items-center gap-2">
+              {canManualCreate ? <button
+                type="button"
+                onClick={handleOpenCreateDrawer}
+                className="rounded-lg border border-lime-400 bg-lime-200 px-4 py-2 text-sm font-semibold text-lime-950 transition hover:bg-lime-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-500 dark:border-lime-500 dark:bg-lime-700 dark:text-white dark:hover:bg-lime-600"
+              >Добавить сотрудника</button> : null}
+              <button
+                type="button"
+                onClick={() => setControlListDialogOpen(true)}
+                className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-900 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50 dark:hover:bg-zinc-900"
+              >Из контрольного списка</button>
+            </div> : null}
+
             <EmployeesTable
               items={data.items}
               total={data.total}
@@ -778,6 +796,7 @@ export default function EmployeesPageClient(props: Props) {
               deletingEmployeeId={deletingEmployeeId}
               onDeleteEmployee={showStaffAdminDelete ? handleDeleteEmployee : undefined}
               onCorrectEmployeeStatus={canCorrectStaffStatus ? handleOpenStatusCorrection : undefined}
+              onFirstPrimaryAssignment={isStaffRoute && (me?.has_hr_enrollment_manager === true || me?.is_privileged === true) ? () => void loadItems() : undefined}
               sortable={false}
             />
           </div>
@@ -823,7 +842,7 @@ export default function EmployeesPageClient(props: Props) {
       /> : null}
       {cleanupResult ? <TestEmployeeCleanupResultDialog result={cleanupResult} onClose={() => setCleanupResult(null)} /> : null}
 
-      {!readOnly ? (
+      {canManualCreate ? (
         <EmployeeCreateDrawer
           open={createDrawerOpen}
           initialValues={createInitialValues}
@@ -849,6 +868,8 @@ export default function EmployeesPageClient(props: Props) {
       <EmployeeStatusCorrectionDrawer
         open={statusCorrectionEmployee != null}
         fullName={String(statusCorrectionEmployee?.fio ?? "").trim()}
+        nameCorrectionPersonId={me?.has_personnel_card_edit === true ? statusCorrectionEmployee?.person_id : null}
+        onNameSaved={me?.has_personnel_card_edit === true ? handleNameCorrectionSaved : undefined}
         currentStatus={String(statusCorrectionEmployee?.status ?? "active").toLowerCase() === "inactive" ? "not_working" : "working"}
         currentAssignmentId={statusCorrectionEmployee?.current_assignment_id ?? null}
         currentRate={statusCorrectionEmployee?.current_assignment_id == null || statusCorrectionEmployee.rate == null

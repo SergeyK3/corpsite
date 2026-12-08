@@ -90,13 +90,10 @@ export default function EmployeeCardOrdersSection({ employeeId }: Props) {
 
       {loading ? (
         <div className="text-sm text-zinc-500">Загрузка приказов…</div>
-      ) : items.length === 0 ? (
-        <div className="rounded-lg border border-zinc-200 bg-zinc-50/80 px-3 py-3 text-sm text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/40 dark:text-zinc-400">
-          Приказов по этому сотруднику пока нет. Юридически значимые кадровые действия оформляются через
-          кадровый приказ.
-        </div>
       ) : (
-        <ul className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+        <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className="bg-zinc-50 dark:bg-zinc-900"><tr>
+          <th className="px-3 py-2">Номер</th><th className="px-3 py-2">Дата</th><th className="px-3 py-2">Вид приказа</th>
+          <th className="px-3 py-2">Статус</th><th className="px-3 py-2">Действия</th></tr></thead><tbody>
           {items.map((row) => {
             const href = buildPersonnelOrdersHref({
               order_id: row.order_id,
@@ -104,23 +101,17 @@ export default function EmployeeCardOrdersSection({ employeeId }: Props) {
               record_quality: "ALL",
             });
             return (
-              <li key={row.order_id}>
-                <Link
-                  href={href}
-                  className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2.5 text-sm transition hover:bg-zinc-50 dark:hover:bg-zinc-900/50"
-                >
-                  <span className="font-medium text-zinc-900 dark:text-zinc-50">
-                    {row.order_number ? `№ ${row.order_number}` : `Приказ #${row.order_id}`}
-                    {row.order_date ? ` от ${formatPersonnelOrderDate(row.order_date)}` : ""}
-                    {" · "}
-                    {orderTypeLabel(row.order_type_code)}
-                  </span>
-                  <span className="text-xs text-zinc-500">{personnelOrderStatusLabel(row.status)}</span>
-                </Link>
-              </li>
+              <tr key={row.order_id} className="border-t dark:border-zinc-800">
+                <td className="break-words px-3 py-2">{row.order_number ? `№ ${row.order_number}` : `Приказ #${row.order_id}`}</td>
+                <td className="px-3 py-2">{row.order_date ? formatPersonnelOrderDate(row.order_date) : "—"}</td>
+                <td className="break-words px-3 py-2">{orderTypeLabel(row.order_type_code)}</td>
+                <td className="px-3 py-2">{personnelOrderStatusLabel(row.status)}</td>
+                <td className="px-3 py-2"><Link href={href} className="whitespace-nowrap text-blue-700 underline">Открыть приказ</Link></td>
+              </tr>
             );
           })}
-        </ul>
+          {items.length === 0 && <tr><td colSpan={5} className="px-3 py-3 text-zinc-500">Приказов по этому сотруднику пока нет.</td></tr>}
+        </tbody></table></div>
       )}
 
       <p className="text-xs text-zinc-500">

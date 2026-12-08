@@ -10,6 +10,8 @@ import { formatPersonnelDate, formatPersonnelDateRange } from "@/lib/personnelDa
 import { cardCompareColumns, compareCellValue } from "../self-change-review/CardRequestCompare";
 import { SelfCardFileCell } from "@/app/profile/personal-card/_components/SelfCardProposalRow";
 import type { ApprovedCardRecord } from "../_lib/pprQueryApi.client";
+import DirectCardDocumentAction from "./DirectCardDocumentAction";
+import { CardCertificateDetails, type CardCertificate } from "./PprCardCertificatesSection";
 import {
   listTrainingReviewRecords,
   getTrainingSplitPreview,
@@ -28,13 +30,17 @@ type Props = {
   voided: PprTrainingRecordResponse[];
   employeeId?: string | null;
   approvedRecords?: ApprovedCardRecord[];
+  directUpload?: { personId: number; onSaved: () => Promise<void> };
+  onReviewCourses?: (batchId: number, rowNumber: number) => void;
+  certificates?: CardCertificate[];
+  certificatesError?: string | null;
 };
 
 function trainingTitleForDisplay(value: string | null): string {
   return String(value ?? "").replace(/^\s*\d+[.)]\s*/, "").trim() || "Обучение без наименования";
 }
 
-export function ImportedTrainingReviewBlock({ employeeId }: { employeeId?: string | null }) {
+export function ImportedTrainingReviewBlock({ employeeId, onReviewCourses }: { employeeId?: string | null; onReviewCourses?: (batchId: number, rowNumber: number) => void }) {
   const [records, setRecords] = React.useState<TrainingReviewRecord[]>([]);
   const [summary, setSummary] = React.useState<TrainingReviewHoursSummary | null>(null);
   const [loading, setLoading] = React.useState(false);
@@ -231,7 +237,7 @@ export function ImportedTrainingReviewBlock({ employeeId }: { employeeId?: strin
           Из контрольного списка — требуется проверка
         </h3>
         <p className="mt-1 text-xs text-zinc-700 dark:text-zinc-300">
-          Эти сведения импортированы в staging и ещё не являются записями карточки сотрудника.
+          Эти сведения импортированы в staging. Уже внесённые в карточку курсы не учитываются здесь повторно.
         </p>
       </div>
       {loading ? <p className="text-sm text-zinc-600 dark:text-zinc-400">Загрузка импортированных записей…</p> : null}
@@ -295,6 +301,10 @@ export function ImportedTrainingReviewBlock({ employeeId }: { employeeId?: strin
                   >
                     <td className="px-3 py-2 text-sm font-medium text-zinc-900 dark:text-zinc-50">
                       {trainingTitleForDisplay(record.title)}
+                      <div className="mt-1 text-xs font-normal text-zinc-600 dark:text-zinc-400">
+                        Источник: пакет №{record.batch_id}, лист «{record.source_sheet}», строка {record.source_row_number ?? "—"}, поле {record.source_field}
+                      </div>
+                      {record.source_text ? <div className="mt-1 text-xs font-normal text-zinc-600 dark:text-zinc-400">{record.source_text}</div> : null}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2 text-sm">
                       {formatPersonnelDate(record.training_review.dates.start_date, { precision: "day" })}
@@ -308,7 +318,7 @@ export function ImportedTrainingReviewBlock({ employeeId }: { employeeId?: strin
                       {qualityLabel(record.training_review.dates.end_date_quality)}
                     </td>
                     <td className="px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
-                      <div>{statusLabel(record.training_review.status)}</div>
+                      <div>{record.training_review.in_card ? "Внесено в карточку" : statusLabel(record.training_review.status)}</div>
                       {record.training_review.status === "CHECKED" && record.training_review.reviewer ? (
                         <div className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
                           Проверено: {record.training_review.reviewer.full_name} ({record.training_review.reviewer.login})<br />
@@ -319,9 +329,11 @@ export function ImportedTrainingReviewBlock({ employeeId }: { employeeId?: strin
                     <td className="px-3 py-2 text-sm">
                       <div className="flex flex-wrap gap-1.5">
                         {canManageReview ? <>
-                          <button type="button" className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700" onClick={() => startEdit(record)} disabled={savingId === record.normalized_record_id}>Редактировать</button>
-                          <button type="button" className="rounded border border-emerald-600 px-2 py-1 text-xs text-emerald-800 dark:text-emerald-200" onClick={() => void perform(record, "approve")} disabled={savingId === record.normalized_record_id}>Проверить и подтвердить</button>
-                          <button type="button" className="rounded border border-red-500 px-2 py-1 text-xs text-red-700 dark:text-red-300" onClick={() => void perform(record, "reject")} disabled={savingId === record.normalized_record_id}>Отклонить</button>
+                          {!record.training_review.is_composite ? <button type="button" className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700" onClick={() => startEdit(record)} disabled={savingId === record.normalized_record_id}>Редактировать</button> : null}
+                          {record.training_review.is_composite ? <button type="button" className="rounded border border-blue-600 px-2 py-1 text-xs text-blue-800 dark:text-blue-200" onClick={() => record.source_row_number != null && onReviewCourses?.(record.batch_id, record.source_row_number)} disabled={savingId === record.normalized_record_id || record.source_row_number == null || !onReviewCourses}>Разобрать курсы</button> : <>
+                            {!record.training_review.in_card ? <button type="button" className="rounded border border-emerald-600 px-2 py-1 text-xs text-emerald-800 dark:text-emerald-200" onClick={() => void perform(record, "approve")} disabled={savingId === record.normalized_record_id}>Проверить и подтвердить</button> : null}
+                            <button type="button" className="rounded border border-red-500 px-2 py-1 text-xs text-red-700 dark:text-red-300" onClick={() => void perform(record, "reject")} disabled={savingId === record.normalized_record_id}>Отклонить</button>
+                          </>}
                           <button type="button" className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700" onClick={() => void openSplit(record)} disabled={savingId === record.normalized_record_id}>Разделить</button>
                           {record.training_review.split?.parent_record_id ? <button type="button" className="rounded border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700" onClick={() => void undoSplit(record)} disabled={savingId === record.normalized_record_id}>Отменить разделение</button> : null}
                         </> : null}
@@ -457,7 +469,7 @@ function CollapsibleGroup({
   );
 }
 
-export default function PprCardTrainingSection({ active, superseded, voided, employeeId, approvedRecords = [] }: Props) {
+export default function PprCardTrainingSection({ active, superseded, voided, employeeId, approvedRecords = [], onReviewCourses, certificates = [], certificatesError, directUpload }: Props) {
   const summaryRecords = React.useMemo(
     () => active.map((record) => trainingSummaryRecordFromPprRecord(record)),
     [active],
@@ -476,19 +488,27 @@ export default function PprCardTrainingSection({ active, superseded, voided, emp
             <thead className="bg-zinc-50 text-xs"><tr><th className="w-24 px-2 py-2">Версия</th>
               {cardCompareColumns.training.map((column) => <th key={column.key} className="px-2 py-2">{column.label}</th>)}
               <th className="w-48 px-2 py-2">Файл</th><th className="w-44 px-2 py-2">Статус документа</th></tr></thead>
-            <tbody>{active.map((record) => { const document = approvedRecords.find((item) => item.record_id === record.record_id)?.document;
+            <tbody>{active.map((record) => { const linked = approvedRecords.find((item) => item.record_id === record.record_id); const document = linked?.document;
               return <tr key={record.record_id ?? record.title} data-testid={record.record_id != null ? `ppr-training-record-${record.record_id}` : undefined} className="border-t">
                 <th scope="row" className="px-2 py-2 text-left">Сейчас</th>
                 {cardCompareColumns.training.map((column) => { const value = compareCellValue("training", column, record as unknown as Record<string, unknown>);
                   return <td key={column.key} className="truncate px-2 py-2" title={value}>{value}</td>; })}
-                <td className="px-2 py-2"><SelfCardFileCell document={document} /></td>
-                <td className={`px-2 py-2 ${document ? "bg-lime-100/70 dark:bg-lime-950/35" : ""}`}>{document ? "Одобрен кадровиком" : "Нет документа"}</td>
+                <td className="px-2 py-2"><SelfCardFileCell document={document} />{directUpload && record.record_id != null &&
+                  <DirectCardDocumentAction personId={directUpload.personId} section="training" recordId={record.record_id} onSaved={directUpload.onSaved} />}</td>
+                <td className={`px-2 py-2 ${document ? "bg-lime-100/70 dark:bg-lime-950/35" : ""}`}>{record.control_list_document_checked === true ? "Сверено с документом" :
+                  record.control_list_document_checked === false ? "Из контрольного списка · требует сверки с документом" : document ? linked?.direct_upload ? "Прикреплён кадровой службой" : "Одобрен кадровиком" : "Нет документа"}</td>
               </tr>; })}</tbody></table></div>
         )}
       </div>
+      {certificatesError ? <p role="alert" className="text-sm text-red-700">{certificatesError}</p> : null}
+      {certificates.some((item) => item.kind !== "SPECIALIST_CERTIFICATION") ? <div className="space-y-2" data-testid="ppr-training-certificates">
+        <h3 className="text-sm font-semibold">Сертификаты о прохождении обучения</h3>
+        {certificates.filter((item) => item.kind !== "SPECIALIST_CERTIFICATION").map((item) =>
+          <div key={item.document_id} className="rounded border p-3"><CardCertificateDetails item={item} context="training" /></div>)}
+      </div> : null}
       <CollapsibleGroup title="Заменённые записи" records={superseded} />
       <CollapsibleGroup title="Аннулированные записи" records={voided} />
-      <ImportedTrainingReviewBlock employeeId={employeeId} />
+      <ImportedTrainingReviewBlock employeeId={employeeId} onReviewCourses={onReviewCourses} />
     </div>
   );
 }

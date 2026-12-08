@@ -22,6 +22,7 @@ export function getOperationalOrdersPermissions(
         assign_signing_authority: true,
         mark_ready_for_signature: true,
         return_from_signature: true,
+        sign_document: true,
         archive_review: false,
       };
     }

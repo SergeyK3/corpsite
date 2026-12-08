@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import PersonnelOrderDetailDrawer from "./PersonnelOrderDetailDrawer";
-import type { PersonnelOrderDetailResponse } from "../_lib/personnelOrdersApi.client";
+import { PersonnelOrderLinkedApplicationDeleteError, type PersonnelOrderDetailResponse } from "../_lib/personnelOrdersApi.client";
 
 vi.mock("@/lib/orgUnitsSelect", () => ({ loadOrgUnitSelectOptions: vi.fn(async () => [{unit_id: 91, name: "Document unit", name_kk: "Құжат бөлімі", document_genitive_kk: "Құжат бөлімінің", group_id: 99}]) }));
 
@@ -172,6 +172,25 @@ describe("PersonnelOrderDetailDrawer document tab", () => {
     fireEvent.click(button);
     await waitFor(() => expect(hrHeadDelete).toHaveBeenCalledWith(42));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("explains why a linked application project cannot be deleted and links to the application", async () => {
+    currentUser.value = { role_code: "HR_HEAD" };
+    vi.mocked(getPersonnelOrder).mockResolvedValue({
+      ...detail,
+      order: { ...detail.order, status: "READY_FOR_SIGNATURE", storage_json: {} },
+    });
+    hrHeadDelete.mockRejectedValue(new PersonnelOrderLinkedApplicationDeleteError(
+      "Приказ связан с заявлением №73. Удаление недоступно. Доступное действие — «Аннулировать» приказ.",
+      "/profile/orders?visa_application_id=73",
+    ));
+    const onClose = vi.fn();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<PersonnelOrderDetailDrawer orderId={42} open initialTab="data" onClose={onClose} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Удалить" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Аннулировать"));
+    expect(within(screen.getByRole("alert")).getByRole("link", { name: "Открыть заявление №73" })).toHaveAttribute("href", "/profile/orders?visa_application_id=73");
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it.each(["ADMIN", "HR_HEAD"])("opens the DRAFT header editor for %s even when number and date are empty", async (roleCode) => {

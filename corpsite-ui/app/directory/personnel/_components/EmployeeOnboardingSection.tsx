@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import PersonnelCardTable from "./PersonnelCardTable";
 
 import {
   addCustomOnboardingChecklistItem,
@@ -90,14 +91,14 @@ export default function EmployeeOnboardingSection({ employeeId }: Props) {
 
   if (error && !detail) {
     return (
-      <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
-        {error}
-      </div>
+      <PersonnelCardTable columns={["Пункт", "Срок", "Ответственный", "Приоритет", "Статус", "Комментарий"]}
+        rows={[]} empty={error} actionColumn={false} testId="employee-onboarding-empty-table" />
     );
   }
 
   if (!detail) {
-    return <p className="text-sm text-zinc-500">Программа адаптации ещё не создана.</p>;
+    return <PersonnelCardTable columns={["Пункт", "Срок", "Ответственный", "Приоритет", "Статус", "Комментарий"]}
+      rows={[]} empty="Программа адаптации ещё не создана." actionColumn={false} testId="employee-onboarding-empty-table" />;
   }
 
   const readOnly = detail.is_read_only;
@@ -166,7 +167,7 @@ export default function EmployeeOnboardingSection({ employeeId }: Props) {
               <th className="px-3 py-2">Приоритет</th>
               <th className="px-3 py-2">Статус</th>
               <th className="px-3 py-2">Комментарий</th>
-              {!readOnly ? <th className="px-3 py-2" /> : null}
+              {!readOnly ? <th className="px-3 py-2">Действия</th> : null}
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 dark:divide-zinc-900">

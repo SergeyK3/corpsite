@@ -2,6 +2,7 @@ import { formatThrownError } from "@/lib/i18n";
 
 const OO_ERROR_MESSAGES: Record<string, string> = {
   OO_WORKSPACE_FROZEN: "Рабочее пространство уже заморожено",
+  OO_REGISTRATION_NUMBER_CONFLICT: "Приказ с таким номером уже зарегистрирован в этом году",
   OO_DOCUMENT_VERSION_CONFLICT: "Документ изменился. Обновите страницу",
   OO_WORKSPACE_VERSION_CONFLICT: "Рабочее пространство изменилось. Обновите страницу",
   OO_PROMOTION_VERSION_CONFLICT: "Рабочее пространство изменилось. Обновите страницу",

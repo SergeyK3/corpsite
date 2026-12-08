@@ -10,6 +10,7 @@ import {
   OPEN_HR_DOSSIER_CTA,
 } from "@/lib/personnelCardTerminology";
 import EmployeeStatusBadge from "./EmployeeStatusBadge";
+import FirstPrimaryAssignmentAction from "./FirstPrimaryAssignmentAction";
 import {
   sortIndicator,
   type EmployeeSortColumn,
@@ -31,11 +32,12 @@ type Props = {
   returnToHref?: string;
   /** Compact columns: ФИО, должность, отделение, статус, ставки, открыть. */
   managementView?: boolean;
-  /** Sysadmin hard-delete on /directory/staff. */
+  /** Guarded test-data cleanup for SYSADMIN on /directory/staff. */
   showAdminDelete?: boolean;
   deletingEmployeeId?: string | null;
   onDeleteEmployee?: (item: EmployeeListItem) => void;
   onCorrectEmployeeStatus?: (item: EmployeeListItem) => void;
+  onFirstPrimaryAssignment?: () => void;
   /** Staff «Персонал»: server-side sort via column headers. */
   sortable?: boolean;
   sortColumn?: EmployeeSortColumn | null;
@@ -190,6 +192,7 @@ export default function EmployeesTable({
   deletingEmployeeId = null,
   onDeleteEmployee,
   onCorrectEmployeeStatus,
+  onFirstPrimaryAssignment,
   sortable = false,
   sortColumn = null,
   sortOrder = null,
@@ -349,7 +352,13 @@ export default function EmployeesTable({
                           </button>
                         ) : null}
                         {directPersonalCardNav ? (
-                          <><StaffTasksAction item={it} /><PersonalCardLink item={it} returnToHref={returnToHref} /></>
+                          <>
+                            <StaffTasksAction item={it} />
+                            {employeeId ? <Link href={buildEmployeeCardHref(employeeId)} title={OPEN_HR_DOSSIER_CTA} className={actionLinkClass}>
+                              Кадровое досье
+                            </Link> : null}
+                            <PersonalCardLink item={it} returnToHref={returnToHref} />
+                          </>
                         ) : null}
                         {managementView && directPersonalCardNav && !!employeeId && onCorrectEmployeeStatus ? (
                           <button
@@ -360,6 +369,9 @@ export default function EmployeesTable({
                           >
                             Исправить
                           </button>
+                        ) : null}
+                        {managementView && directPersonalCardNav && onFirstPrimaryAssignment ? (
+                          <FirstPrimaryAssignmentAction item={it} onChanged={onFirstPrimaryAssignment} />
                         ) : null}
                         {!directPersonalCardNav && !showCard2Button && !!employeeId ? (
                           <button
@@ -383,12 +395,13 @@ export default function EmployeesTable({
                         {showAdminDelete && !!employeeId && onDeleteEmployee ? (
                           <button
                             type="button"
-                            aria-label={`Удалить ${fio}`}
+                            aria-label={`Удалить тестовые данные сотрудника ${fio}`}
                             className={actionDeleteClass}
                             disabled={loading || deletingEmployeeId === employeeId}
                             onClick={() => onDeleteEmployee(it as EmployeeListItem)}
+                            data-testid={`staff-test-cleanup-${employeeId}`}
                           >
-                            {deletingEmployeeId === employeeId ? "…" : "Удалить"}
+                            {deletingEmployeeId === employeeId ? "Загрузка…" : "Удалить тестовые данные"}
                           </button>
                         ) : null}
                       </div>

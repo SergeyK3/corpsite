@@ -203,6 +203,12 @@ export type PersonnelOrderHeaderDuplicatePreview = { blocking: boolean; warnings
 export class PersonnelOrderDuplicateError extends Error {
   constructor(public duplicate:PersonnelOrderHeaderDuplicatePreview,message:string){super(message);this.name='PersonnelOrderDuplicateError';}
 }
+export class PersonnelOrderLinkedApplicationDeleteError extends Error {
+  constructor(message: string, public applicationUrl: string | null) {
+    super(message);
+    this.name = "PersonnelOrderLinkedApplicationDeleteError";
+  }
+}
 export function personnelOrderDuplicateMessage(duplicate:PersonnelOrderHeaderDuplicatePreview,day:string):string {
   const conflicts=duplicate.candidates.filter(row=>row.is_conflict??row.order_date===day);
   const details=conflicts.map(row=>`№ ${row.order_number||'—'} от ${row.order_date?.split('-').reverse().join('.')||'—'} (ID ${row.order_id})`).join('; ');
@@ -406,8 +412,12 @@ function parseErrorBody(status: number, body: string, fallback: string): Error {
         return new Error(parsed.detail.trim());
       }
       if (parsed.detail && typeof parsed.detail === "object") {
-        const detail = parsed.detail as { code?: unknown; message?: unknown; duplicate?: PersonnelOrderHeaderDuplicatePreview };
+        const detail = parsed.detail as { code?: unknown; message?: unknown; duplicate?: PersonnelOrderHeaderDuplicatePreview; application_url?: unknown };
         if(detail.code==='DUPLICATE_ORDER_NUMBER_DATE'&&detail.duplicate)return new PersonnelOrderDuplicateError(detail.duplicate,typeof detail.message==='string'?detail.message:'Найден приказ с такими же номером и датой.');
+        if (detail.code === "APPLICATION_ORDER_DELETE_FORBIDDEN" && typeof detail.message === "string") {
+          return new PersonnelOrderLinkedApplicationDeleteError(detail.message,
+            typeof detail.application_url === "string" ? detail.application_url : null);
+        }
         if (typeof detail.code === "string") {
           return new Error(`${detail.code}: ${typeof detail.message === "string" ? detail.message : ""}`.trim());
         }
@@ -830,15 +840,37 @@ export async function markPersonnelOrderReadyForSignature(
 
 export async function registerPersonnelOrder(
   orderId: number,
-  targetStatus: "REGISTERED" | "SIGNED" = "REGISTERED",
+  targetStatus: "REGISTERED" | "SIGNED",
+  requisites: { orderNumber: string; orderDate: string },
 ): Promise<PersonnelOrderDetailResponse> {
   return requestJson<PersonnelOrderDetailResponse>(
     "POST",
     `/directory/personnel-orders/${orderId}/register`,
     {
-      body: { target_status: targetStatus },
+      body: { target_status: targetStatus, order_number: requisites.orderNumber, order_date: requisites.orderDate },
       fallback: "Не удалось зарегистрировать приказ.",
     },
+  );
+}
+
+export type PersonnelOrderRegistrationNumberSuggestion = {
+  year: number;
+  series: "-д" | "-ж";
+  available: boolean;
+  last_used_number: string | null;
+  suggested_number: string | null;
+  message: string | null;
+  suggestions: Array<{ series: string; number: string }>;
+};
+
+export async function getPersonnelOrderRegistrationNumberSuggestion(
+  orderId: number,
+  orderDate: string,
+): Promise<PersonnelOrderRegistrationNumberSuggestion> {
+  return requestJson<PersonnelOrderRegistrationNumberSuggestion>(
+    "GET",
+    `/directory/personnel-orders/${orderId}/registration-number-suggestion?order_date=${encodeURIComponent(orderDate)}`,
+    { fallback: "Не удалось получить подсказку номера." },
   );
 }
 

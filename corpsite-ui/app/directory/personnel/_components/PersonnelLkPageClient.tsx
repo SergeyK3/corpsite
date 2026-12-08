@@ -481,8 +481,8 @@ export default function PersonnelLkPageClient() {
         allPageEmployeesSelected={allPageEmployeesSelected}
         somePageEmployeesSelected={somePageEmployeesSelected}
         canManageTestEmployees={canManageTestEmployees}
-        onDeleteTestEmployee={(employeeId, fullName) => setTestEmployeeDialog({ employeeId, fullName, mode: "delete" })}
-        onMarkTestEmployee={(employeeId, fullName) => setTestEmployeeDialog({ employeeId, fullName, mode: "mark" })}
+        onOpenTestEmployeeCleanup={(employeeId, fullName, isTestMarked) =>
+          setTestEmployeeDialog({ employeeId, fullName, mode: isTestMarked ? "delete" : "mark" })}
       />
 
       {testEmployeeDialog ? <TestEmployeeCleanupDialog

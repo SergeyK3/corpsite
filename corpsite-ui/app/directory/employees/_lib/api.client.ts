@@ -573,6 +573,8 @@ export async function createUser(body: UserCreatePayload): Promise<UserDTO> {
     login,
     password,
     is_active: body.is_active !== false,
+      must_change_password: body.must_change_password === true,
+    test_account: body.test_account === true,
   };
 
   if (body.unit_id != null && Number.isFinite(Number(body.unit_id))) {
@@ -614,10 +616,12 @@ export async function getPositions(args?: {
   org_unit_id?: number;
   org_group_id?: number;
   scope?: "used" | "allowed";
+  selectable_only?: boolean;
 }): Promise<any> {
   const qs = buildQuery({
     limit: args?.limit ?? 200,
     offset: args?.offset ?? 0,
+    selectable_only: args?.selectable_only === false ? "false" : "true",
     org_unit_id: args?.org_unit_id,
     org_group_id: args?.org_group_id,
     scope: args?.scope,

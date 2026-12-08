@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
 import { apiAuthMe } from "@/lib/api";
+import { loadWithTimeout } from "@/lib/loadWithTimeout";
 import { CurrentUserProvider } from "@/lib/currentUser";
 import DocumentationViewingBoundary from "./DocumentationViewingBoundary";
 import PasswordChangePanel from "@/app/profile/_components/PasswordChangePanel";
@@ -51,6 +52,7 @@ import { resolveCabinetTitle } from "@/lib/userCabinetTitle";
 
 import PositionCabinetLibraryLinks from "./PositionCabinetLibraryLinks";
 import PositionCabinetNav from "./PositionCabinetNav";
+import SidebarServiceDocumentBasesGroup from "./sidebar/SidebarServiceDocumentBasesGroup";
 
 function isPersonnelOrderPrintRoute(pathname: string): boolean {
   return /\/directory\/personnel\/orders\/\d+\/print(?:\/|$)/.test(pathname);
@@ -285,6 +287,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [me, setMe] = useState<MeInfo | null>(null);
   const [loading, setLoading] = useState<boolean>(!isLogin && !isPublicIntake);
   const [err, setErr] = useState<string | null>(null);
+  const [profileRetry, setProfileRetry] = useState(0);
 
   const redirectToLogin = useCallback(() => {
     authLogout();
@@ -298,6 +301,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (isLogin || isPublicIntake) return;
+    let live = true;
 
     void (async () => {
       setLoading(true);
@@ -309,21 +313,26 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       }
 
       try {
-        const data = await apiAuthMe();
-        setMe(data);
+        const data = await loadWithTimeout(apiAuthMe(), "Не удалось загрузить профиль");
+        if (live) setMe(data);
       } catch (e: unknown) {
+        if (!live) return;
         if (isUnauthorized(e)) {
           redirectToLogin();
           return;
         }
         const message = typeof e === "object" && e !== null && "message" in e ? e.message : undefined;
-        setErr(normalizeMsg(String(message || "Не удалось загрузить профиль")));
+        const status = Number((e as { status?: number })?.status || 0);
+        setErr(status >= 500
+          ? "Не удалось загрузить профиль. Сервер временно недоступен."
+          : normalizeMsg(String(message || "Не удалось загрузить профиль")));
         setMe(null);
       } finally {
-        setLoading(false);
+        if (live) setLoading(false);
       }
     })();
-  }, [isLogin, isPublicIntake, redirectToLogin, router]);
+    return () => { live = false; };
+  }, [isLogin, isPublicIntake, redirectToLogin, router, profileRetry]);
 
   const cabinetTitle = useMemo(() => resolveCabinetTitle(me), [me]);
 
@@ -415,7 +424,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   if (isLogin || isPublicIntake) return withCurrentUser(<>{children}</>);
 
-  if ((me?.is_documentation_viewer || me?.is_sysadmin_assistant) && me.must_change_password) {
+  if (me?.must_change_password) {
     return withCurrentUser(<main className="mx-auto max-w-xl space-y-4 p-6">
       <h1 className="text-xl font-semibold">Смените временный пароль</h1>
       <p>Перед просмотром интерфейса задайте собственный пароль.</p>
@@ -451,6 +460,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <div className="mb-2 flex flex-wrap items-start justify-between gap-3 print:hidden">
           <div>
             <div className="text-2xl font-semibold">{cabinetTitle}</div>
+            {me?.full_name && <div className="text-sm text-zinc-600 dark:text-zinc-300" data-testid="cabinet-full-name">{me.full_name}</div>}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -490,7 +500,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         ) : err ? (
           <div className="rounded-2xl border border-red-200 dark:border-red-900/55 bg-red-50 dark:bg-red-950/35 p-3 text-sm text-red-800 dark:text-red-200">
-            {err}
+            <p>{err}</p>
+            <button type="button" onClick={() => setProfileRetry(value => value + 1)}
+              className="mt-2 rounded border border-red-300 px-3 py-1 text-sm dark:border-red-800">Повторить</button>
           </div>
         ) : isAdmin ? (
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -500,6 +512,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   <SidebarNav pathname={pathname} items={sidebarNavItems} />
                   <EducationSidebarGroup pathname={pathname} />
                   <SidebarNav pathname={pathname} items={DIRECTORY_REFERENCE_NAV} />
+                  <SidebarServiceDocumentBasesGroup />
                   <SidebarNav pathname={pathname} items={[ORG_UNITS_NAV_ITEM]} />
                 </div>
               </div>

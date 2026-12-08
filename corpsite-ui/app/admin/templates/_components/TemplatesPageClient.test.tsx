@@ -246,10 +246,10 @@ describe("TemplatesPageClient draft lifecycle", () => {
     vi.mocked(savePersonnelOrderTemplateDraft).mockResolvedValue({...draft42,revision:2});
     setup();
     await waitFor(()=>expect(document.querySelector('[data-catalog-template-id="42"]')).toBeInTheDocument());
-    const card=document.querySelector<HTMLButtonElement>('[data-catalog-template-id="42"]')!;
+    const card=document.querySelector<HTMLTableRowElement>('[data-catalog-template-id="42"]')!;
     await waitFor(()=>expect(screen.getByTestId("personnel-order-template-detail")).toHaveAttribute("data-template-id","41"));
     vi.mocked(getPersonnelOrderTemplateDraft).mockClear();
-    fireEvent.click(card);
+    fireEvent.click(card.querySelector('a')!);
     await screen.findByTestId("template-draft-editor");
     expect(screen.getByTestId("template-draft-editor")).toHaveAttribute("data-template-id","42");
     expect(screen.getByTestId("template-draft-editor")).toHaveAttribute("data-template-version-id","55");
@@ -280,26 +280,26 @@ describe("TemplatesPageClient draft lifecycle", () => {
 
     const view = setup();
     await waitFor(() => expect(screen.getByTestId("personnel-order-template-detail")).toHaveAttribute("data-template-id", "41"));
-    const card42 = document.querySelector<HTMLButtonElement>('[data-catalog-template-id="42"]')!;
-    const card43 = document.querySelector<HTMLButtonElement>('[data-catalog-template-id="43"]')!;
+    const card42 = document.querySelector<HTMLTableRowElement>('[data-catalog-template-id="42"]')!;
+    const card43 = document.querySelector<HTMLTableRowElement>('[data-catalog-template-id="43"]')!;
 
-    fireEvent.click(card42);
+    fireEvent.click(card42.querySelector('a')!);
     await waitFor(() => expect(screen.getByTestId("template-draft-editor")).toHaveAttribute("data-template-id", "42"));
-    fireEvent.click(card43);
+    fireEvent.click(card43.querySelector('a')!);
     await waitFor(() => expect(screen.getByTestId("template-draft-editor")).toHaveAttribute("data-template-id", "43"));
-    expect(card42).toHaveAttribute("aria-pressed", "false");
-    expect(card43).toHaveAttribute("aria-pressed", "true");
+    expect(card42.querySelector('a')).not.toHaveAttribute("aria-current");
+    expect(card43.querySelector('a')).toHaveAttribute("aria-current", "page");
     expect(routerPush.mock.calls.at(-1)?.[0]).toContain("template_id=43");
 
     currentSearch = new URLSearchParams("section=personnel-orders&type=TRANSFER&template_id=42");
     view.rerender(<TemplatesPageClient />);
     expect(screen.getByTestId("template-draft-editor")).toHaveAttribute("data-template-id", "43");
-    expect(card43).toHaveAttribute("aria-pressed", "true");
+    expect(card43.querySelector('a')).toHaveAttribute("aria-current", "page");
 
     currentSearch = new URLSearchParams("section=personnel-orders&type=TRANSFER&template_id=43");
     view.rerender(<TemplatesPageClient />);
     expect(screen.getByTestId("template-draft-editor")).toHaveAttribute("data-template-id", "43");
-    expect(card43).toHaveAttribute("aria-pressed", "true");
+    expect(card43.querySelector('a')).toHaveAttribute("aria-current", "page");
   });
   it('saves an official print heading independently of the detailed internal name and reports a missing KK heading',async()=>{
     const internal='О совмещении (О замещении на время отпуска как доп ставка)';
@@ -322,13 +322,13 @@ describe("TemplatesPageClient draft lifecycle", () => {
     vi.mocked(apiFetchJson).mockResolvedValue({language:"ru",can_edit:false});
     render(<PersonnelSectionLanguageProvider><TemplatesPageClient/></PersonnelSectionLanguageProvider>);
       await waitFor(()=>expect(document.querySelector('[data-catalog-template-id="24"]')).toBeInTheDocument());
-      const list = screen.getByTestId("personnel-order-template-list");
-      expect(document.querySelector('[data-catalog-template-id="9"]')?.parentElement).toBe(list);
-      expect(document.querySelector('[data-catalog-template-id="24"]')?.parentElement).toBe(list);
-    fireEvent.change(screen.getByLabelText("Поиск шаблонов кадровых приказов"),{target:{value:"процентная доплата"}});
+      const list = screen.getByTestId("personnel-order-template-table");
+      expect(list).toContainElement(document.querySelector('[data-catalog-template-id="9"]'));
+      expect(list).toContainElement(document.querySelector('[data-catalog-template-id="24"]'));
+    fireEvent.change(screen.getByLabelText("Поиск по названию"),{target:{value:"процентная доплата"}});
       expect(document.querySelector('[data-catalog-template-id="9"]')).not.toBeInTheDocument();
     expect(document.querySelector('[data-catalog-template-id="24"]')).toBeInTheDocument();
-    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-catalog-template-id="24"]')!);
+    fireEvent.click(document.querySelector<HTMLTableRowElement>('[data-catalog-template-id="24"] a')!);
     expect(routerPush.mock.calls.at(-1)?.[0]).toContain("template_id=24");
     expect(routerPush.mock.calls.at(-1)?.[0]).toContain("type=TERMINATION");
     expect(publishPersonnelOrderTemplateDraft).not.toHaveBeenCalled();
@@ -359,6 +359,7 @@ describe("TemplatesPageClient draft lifecycle", () => {
   it("allows confirmed deletion of a saved default and closes its editor", async () => {
     const template={template_id:99,item_type_code:"TERMINATION",name_ru:"TEST RU",name_kk:"TEST KK",is_default:true,template_version_id:20,draft_version_id:null};
     let removed=false;
+    vi.mocked(listPersonnelOrderTemplateCatalog).mockImplementation(async()=>({items:[{...catalog.items[0],templates:removed?[]:[template]}]}));
     vi.mocked(listPersonnelIndependentTemplates).mockImplementation(async()=>({items:removed?[]:[template]}));
     vi.mocked(removePersonnelTemplate).mockImplementation(async()=>{removed=true;return {template_id:99,action:"ARCHIVED"};});
     setup(); await open();
@@ -382,7 +383,7 @@ describe("TemplatesPageClient draft lifecycle", () => {
     render(<PersonnelSectionLanguageProvider><TemplatesPageClient/></PersonnelSectionLanguageProvider>);
     await open();
     expect(screen.getByTestId("template-draft-editor")).toHaveTextContent("Шаблон №7 · Версия не сохранена");
-    expect(document.querySelector('[data-catalog-template-id="7"]')).toHaveTextContent("Шаблон №7 · Версия не сохранена");
+    expect(document.querySelector('[data-catalog-template-id="7"]')).toHaveTextContent("TEST empty");
     fireEvent.click(screen.getByRole("button",{name:"Удалить шаблон"}));
     expect(screen.getByTestId("template-remove-dialog")).toHaveTextContent('„TEST empty“ (ID 7)');
     fireEvent.click(screen.getByRole("button",{name:"Удалить"}));
@@ -392,6 +393,7 @@ describe("TemplatesPageClient draft lifecycle", () => {
   });
   it.each(["rejected", "wrong identity"])("keeps the editor open when deletion is %s",async mode=>{
     const template={template_id:7,item_type_code:"TERMINATION",name_ru:"TEST empty",name_kk:"TEST KK",is_default:true,template_version_id:null,draft_version_id:null};
+    vi.mocked(listPersonnelOrderTemplateCatalog).mockResolvedValue({items:[{...catalog.items[0],templates:[template]}]});
     vi.mocked(listPersonnelIndependentTemplates).mockResolvedValue({items:[template]});
     vi.mocked(getPersonnelOrderTemplatePublished).mockResolvedValue(null);
     vi.mocked(getPersonnelOrderTemplateEditorBase).mockResolvedValue({...initialBase,template_id:7});
@@ -436,7 +438,7 @@ describe("TemplatesPageClient draft lifecycle", () => {
     expect(screen.getByRole("button",{name:"Повторить загрузку карточки"})).toBeEnabled();
   });
 
-  it("shows the selected card after the tiles and before general requirements without an extra type selection", async () => {
+  it("shows the selected editor after the table and before general requirements without an extra type selection", async () => {
     currentSearch = new URLSearchParams("section=personnel-orders");
     vi.mocked(apiFetchJson).mockResolvedValue({ language: "kk", can_edit: false });
     render(<PersonnelSectionLanguageProvider><TemplatesPageClient /></PersonnelSectionLanguageProvider>);
@@ -446,7 +448,7 @@ describe("TemplatesPageClient draft lifecycle", () => {
     const copyButton = screen.getByRole("button", { name: /Создать на основе|Негізінде жасау/ });
     expect(actions).toContainElement(copyButton);
     await waitFor(() => expect(copyButton).toBeEnabled());
-    expect(screen.getByTestId("personnel-order-template-list").compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId("personnel-order-template-table").compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(actions.compareDocumentPosition(screen.getByTestId("personnel-order-common-requirements")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(copyButton);
     expect(screen.getByLabelText("Жаңа үлгінің орысша атауы")).toBeVisible();
@@ -478,7 +480,7 @@ describe("TemplatesPageClient draft lifecycle", () => {
     const title = language === "ru" ? catalog.items[0].title_ru : catalog.items[0].title_kk;
     await screen.findByRole("heading", { name: title });
     expect(screen.getByRole("button", { name: language === "ru" ? "Создать на основе…" : "Негізінде жасау…" })).toBeVisible();
-    expect(screen.getByTestId("personnel-order-template-TERMINATION")).toHaveTextContent(title);
+    expect(screen.getByTestId("personnel-order-template-table").querySelector('[data-catalog-type="TERMINATION"]')).toHaveTextContent(title);
     await open();
     expect(screen.getByLabelText("Заголовок RU")).toHaveValue(texts.title_ru);
     expect(screen.getByLabelText("Заголовок KK")).toHaveValue(texts.title_kk);

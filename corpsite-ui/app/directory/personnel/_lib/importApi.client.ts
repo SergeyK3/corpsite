@@ -1167,6 +1167,8 @@ export type TrainingReviewAuditEntry = {
 export type TrainingReview = {
   version: number;
   status: TrainingReviewStatus;
+  in_card?: boolean;
+  is_composite?: boolean;
   dates: TrainingReviewDates;
   reviewer: TrainingReviewActor | null;
   reviewed_at: string | null;

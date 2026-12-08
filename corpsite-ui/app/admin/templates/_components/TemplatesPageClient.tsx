@@ -13,7 +13,8 @@ import PersonnelReplacementPreviewForm from "./PersonnelReplacementPreviewForm";
 import PersonnelTemplateRemoveDialog from "./PersonnelTemplateRemoveDialog";
 import PersonnelTemplateVariants from "./PersonnelTemplateVariants";
 import PersonnelTemplateIdentity from "./PersonnelTemplateIdentity";
-import { PERSONNEL_ORDER_GROUPS, PERSONNEL_ORDER_TYPE_GROUP } from "@/app/directory/personnel/_lib/personnelOrderTypeGroups";
+import ApplicationTemplatesCatalog from "./ApplicationTemplatesCatalog";
+import { PERSONNEL_ORDER_GROUPS, PERSONNEL_ORDER_TYPE_GROUP, type PersonnelOrderGroupId } from "@/app/directory/personnel/_lib/personnelOrderTypeGroups";
 import RegularTasksAdminClient from "@/app/regular-tasks/_components/RegularTasksAdminClient";
 import { blankPersonnelOrderAcknowledgementFooter } from "@/app/directory/personnel/_lib/personnelOrderPrintLocale";
 
@@ -41,7 +42,43 @@ import {
   publishPersonnelOrderTemplateDraft,
 } from "../_lib/personnelOrderTemplatesApi.client";
 
-const TEMPLATE_TYPE_GROUP = { ...PERSONNEL_ORDER_TYPE_GROUP, EDUCATION_INFORMATION_CHANGE: "record_changes", PERSONAL_DATA_CHANGE: "record_changes" };
+type OrderCatalogStatus = "PUBLISHED_DRAFT" | "PUBLISHED" | "DRAFT" | "UNPUBLISHED";
+type OrderStatusFilter = OrderCatalogStatus | "ALL";
+type OrderCatalogRow = {
+  key: string;
+  item: PersonnelOrderTemplateCatalogItem;
+  templateId?: number;
+  builtIn: boolean;
+  nameRu: string;
+  nameKk: string;
+  status: OrderCatalogStatus;
+};
+const ORDER_STATUS_LABELS: Record<OrderCatalogStatus, string> = {
+  PUBLISHED_DRAFT: "Опубликовано · есть черновик",
+  PUBLISHED: "Опубликовано",
+  DRAFT: "Черновик",
+  UNPUBLISHED: "Не опубликовано",
+};
+function orderCatalogRows(items: PersonnelOrderTemplateCatalogItem[]): OrderCatalogRow[] {
+  return items.flatMap(item => {
+    const templates = item.templates ?? [];
+    const defaultTemplate = templates.find(template => template.is_default);
+    const fromTemplate = (template: (typeof templates)[number], builtIn: boolean): OrderCatalogRow => ({
+      key: `${item.type_code}:${template.template_id}`,
+      item, templateId: template.template_id, builtIn,
+      nameRu: template.name_ru || item.title_ru,
+      nameKk: template.name_kk || item.title_kk,
+      status: template.template_version_id && template.draft_version_id ? "PUBLISHED_DRAFT"
+        : template.template_version_id ? "PUBLISHED"
+        : template.draft_version_id ? "DRAFT" : "UNPUBLISHED",
+    });
+    const builtIn = defaultTemplate ? fromTemplate(defaultTemplate, true) : {
+      key: `${item.type_code}:built-in`, item, builtIn: true,
+      nameRu: item.title_ru, nameKk: item.title_kk, status: "UNPUBLISHED" as const,
+    };
+    return [builtIn, ...templates.filter(template => !template.is_default).map(template => fromTemplate(template, false))];
+  });
+}
 
 const TAB_CLASS = "rounded-xl border px-4 py-2 text-sm font-medium transition";
 function templateArgs(id?: number | null): [] | [number] { return id == null ? [] : [id]; }
@@ -673,19 +710,22 @@ export default function TemplatesPageClient() {
   const activeSection = resolveTemplateSection(searchParams.get("section"));
   const [items, setItems] = useState<PersonnelOrderTemplateCatalogItem[]>([]);
   const [catalogError, setCatalogError] = useState("");
+  const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogRefresh, setCatalogRefresh] = useState(0);
   const selectedCardRef = useRef<HTMLDivElement>(null);
-  const [group, setGroup] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [level, setLevel] = useState("ALL");
+  const [idQuery, setIdQuery] = useState("");
+  const [nameQuery, setNameQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState("ALL");
+  const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>("ALL");
+  const [nameSort, setNameSort] = useState<"asc" | "desc">("asc");
+  const [collapsedOrderGroups, setCollapsedOrderGroups] = useState<Set<PersonnelOrderGroupId>>(() => new Set());
   const [copiedDraft, setCopiedDraft] = useState<PersonnelOrderTemplateDraft>();
   const [pendingSelection, setPendingSelection] = useState<{ type: string; templateId?: number } | null>(null);
   const selectedType = searchParams.get("type") || "";
   const selectedTemplateId = Number(searchParams.get("template_id")) || undefined;
   const displayedType = pendingSelection?.type ?? selectedType;
   const displayedTemplateId = pendingSelection ? pendingSelection.templateId : selectedTemplateId;
-  const selectedItem = items.find((item) => item.type_code === displayedType && (!group || TEMPLATE_TYPE_GROUP[item.type_code as keyof typeof TEMPLATE_TYPE_GROUP] === group))
-    ?? items.find((item) => !group || TEMPLATE_TYPE_GROUP[item.type_code as keyof typeof TEMPLATE_TYPE_GROUP] === group);
+  const selectedItem = items.find(item => item.type_code === displayedType) ?? items[0];
 
   useEffect(() => {
     if (selectedItem && displayedType) selectedCardRef.current?.scrollIntoView?.({block:"start"});
@@ -699,29 +739,67 @@ export default function TemplatesPageClient() {
 
   useEffect(() => {
     if (activeSection !== TEMPLATE_SECTIONS.personnelOrders) return;
-    let active=true; setCatalogError("");
-    void listPersonnelOrderTemplateCatalog().then(data => {if(active) setItems(data.items);}).catch(cause => {if(active) {setItems([]);setCatalogError(`Не удалось загрузить каталог кадровых шаблонов. ${templateLoadError(cause)}`);}});
+    let active=true; setCatalogError(""); setCatalogLoading(true);
+    void listPersonnelOrderTemplateCatalog().then(data => {if(active) setItems(data.items);}).catch(cause => {if(active) {setItems([]);setCatalogError(`Не удалось загрузить каталог кадровых шаблонов. ${templateLoadError(cause)}`);}})
+      .finally(() => {if(active) setCatalogLoading(false);});
     return () => {active=false;};
   }, [activeSection,catalogRefresh]);
 
-  const visibleItems = useMemo(() => items.filter((item) => {
-    if (group && TEMPLATE_TYPE_GROUP[item.type_code as keyof typeof TEMPLATE_TYPE_GROUP] !== group) return false;
-    return level === "ALL" || item.support_level === level;
-  }), [items, level, group]);
+  const typeOptions = useMemo(() => [...items].sort((a, b) => new Intl.Collator(language === "kk" ? "kk-KZ" : "ru-RU", { sensitivity: "base" })
+    .compare(localizedPersonnelTitle(a, language), localizedPersonnelTitle(b, language))), [items, language]);
+  const visibleOrderRows = useMemo(() => {
+    const id = idQuery.trim();
+    const name = nameQuery.trim().toLocaleLowerCase();
+    const collator = new Intl.Collator(language === "kk" ? "kk-KZ" : "ru-RU", { sensitivity: "base", numeric: true });
+    const localizedName = (row: OrderCatalogRow) => language === "kk" ? row.nameKk : row.nameRu;
+    return orderCatalogRows(items).filter(row =>
+      (!id || (row.templateId !== undefined && String(row.templateId) === id)) &&
+      (!name || row.nameRu.toLocaleLowerCase().includes(name) || row.nameKk.toLocaleLowerCase().includes(name)) &&
+      (typeFilter === "ALL" || row.item.type_code === typeFilter) &&
+      (statusFilter === "ALL" || row.status === statusFilter)
+    ).sort((a, b) => (nameSort === "asc" ? 1 : -1) * (collator.compare(localizedName(a), localizedName(b)) || a.key.localeCompare(b.key)));
+  }, [items, idQuery, nameQuery, typeFilter, statusFilter, nameSort, language]);
+  const orderSearchActive = Boolean(idQuery.trim() || nameQuery.trim());
+  const orderFiltersActive = orderSearchActive || typeFilter !== "ALL" || statusFilter !== "ALL";
+  const visibleOrderGroups = PERSONNEL_ORDER_GROUPS.map(group => ({
+    group,
+    rows: visibleOrderRows.filter(row => PERSONNEL_ORDER_TYPE_GROUP[row.item.type_code as keyof typeof PERSONNEL_ORDER_TYPE_GROUP] === group.id),
+  })).filter(entry => entry.rows.length > 0 || !orderFiltersActive);
+  useEffect(() => {
+    if (!orderSearchActive) return;
+    const matchingGroups = new Set(visibleOrderRows.map(row => PERSONNEL_ORDER_TYPE_GROUP[row.item.type_code as keyof typeof PERSONNEL_ORDER_TYPE_GROUP]));
+    setCollapsedOrderGroups(current => {
+      const next = new Set(current);
+      let changed = false;
+      for (const group of matchingGroups) changed = next.delete(group) || changed;
+      return changed ? next : current;
+    });
+  }, [orderSearchActive, visibleOrderRows]);
+  function toggleOrderGroup(id: PersonnelOrderGroupId) {
+    setCollapsedOrderGroups(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
 
   function selectSection(section: TemplateSection) {
     if (section === activeSection) return;
     router.push(buildTemplateSectionHref(section, searchParams));
   }
 
-  function selectType(type: string) {
-    if (type === displayedType) return;
+  function selectTemplate(type: string, templateId?: number) {
+    if (type === displayedType && templateId === displayedTemplateId) {
+      selectedCardRef.current?.scrollIntoView?.({block:"start"});
+      return;
+    }
     setCopiedDraft(undefined);
-    setPendingSelection({ type });
+    setPendingSelection({ type, templateId });
     const params = new URLSearchParams(searchParams.toString());
     params.set("section", TEMPLATE_SECTIONS.personnelOrders);
     params.set("type", type);
-    params.delete("template_id");
+    if (templateId !== undefined) params.set("template_id", String(templateId));
+    else params.delete("template_id");
     router.push(`/admin/templates?${params.toString()}`);
   }
 
@@ -731,22 +809,80 @@ export default function TemplatesPageClient() {
       <nav className="flex flex-wrap gap-2" aria-label="Разделы шаблонов">
         <button type="button" onClick={() => selectSection(TEMPLATE_SECTIONS.tasks)} className={`${TAB_CLASS} ${activeSection === TEMPLATE_SECTIONS.tasks ? "border-blue-700 bg-blue-700 text-white shadow-sm hover:bg-blue-800 dark:border-blue-400 dark:bg-blue-500 dark:text-zinc-950 dark:hover:bg-blue-400" : "border-zinc-200 bg-zinc-100/30 text-zinc-600 hover:bg-zinc-200 dark:border-zinc-800 dark:bg-zinc-900/30 dark:text-zinc-400 dark:hover:bg-zinc-800"}`} aria-current={activeSection === TEMPLATE_SECTIONS.tasks ? "page" : undefined}>Шаблоны задач</button>
         <button type="button" onClick={() => selectSection(TEMPLATE_SECTIONS.personnelOrders)} className={`${TAB_CLASS} ${activeSection === TEMPLATE_SECTIONS.personnelOrders ? "border-blue-700 bg-blue-700 text-white shadow-sm hover:bg-blue-800 dark:border-blue-400 dark:bg-blue-500 dark:text-zinc-950 dark:hover:bg-blue-400" : "border-zinc-200 bg-zinc-100/30 text-zinc-600 hover:bg-zinc-200 dark:border-zinc-800 dark:bg-zinc-900/30 dark:text-zinc-400 dark:hover:bg-zinc-800"}`} aria-current={activeSection === TEMPLATE_SECTIONS.personnelOrders ? "page" : undefined}>Шаблоны кадровых приказов</button>
+        <button type="button" onClick={() => selectSection(TEMPLATE_SECTIONS.applications)} className={`${TAB_CLASS} ${activeSection === TEMPLATE_SECTIONS.applications ? "border-blue-700 bg-blue-700 text-white shadow-sm hover:bg-blue-800 dark:border-blue-400 dark:bg-blue-500 dark:text-zinc-950 dark:hover:bg-blue-400" : "border-zinc-200 bg-zinc-100/30 text-zinc-600 hover:bg-zinc-200 dark:border-zinc-800 dark:bg-zinc-900/30 dark:text-zinc-400 dark:hover:bg-zinc-800"}`} aria-current={activeSection === TEMPLATE_SECTIONS.applications ? "page" : undefined}>Шаблоны заявлений</button>
       </nav>
 
       {activeSection === TEMPLATE_SECTIONS.tasks ? (
         <section aria-labelledby="task-templates-heading" data-testid="task-templates-section"><h2 id="task-templates-heading" className="sr-only">Шаблоны задач</h2><RegularTasksAdminClient embedded /></section>
+      ) : activeSection === TEMPLATE_SECTIONS.applications ? (
+        <ApplicationTemplatesCatalog />
       ) : (
         <section className="space-y-3" aria-labelledby="personnel-order-templates-heading" data-testid="personnel-order-templates-catalog">
           <h2 id="personnel-order-templates-heading" className="text-xl font-semibold">Шаблоны кадровых приказов</h2>
           {catalogError ? <div role="alert" className="text-red-700">{catalogError}<button type="button" onClick={()=>setCatalogRefresh(n=>n+1)} className="ml-2 rounded border px-3 py-2">Повторить загрузку каталога</button></div> : null}
           <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">Откройте выбранный шаблон для редактирования или создайте на его основе независимый черновик с названиями RU/KZ.</p>
-          <div className="flex gap-2"><input aria-label="Поиск шаблонов кадровых приказов" value={query} onChange={(e) => setQuery(e.target.value)} className="rounded border px-2 py-1" /><select aria-label="Уровень поддержки" value={level} onChange={(e) => setLevel(e.target.value)} className="rounded border px-2 py-1"><option value="ALL">Все уровни</option><option value="SUPPORTED">SUPPORTED</option><option value="PARTIAL">PARTIAL</option><option value="NOT_IMPLEMENTED">NOT_IMPLEMENTED</option></select></div>
-          <div role="group" aria-label={language === "kk" ? "Бұйрық топтары" : "Группы приказов"} className="mb-3 flex flex-wrap gap-2">{PERSONNEL_ORDER_GROUPS.map(entry => <button type="button" key={entry.id} aria-pressed={group === entry.id} onClick={() => { const nextGroup = group === entry.id ? null : entry.id; setGroup(nextGroup); if (nextGroup && selectedItem && TEMPLATE_TYPE_GROUP[selectedItem.type_code as keyof typeof TEMPLATE_TYPE_GROUP] !== nextGroup) { const nextItem = items.find(item => TEMPLATE_TYPE_GROUP[item.type_code as keyof typeof TEMPLATE_TYPE_GROUP] === nextGroup); if (nextItem) selectType(nextItem.type_code); } }} className="rounded border px-3 py-2">{entry[language]}</button>)}</div>
-          <div className="grid gap-2 md:grid-cols-2" data-testid="personnel-order-template-list">{visibleItems.flatMap((item) => item.templates?.length ? item.templates.filter(template => `${item.type_code} ${template.name_ru} ${template.name_kk}`.toLowerCase().includes(query.toLowerCase())).map(template=><button key={template.template_id} type="button" data-catalog-template-id={template.template_id} className="rounded border p-3 text-left hover:bg-blue-50 dark:hover:bg-zinc-800" onClick={()=>{
-              setCopiedDraft(undefined);setPendingSelection({ type: item.type_code, templateId: template.template_id });
-              const params=new URLSearchParams(searchParams.toString());params.set("section",TEMPLATE_SECTIONS.personnelOrders);params.set("type",item.type_code);params.set("template_id",String(template.template_id));router.push(`/admin/templates?${params.toString()}`);
-            }} aria-pressed={selectedItem?.type_code === item.type_code && displayedTemplateId === template.template_id}><div className="font-medium">{language === "kk" ? template.name_kk || template.name_ru : template.name_ru || template.name_kk}</div><div className="font-mono text-xs">{item.type_code}</div><div className="text-sm"><PersonnelTemplateIdentity templateId={template.template_id} versionId={template.draft_version_id ?? template.template_version_id} versionNumber={template.draft_version_id ? template.draft_version_number : template.version_number} status={template.draft_version_id ? "DRAFT" : "PUBLISHED"} /></div></button>) : `${item.type_code} ${item.title_ru} ${item.title_kk}`.toLowerCase().includes(query.toLowerCase()) ? [<button key={item.type_code} type="button" onClick={() => selectType(item.type_code)} className="rounded border p-3 text-left" data-testid={`personnel-order-template-${item.type_code}`}><div className="font-medium">{localizedPersonnelTitle(item, language)}</div><div className="font-mono text-xs">{item.type_code}</div><div className="text-sm">{item.support_level} · {item.supported_locales.join(", ")}</div></button>] : [])}</div>
-          {selectedItem ? <div ref={selectedCardRef} className="scroll-mt-20" data-testid="selected-personnel-template-card"><PersonnelTemplateVariants key={selectedItem.type_code} item={selectedItem} catalog={items} initialTemplateId={selectedItem.type_code === displayedType ? displayedTemplateId : undefined} onSelected={id => { setCopiedDraft(undefined); setPendingSelection({ type: selectedItem.type_code, templateId: id }); const params = new URLSearchParams(searchParams.toString()); params.set("type", selectedItem.type_code); if (id) params.set("template_id", String(id)); else params.delete("template_id"); router.push(`/admin/templates?${params.toString()}`); }} initialDraft={copiedDraft?.item_type_code === selectedItem.type_code ? copiedDraft : undefined} onCreated={draft => { setGroup(null); setPendingSelection({ type: draft.item_type_code, templateId: draft.template_id }); setCopiedDraft(draft); const params = new URLSearchParams(searchParams.toString()); params.set("type", draft.item_type_code); params.set("template_id", String(draft.template_id)); router.push(`/admin/templates?${params.toString()}`); }} onCatalogChanged={() => setCatalogRefresh(n => n + 1)} renderEditor={(templateId, onChanged, copyActions, copyForm, createdDraft, editorItem = selectedItem, selectedTemplate, onRemoved) => <TemplateDetail key={`${editorItem.type_code}:${templateId || "default"}`} item={editorItem} selectedTemplate={selectedTemplate} templateId={templateId} onChanged={onChanged} onRemoved={onRemoved} copyActions={copyActions} copyForm={copyForm} createdDraft={createdDraft} />} /></div> : null}
+          <div className="grid gap-3 md:grid-cols-[10rem_minmax(0,1fr)_minmax(12rem,16rem)_minmax(12rem,16rem)]" data-testid="personnel-order-template-filters">
+            <label className="text-sm">Поиск по ID
+              <input type="search" inputMode="numeric" className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950" value={idQuery} onChange={event => setIdQuery(event.target.value)} placeholder="Точный ID" />
+            </label>
+            <label className="text-sm">Поиск по названию
+              <input type="search" className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950" value={nameQuery} onChange={event => setNameQuery(event.target.value)} placeholder="Русское или казахское название" />
+            </label>
+            <label className="text-sm">Вид приказа
+              <select className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950" value={typeFilter} onChange={event => setTypeFilter(event.target.value)}>
+                <option value="ALL">Все виды</option>
+                {typeOptions.map(item => <option key={item.type_code} value={item.type_code}>{localizedPersonnelTitle(item, language)}</option>)}
+              </select>
+            </label>
+            <label className="text-sm">Состояние
+              <select className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950" value={statusFilter} onChange={event => setStatusFilter(event.target.value as OrderStatusFilter)}>
+                <option value="ALL">Все состояния</option>
+                <option value="PUBLISHED_DRAFT">Опубликовано · есть черновик</option>
+                <option value="PUBLISHED">Опубликовано</option>
+                <option value="DRAFT">Черновик</option>
+                <option value="UNPUBLISHED">Не опубликовано</option>
+              </select>
+            </label>
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-700">
+            <table className="w-full min-w-[36rem] border-collapse text-left text-sm" data-testid="personnel-order-template-table">
+              <caption className="sr-only">Каталог шаблонов кадровых приказов</caption>
+              <thead className="bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"><tr>
+                <th scope="col" className="w-24 px-4 py-3 font-semibold">ID</th>
+                <th scope="col" aria-sort={nameSort === "asc" ? "ascending" : "descending"} className="px-4 py-3 font-semibold">
+                  <button type="button" onClick={() => setNameSort(current => current === "asc" ? "desc" : "asc")} className="inline-flex items-center gap-2 hover:text-blue-700 dark:hover:text-blue-300">Название <span aria-hidden="true">{nameSort === "asc" ? "↑" : "↓"}</span></button>
+                </th>
+                <th scope="col" className="w-64 px-4 py-3 font-semibold">Состояние</th>
+              </tr></thead>
+              {visibleOrderGroups.map(({ group, rows }) => {
+                const expanded = !collapsedOrderGroups.has(group.id);
+                return <tbody key={group.id} className="divide-y divide-zinc-200 dark:divide-zinc-700" data-catalog-group={group.id}>
+                  <tr className="bg-zinc-100 dark:bg-zinc-800"><th colSpan={3} scope="rowgroup" className="p-0 text-left">
+                    <button type="button" className="flex w-full items-center gap-2 px-4 py-3 font-semibold hover:bg-zinc-200 dark:hover:bg-zinc-700" aria-expanded={expanded} onClick={() => toggleOrderGroup(group.id)} data-testid={`personnel-order-group-${group.id}`}>
+                      <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+                      <span>{language === "kk" ? group.kk : group.ru}</span>
+                      <span className="text-xs font-normal text-zinc-500">{rows.length}</span>
+                    </button>
+                  </th></tr>
+                  {expanded ? rows.map(row => {
+                  const name = language === "kk" ? row.nameKk : row.nameRu;
+                  const selected = selectedItem?.type_code === row.item.type_code && displayedTemplateId === row.templateId && displayedType === row.item.type_code;
+                  const href = `/admin/templates?section=personnel-orders&type=${encodeURIComponent(row.item.type_code)}${row.templateId !== undefined ? `&template_id=${row.templateId}` : ""}`;
+                  return <tr key={row.key} data-catalog-template-id={row.templateId} data-catalog-type={row.item.type_code} data-catalog-kind={row.builtIn ? "built-in" : "variant"} className={selected ? "bg-blue-50 dark:bg-blue-950/40" : "bg-white dark:bg-zinc-950"}>
+                    <td className="px-4 py-3 tabular-nums">{row.templateId ?? "—"}</td>
+                    <td className="px-4 py-3"><a href={href} aria-current={selected ? "page" : undefined} className="font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-300" onClick={event => {
+                      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault(); selectTemplate(row.item.type_code, row.templateId);
+                    }}>{name}</a></td>
+                    <td className="px-4 py-3 text-zinc-600 dark:text-zinc-300">{ORDER_STATUS_LABELS[row.status]}</td>
+                  </tr>;
+                  }) : null}
+                </tbody>;
+              })}
+              {!visibleOrderRows.length ? <tbody><tr><td colSpan={3} className="px-4 py-6 text-center text-zinc-500">{catalogLoading ? "Загрузка шаблонов…" : "Шаблоны не найдены."}</td></tr></tbody> : null}
+            </table>
+          </div>
+          {selectedItem ? <div ref={selectedCardRef} className="scroll-mt-20" data-testid="selected-personnel-template-card"><PersonnelTemplateVariants key={selectedItem.type_code} item={selectedItem} catalog={items} initialTemplateId={selectedItem.type_code === displayedType ? displayedTemplateId : undefined} preferBuiltIn={selectedItem.type_code === displayedType && displayedTemplateId === undefined && !(selectedItem.templates ?? []).some(template => template.is_default)} showPicker={false} onSelected={id => { setCopiedDraft(undefined); setPendingSelection({ type: selectedItem.type_code, templateId: id }); const params = new URLSearchParams(searchParams.toString()); params.set("type", selectedItem.type_code); if (id) params.set("template_id", String(id)); else params.delete("template_id"); router.push(`/admin/templates?${params.toString()}`); }} initialDraft={copiedDraft?.item_type_code === selectedItem.type_code ? copiedDraft : undefined} onCreated={draft => { setPendingSelection({ type: draft.item_type_code, templateId: draft.template_id }); setCopiedDraft(draft); const params = new URLSearchParams(searchParams.toString()); params.set("type", draft.item_type_code); params.set("template_id", String(draft.template_id)); router.push(`/admin/templates?${params.toString()}`); }} onCatalogChanged={() => setCatalogRefresh(n => n + 1)} renderEditor={(templateId, onChanged, copyActions, copyForm, createdDraft, editorItem = selectedItem, selectedTemplate, onRemoved) => <TemplateDetail key={`${editorItem.type_code}:${templateId || "default"}`} item={editorItem} selectedTemplate={selectedTemplate} templateId={templateId} onChanged={onChanged} onRemoved={onRemoved} copyActions={copyActions} copyForm={copyForm} createdDraft={createdDraft} />} /></div> : null}
           <GeneralPersonnelOrderRequirements />
         </section>
       )}

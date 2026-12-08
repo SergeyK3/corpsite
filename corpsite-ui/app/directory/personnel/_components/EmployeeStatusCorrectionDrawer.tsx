@@ -1,7 +1,11 @@
 "use client";
 
 import * as React from "react";
+import { formatThrownError } from "@/lib/i18n";
 import { loadGlobalPositionCatalogCached, type TaskOrgFilterOption } from "@/lib/taskOrgFilters";
+import { getPprByPersonId } from "../_lib/pprQueryApi.client";
+import type { PprCompositeReadResponse } from "../_lib/pprQueryTypes";
+import PprNameCorrectionForm from "./PprNameCorrectionForm";
 
 export type EmployeeStatusCorrectionFormValues = {
   status: "working" | "not_working";
@@ -25,6 +29,8 @@ type Props = {
   onClose: () => void;
   onSubmit: (values: EmployeeStatusCorrectionFormValues) => Promise<void> | void;
   onSavePosition?: (values: { expected_assignment_id: number; expected_position_id: number; position_id: number; reason: string }) => Promise<void> | void;
+  nameCorrectionPersonId?: number | null;
+  onNameSaved?: (fullName: string) => void;
 };
 
 export default function EmployeeStatusCorrectionDrawer({
@@ -40,6 +46,8 @@ export default function EmployeeStatusCorrectionDrawer({
   onClose,
   onSubmit,
   onSavePosition,
+  nameCorrectionPersonId,
+  onNameSaved,
 }: Props) {
   const [status, setStatus] = React.useState<"working" | "not_working">(currentStatus);
   const [rateInput, setRateInput] = React.useState(currentRate == null ? "" : String(currentRate));
@@ -54,6 +62,11 @@ export default function EmployeeStatusCorrectionDrawer({
   const positionCorrectionAvailable = !!onSavePosition;
   const positionTabAvailable = positionCorrectionAvailable && currentAssignmentId != null && currentPositionId != null;
   const [activeTab, setActiveTab] = React.useState<"position" | "status">(positionTabAvailable ? "position" : "status");
+  const [nameCorrectionOpen, setNameCorrectionOpen] = React.useState(false);
+  const [nameCorrectionLoading, setNameCorrectionLoading] = React.useState(false);
+  const [nameCorrectionError, setNameCorrectionError] = React.useState<string | null>(null);
+  const [nameGeneral, setNameGeneral] = React.useState<PprCompositeReadResponse["general"] | null>(null);
+  const nameLoadSequence = React.useRef(0);
 
   React.useEffect(() => {
     if (!open) return;
@@ -65,7 +78,12 @@ export default function EmployeeStatusCorrectionDrawer({
     setPositionSearch("");
     setPositionReason("");
     setActiveTab(positionTabAvailable ? "position" : "status");
-  }, [open, currentStatus, currentRate, currentAssignmentId, currentPositionId, positionTabAvailable]);
+    nameLoadSequence.current += 1;
+    setNameCorrectionOpen(false);
+    setNameCorrectionLoading(false);
+    setNameCorrectionError(null);
+    setNameGeneral(null);
+  }, [open, currentStatus, currentRate, currentAssignmentId, currentPositionId, positionTabAvailable, nameCorrectionPersonId]);
 
   React.useEffect(() => {
     if (!open || currentAssignmentId == null || !positionCorrectionAvailable) return;
@@ -93,6 +111,32 @@ export default function EmployeeStatusCorrectionDrawer({
   const canSavePosition = !!onSavePosition && currentAssignmentId != null && currentPositionId != null
     && positionId != null && positionId !== currentPositionId && !!positionReason.trim();
 
+  async function openNameCorrection() {
+    if (!nameCorrectionPersonId || !onNameSaved || nameCorrectionLoading) return;
+    const sequence = ++nameLoadSequence.current;
+    setNameCorrectionOpen(true);
+    setNameCorrectionLoading(true);
+    setNameCorrectionError(null);
+    try {
+      const card = await getPprByPersonId(nameCorrectionPersonId);
+      if (sequence === nameLoadSequence.current) setNameGeneral(card.general);
+    } catch (cause) {
+      if (sequence === nameLoadSequence.current) {
+        setNameCorrectionError(formatThrownError(cause, { fallback: "Не удалось загрузить ФИО из личной карточки." }));
+      }
+    } finally {
+      if (sequence === nameLoadSequence.current) setNameCorrectionLoading(false);
+    }
+  }
+
+  function closeNameCorrection() {
+    nameLoadSequence.current += 1;
+    setNameCorrectionOpen(false);
+    setNameCorrectionLoading(false);
+    setNameCorrectionError(null);
+    setNameGeneral(null);
+  }
+
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-[70] flex overflow-x-hidden" data-testid="employee-status-correction-drawer">
@@ -114,7 +158,18 @@ export default function EmployeeStatusCorrectionDrawer({
         {error ? <p className="mt-4 rounded border border-red-200 bg-red-50 p-2 text-sm text-red-700">{error}</p> : null}
         <div className="mt-5 min-w-0 rounded border border-zinc-200 bg-zinc-50 p-3 text-sm dark:border-zinc-800 dark:bg-zinc-900/30">
           <span className="text-zinc-500">ФИО: </span><span className="break-words" data-testid="employee-status-correction-fio">{fullName || "—"}</span>
+          {nameCorrectionPersonId && onNameSaved ? <button type="button" onClick={() => void openNameCorrection()}
+            disabled={nameCorrectionOpen} data-testid="employee-status-correction-name-open"
+            className="ml-2 inline-block text-blue-700 underline disabled:opacity-50 dark:text-blue-300">Исправить ФИО</button> : null}
         </div>
+        {nameCorrectionOpen ? <div className="min-w-0">
+          {nameCorrectionLoading ? <p role="status" className="mt-3 text-sm">Загрузка ФИО…</p> : null}
+          {nameCorrectionError ? <p role="alert" className="mt-3 text-sm text-red-700">{nameCorrectionError}</p> : null}
+          {nameGeneral && nameCorrectionPersonId && onNameSaved ? <PprNameCorrectionForm
+            personId={nameCorrectionPersonId} general={nameGeneral}
+            onCancel={closeNameCorrection}
+            onSaved={(result) => { onNameSaved(result.full_name); closeNameCorrection(); }} /> : null}
+        </div> : null}
         {positionTabAvailable ? (
           <div role="tablist" aria-label="Вид исправления" className="mt-5 grid min-w-0 grid-cols-2 gap-2">
             <button type="button" role="tab" aria-selected={activeTab === "position"} data-testid="employee-correction-position-tab"
@@ -184,7 +239,7 @@ export default function EmployeeStatusCorrectionDrawer({
             >
               {saving ? "Сохранение…" : "Исправить должность"}
             </button>
-            <p className="mt-2 text-xs text-zinc-500">Меняется только должность этого назначения. Кадровый приказ не создаётся.</p>
+            <p className="mt-2 text-xs text-zinc-500">Одновременно обновляются должность в текущем назначении и карточке сотрудника. Кадровый приказ не создаётся.</p>
           </form>
         ) : null}
         {activeTab === "status" ? (

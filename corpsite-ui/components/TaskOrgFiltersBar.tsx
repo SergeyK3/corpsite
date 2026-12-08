@@ -26,6 +26,7 @@ type TaskOrgFiltersBarProps = {
   basePath?: string;
   visible?: boolean;
   className?: string;
+  compactRow?: boolean;
 };
 
 const selectClassName =
@@ -35,6 +36,7 @@ export default function TaskOrgFiltersBar({
   basePath = "/tasks",
   visible = true,
   className,
+  compactRow = false,
 }: TaskOrgFiltersBarProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -48,7 +50,9 @@ export default function TaskOrgFiltersBar({
   const [orgUnitOptions, setOrgUnitOptions] = React.useState<
     Array<{ unit_id: number; name: string; group_id: number | null }>
   >([]);
+  const [orgUnitsReady, setOrgUnitsReady] = React.useState(false);
   const [positionOptions, setPositionOptions] = React.useState<TaskOrgFilterOption[]>([]);
+  const [positionOptionsScope, setPositionOptionsScope] = React.useState<string | null>(null);
   const [refsLoading, setRefsLoading] = React.useState(false);
   const [refsError, setRefsError] = React.useState<string | null>(null);
 
@@ -58,6 +62,7 @@ export default function TaskOrgFiltersBar({
   );
 
   const hasActiveFilters = hasActiveTaskOrgFilters(filters);
+  const positionScope = `${orgGroupId ?? ""}:${filters.org_unit_id ?? ""}`;
 
   React.useEffect(() => {
     if (!visible) return;
@@ -65,6 +70,7 @@ export default function TaskOrgFiltersBar({
 
     (async () => {
       setRefsLoading(true);
+      setOrgUnitsReady(false);
       setRefsError(null);
       try {
         const options = await loadOrgUnitSelectOptions();
@@ -75,7 +81,10 @@ export default function TaskOrgFiltersBar({
         setOrgUnitOptions([]);
         setRefsError(e instanceof Error ? e.message : "Не удалось загрузить отделения.");
       } finally {
-        if (!cancelled) setRefsLoading(false);
+        if (!cancelled) {
+          setRefsLoading(false);
+          setOrgUnitsReady(true);
+        }
       }
     })();
 
@@ -97,22 +106,24 @@ export default function TaskOrgFiltersBar({
         });
         if (cancelled) return;
         setPositionOptions(options);
+        setPositionOptionsScope(positionScope);
       } catch {
         if (cancelled) return;
         setPositionOptions([]);
+        setPositionOptionsScope(positionScope);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [visible, orgGroupId, filters.org_unit_id]);
+  }, [visible, orgGroupId, filters.org_unit_id, positionScope]);
 
   React.useEffect(() => {
     if (!visible) return;
 
-    const allowedUnit = isOrgUnitAllowedForGroup(filters.org_unit_id, orgGroupId, orgUnitOptions);
-    const allowedPosition = isPositionAllowedInOptions(filters.position_id, positionOptions);
+    const allowedUnit = !orgUnitsReady || isOrgUnitAllowedForGroup(filters.org_unit_id, orgGroupId, orgUnitOptions);
+    const allowedPosition = positionOptionsScope !== positionScope || isPositionAllowedInOptions(filters.position_id, positionOptions);
     if (allowedUnit && allowedPosition) return;
 
     const params = new URLSearchParams(sp.toString());
@@ -137,7 +148,10 @@ export default function TaskOrgFiltersBar({
     filters.org_unit_id,
     filters.position_id,
     orgUnitOptions,
+    orgUnitsReady,
     positionOptions,
+    positionOptionsScope,
+    positionScope,
     sp,
     pathname,
     basePath,
@@ -173,16 +187,16 @@ export default function TaskOrgFiltersBar({
       className={["flex flex-col gap-2", className].filter(Boolean).join(" ")}
       data-testid="task-org-filters"
     >
-      <div className="flex flex-wrap items-end gap-3">
+      <div className={`flex flex-wrap gap-3 ${compactRow ? "items-start" : "items-end"}`}>
         <OrgScopeFilter
           basePath={basePath}
-          className="min-w-[220px] max-w-full"
+          className={compactRow ? "w-[240px] max-w-full [&_select]:h-9" : "min-w-[220px] max-w-full"}
           resetParamsOnChange={[...TASK_ORG_FILTER_RESET_PARAM_KEYS].filter(
             (key) => key !== "org_group_id",
           )}
         />
 
-        <div className="min-w-[220px] max-w-full">
+        <div className={compactRow ? "w-[240px] max-w-full" : "min-w-[220px] max-w-full"}>
           <label className="mb-1 block text-sm font-medium text-zinc-800 dark:text-zinc-200">
             Отделение
           </label>
@@ -193,7 +207,7 @@ export default function TaskOrgFiltersBar({
             }
             disabled={refsLoading}
             data-testid="task-org-filter-unit"
-            className={selectClassName}
+            className={compactRow ? `${selectClassName} w-full` : selectClassName}
           >
             <option value="">Все</option>
             {departmentOptions.map((unit) => (
@@ -204,7 +218,7 @@ export default function TaskOrgFiltersBar({
           </select>
         </div>
 
-        <div className="min-w-[220px] max-w-full">
+        <div className={compactRow ? "w-[240px] max-w-full" : "min-w-[220px] max-w-full"}>
           <label className="mb-1 block text-sm font-medium text-zinc-800 dark:text-zinc-200">
             Должность
           </label>
@@ -212,7 +226,7 @@ export default function TaskOrgFiltersBar({
             value={positionId}
             onChange={(e) => updateFilterParam(TASK_POSITION_ID_PARAM, e.target.value)}
             data-testid="task-org-filter-position"
-            className={selectClassName}
+            className={compactRow ? `${selectClassName} !w-full !min-w-0` : selectClassName}
           >
             <option value="">Все</option>
             {positionOptions.map((position) => (
@@ -228,7 +242,7 @@ export default function TaskOrgFiltersBar({
             type="button"
             onClick={handleReset}
             data-testid="task-org-filter-reset"
-            className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-800 dark:text-zinc-200 transition hover:bg-zinc-200 dark:hover:bg-zinc-700"
+            className={`h-9 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-800 dark:text-zinc-200 transition hover:bg-zinc-200 dark:hover:bg-zinc-700 ${compactRow ? "mt-6" : ""}`}
           >
             Сбросить
           </button>

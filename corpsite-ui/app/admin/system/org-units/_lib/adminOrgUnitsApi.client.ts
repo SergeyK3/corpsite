@@ -30,6 +30,33 @@ export type AdminOrgUnitListResponse = {
   offset: number;
 };
 
+export type UnitCurator = {
+  manager_id: number;
+  unit_id: number;
+  user_id: number;
+  curator_name: string;
+  date_from: string;
+  date_to: string | null;
+  is_active: boolean;
+};
+
+export type UnitCuratorResponse = {
+  unit_id: number;
+  unit_name: string;
+  on_date: string;
+  current: UnitCurator | null;
+  ambiguous: boolean;
+  history: UnitCurator[];
+};
+
+export type CuratorCandidate = {
+  user_id: number;
+  employee_id: number;
+  full_name: string;
+  job_code: string;
+  position_name: string;
+};
+
 export type AdminOrgUnitCreatePayload = {
   name: string;
   parent_unit_id?: number | null;
@@ -148,6 +175,22 @@ export async function fetchAdminOrgUnitDependencies(
   unitId: number,
 ): Promise<OrgUnitDependencySummary> {
   return apiFetchJson(`/admin/org-units/${unitId}/dependencies`);
+}
+
+export async function fetchUnitCurator(unitId: number): Promise<UnitCuratorResponse> {
+  return apiFetchJson(`/admin/org-units/${unitId}/curator`);
+}
+
+export async function fetchCuratorCandidates(): Promise<{ items: CuratorCandidate[] }> {
+  return apiFetchJson("/admin/org-units/curator-candidates");
+}
+
+export async function saveUnitCurator(unitId: number, payload: {
+  curator_user_id: number | null;
+  date_from: string;
+  date_to: string | null;
+}): Promise<UnitCuratorResponse> {
+  return apiFetchJson(`/admin/org-units/${unitId}/curator`, { method: "PUT", body: payload });
 }
 
 export async function createAdminOrgUnit(

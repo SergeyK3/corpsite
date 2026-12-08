@@ -29,7 +29,9 @@ export type TestEmployeeCleanupPreview = {
   counts: Record<string, number>;
   retained_counts: Record<string, number>;
   blockers: string[];
-  blocker_groups?: Array<{ table: string; count: number; columns: string[] }>;
+  blocker_groups?: Array<{ table: string; count: number; columns: string[];
+    related_ids?: { workspace_ids?: number[]; document_ids?: number[];
+      promotion_ids?: number[]; grant_ids?: number[] } }>;
   can_delete: boolean;
   snapshot_hash: string;
   file_count: number;

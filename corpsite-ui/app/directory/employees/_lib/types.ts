@@ -34,7 +34,7 @@ export type OrgUnitRef = {
 };
 
 /**
- * То, что реально приходит с backend (/directory/employees и /directory/employees/{id})
+ * Р В РЎС›Р В РЎвЂў, Р РЋРІР‚РЋР РЋРІР‚С™Р В РЎвЂў Р РЋР вЂљР В Р’ВµР В Р’В°Р В Р’В»Р РЋР Р‰Р В Р вЂ¦Р В РЎвЂў Р В РЎвЂ”Р РЋР вЂљР В РЎвЂР РЋРІР‚В¦Р В РЎвЂўР В РўвЂР В РЎвЂР РЋРІР‚С™ Р РЋР С“ backend (/directory/employees Р В РЎвЂ /directory/employees/{id})
  */
 export type EmployeeDTO = {
   is_test_marked?: boolean;
@@ -49,7 +49,7 @@ export type EmployeeDTO = {
   id: string | null;
   person_id?: number | null;
     active_assignment_id?: number | null;
-    assignments?: Array<{assignment_id:number;position_id:number;org_unit_id:number;rate:string|number;is_primary:boolean;position:Partial<Position>;org_unit:{unit_id?:number;name?:string;name_kk?:string;document_genitive_kk?:string}}>;
+    assignments?: Array<{assignment_id:number;position_id:number;org_unit_id:number;rate:string|number;is_primary:boolean;employment_type?:string|null;start_date?:string|null;assignment_key?:string|null;position:Partial<Position>;org_unit:{unit_id?:number;name?:string;name_kk?:string;document_genitive_kk?:string}}>;
   additional_assignments?: Array<{ assignment_id: number; position_id: number; org_unit_id: number; rate: string | number; is_primary: boolean; position: Partial<Position>; org_unit: { name?: string; name_kk?: string; document_genitive_kk?: string } }>;
 
   has_current_assignment?: boolean;
@@ -234,21 +234,23 @@ export type UserCreatePayload = {
   password: string;
   unit_id?: number | null;
   is_active?: boolean;
+  must_change_password?: boolean;
+  test_account?: boolean;
 };
 
 /**
- * Алиасы для совместимости с текущими компонентами UI
+ * Р В РЎвЂ™Р В Р’В»Р В РЎвЂР В Р’В°Р РЋР С“Р РЋРІР‚в„– Р В РўвЂР В Р’В»Р РЋР РЏ Р РЋР С“Р В РЎвЂўР В Р вЂ Р В РЎВР В Р’ВµР РЋР С“Р РЋРІР‚С™Р В РЎвЂР В РЎВР В РЎвЂўР РЋР С“Р РЋРІР‚С™Р В РЎвЂ Р РЋР С“ Р РЋРІР‚С™Р В Р’ВµР В РЎвЂќР РЋРЎвЂњР РЋРІР‚В°Р В РЎвЂР В РЎВР В РЎвЂ Р В РЎвЂќР В РЎвЂўР В РЎВР В РЎвЂ”Р В РЎвЂўР В Р вЂ¦Р В Р’ВµР В Р вЂ¦Р РЋРІР‚С™Р В Р’В°Р В РЎВР В РЎвЂ UI
  */
 export type EmployeeListResponse = EmployeesResponse;
 export type EmployeeDetails = EmployeeDTO;
 
 /**
- * Таблица сейчас умеет читать DTO напрямую
+ * Р В РЎС›Р В Р’В°Р В Р’В±Р В Р’В»Р В РЎвЂР РЋРІР‚В Р В Р’В° Р РЋР С“Р В Р’ВµР В РІвЂћвЂ“Р РЋРІР‚РЋР В Р’В°Р РЋР С“ Р РЋРЎвЂњР В РЎВР В Р’ВµР В Р’ВµР РЋРІР‚С™ Р РЋРІР‚РЋР В РЎвЂР РЋРІР‚С™Р В Р’В°Р РЋРІР‚С™Р РЋР Р‰ DTO Р В Р вЂ¦Р В Р’В°Р В РЎвЂ”Р РЋР вЂљР РЋР РЏР В РЎВР РЋРЎвЂњР РЋР вЂ№
  */
 export type EmployeeListItem = EmployeeDTO;
 
 /**
- * Нормализованный формат (если понадобится единый вид)
+ * Р В РЎСљР В РЎвЂўР РЋР вЂљР В РЎВР В Р’В°Р В Р’В»Р В РЎвЂР В Р’В·Р В РЎвЂўР В Р вЂ Р В Р’В°Р В Р вЂ¦Р В Р вЂ¦Р РЋРІР‚в„–Р В РІвЂћвЂ“ Р РЋРІР‚С›Р В РЎвЂўР РЋР вЂљР В РЎВР В Р’В°Р РЋРІР‚С™ (Р В Р’ВµР РЋР С“Р В Р’В»Р В РЎвЂ Р В РЎвЂ”Р В РЎвЂўР В Р вЂ¦Р В Р’В°Р В РўвЂР В РЎвЂўР В Р’В±Р В РЎвЂР РЋРІР‚С™Р РЋР С“Р РЋР РЏ Р В Р’ВµР В РўвЂР В РЎвЂР В Р вЂ¦Р РЋРІР‚в„–Р В РІвЂћвЂ“ Р В Р вЂ Р В РЎвЂР В РўвЂ)
  */
 export type Employee = {
   id: string;

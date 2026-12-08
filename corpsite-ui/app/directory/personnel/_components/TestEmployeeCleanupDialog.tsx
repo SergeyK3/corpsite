@@ -28,6 +28,7 @@ const tableLabels: Record<string, string> = {
   employees: "Сотрудник",
   users: "Учётная запись",
   person_assignments: "Назначения",
+  access_grants: "Права доступа тестовой записи",
   employee_assignment_links: "Связи назначений",
   personnel_orders: "Кадровые приказы",
   personnel_order_items: "Пункты приказов",
@@ -63,7 +64,67 @@ const tableLabels: Record<string, string> = {
   ppr_migration_section_status_projection: "Исторические срезы кадровой миграции",
   employee_onboarding_notification_recipients: "Получатели уведомлений адаптации",
   employee_onboarding_notification_deliveries: "Доставка уведомлений адаптации",
+  operational_order_audience_entries: "Предоставление доступа к официальным приказам",
+  operational_order_bilingual_reconciliations: "Сверки языковых версий приказов",
+  operational_order_content_confirmations: "Подтверждения содержания приказов",
+  operational_order_document_versions: "Версии официальных приказов",
+  operational_order_documents: "Официальные приказы",
+  operational_order_draft_audit: "История рабочих проектов приказов",
+  operational_order_draft_workspaces: "Рабочие проекты приказов",
+  operational_order_lifecycle_audit: "История подписания и публикации приказов",
+  operational_order_lifecycle_command_idempotency: "Зарегистрированные команды по приказам",
+  operational_order_official_pdfs: "Официальные PDF приказов",
+  operational_order_promotion_audit: "История оформления официальных приказов",
+  operational_order_promotions: "Связи проектов с официальными приказами",
+  operational_order_signing_attestations: "Подтверждения подписи приказов",
+  operational_order_signing_authority: "Полномочия на подписание приказов",
 };
+
+const blockerReasons: Record<string, string> = {
+  access_grants: "Права других пользователей сохраняются; ссылка на выдавшую учётную запись обязательна.",
+  operational_order_audience_entries: "Доступ к опубликованным приказам и его происхождение сохраняются.",
+  operational_order_bilingual_reconciliations: "Результаты сверки опубликованных приказов сохраняются в истории.",
+  operational_order_content_confirmations: "Подтверждения содержания сохраняются; перенос ссылки на подтвердившего не предусмотрен.",
+  operational_order_document_versions: "Версии официальных приказов сохраняются вместе с обязательным авторством.",
+  operational_order_documents: "Опубликованные и подписанные приказы сохраняются; их создатель и подписант указаны в документе.",
+  operational_order_draft_audit: "История проектов сохраняется; перенос ссылки на автора события не предусмотрен.",
+  operational_order_draft_workspaces: "Проекты связаны с официальными приказами и сохраняются вместе с ними.",
+  operational_order_lifecycle_audit: "История действий с официальными приказами сохраняется.",
+  operational_order_lifecycle_command_idempotency: "Записи выполненных команд сохраняются для защиты от повторного выполнения.",
+  operational_order_official_pdfs: "Официальные PDF сохраняются вместе с приказами.",
+  operational_order_promotion_audit: "История создания официальных приказов сохраняется.",
+  operational_order_promotions: "Связи проекта с официальным приказом сохраняются.",
+  operational_order_signing_attestations: "Подтверждения подписи сохраняются вместе с официальным приказом.",
+  operational_order_signing_authority: "Назначенные полномочия на подпись сохраняются в истории приказа.",
+};
+
+const blockerTableLabels: Record<string, string> = {
+  access_grants: "Права доступа, выданные тестовой учётной записью",
+};
+
+const blockerColumnLabels: Record<string, string> = {
+  granted_by_user_id: "выдал доступ", reconciled_by_user_id: "выполнил сверку",
+  confirmer_user_id: "подтвердил содержание", created_by_user_id: "создал запись",
+  issuer_verified_by_user_id: "проверил издателя", published_by_user_id: "опубликовал",
+  ready_for_signature_by_user_id: "передал на подпись", registered_by_user_id: "зарегистрировал",
+  signed_by_user_id: "подписал", actor_user_id: "выполнил действие",
+  actor_employee_id: "действовал как сотрудник", author_assignment_id: "назначение автора",
+  author_person_id: "автор приказа", record_creator_user_id: "создатель проекта",
+  promoted_by_user_id: "оформил официальный приказ", assigned_by_user_id: "назначил полномочия",
+};
+
+type BlockerGroup = NonNullable<TestEmployeeCleanupPreview["blocker_groups"]>[number];
+
+function blockerReferences(group: BlockerGroup): string {
+  const ids = group.related_ids ?? {};
+  const parts: string[] = [];
+  if (ids.workspace_ids?.length) parts.push(`проекты № ${ids.workspace_ids.join(", ")}`);
+  if (ids.document_ids?.length) parts.push(`документы № ${ids.document_ids.join(", ")}`);
+  if (ids.promotion_ids?.length && !ids.workspace_ids?.length && !ids.document_ids?.length)
+    parts.push(`оформления № ${ids.promotion_ids.join(", ")}`);
+  if (ids.grant_ids?.length) parts.push(`права № ${ids.grant_ids.join(", ")}`);
+  return parts.join("; ");
+}
 
 const historyActionLabels: Record<string, string> = {
   CANCEL_PENDING_DELIVERIES: "Ожидающие доставки будут отменены с сохранением снимка",
@@ -78,7 +139,26 @@ const historyActionLabels: Record<string, string> = {
 function blockerLabel(detail: string): string {
   const match = detail.match(/^(?:Внешняя зависимость|Неописанная связь|Составная внешняя зависимость) ([a-z_]+)\.[a-z_]+: (\d+)$/);
   if (!match) return detail;
-  return `${tableLabels[match[1]] ?? "Связанные данные"}: ${match[2]} — требуется отдельное решение`;
+  return `${tableLabels[match[1]] ?? `Связь ${match[1]}`}: ${match[2]} — требуется отдельное решение`;
+}
+
+function formatRelatedIds(ids: number[]): string {
+  const values = [...new Set(ids)].sort((a, b) => a - b);
+  return values.length < 3 ? values.join(" и ")
+    : `${values.slice(0, -1).join(", ")} и ${values.at(-1)}`;
+}
+
+function blockerSummary(preview: TestEmployeeCleanupPreview): string {
+  const groups = preview.blocker_groups ?? [];
+  const documentIds = groups.flatMap((group) => group.table.startsWith("operational_order_")
+    ? group.related_ids?.document_ids ?? [] : []);
+  if (documentIds.length) return `сотрудник связан с приказами № ${formatRelatedIds(documentIds)}`;
+  const workspaceIds = groups.flatMap((group) => group.table.startsWith("operational_order_draft_")
+    ? group.related_ids?.workspace_ids ?? [] : []);
+  if (workspaceIds.length) return `сотрудник связан с проектами № ${formatRelatedIds(workspaceIds)}`;
+  const first = preview.blockers.find((blocker) =>
+    blocker !== "Сотрудник не подтверждён как тестовый системным администратором");
+  return first ? blockerLabel(first) : "серверный предпросмотр обнаружил препятствие";
 }
 
 export default function TestEmployeeCleanupDialog({
@@ -98,7 +178,12 @@ export default function TestEmployeeCleanupDialog({
   React.useEffect(() => {
     let alive = true;
     void previewTestEmployeeCleanup(employeeId)
-      .then((result) => { if (alive) setPreview(result); })
+      .then((result) => {
+        if (alive) {
+          setPreview(result);
+          setStage(result.is_test_marked ? "delete" : "mark");
+        }
+      })
       .catch((cause) => { if (alive) setError(mapPersonnelLkApiError(cause, "Не удалось загрузить состав удаления.")); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
@@ -115,7 +200,7 @@ export default function TestEmployeeCleanupDialog({
   }, [preview?.snapshot_hash]);
 
   async function submit() {
-    if (!preview || submitting || (stage === "delete" && (!confirmed || !preview.can_delete))) return;
+    if (!preview || submitting || (stage !== "mark" && (!confirmed || !preview.can_delete))) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -173,6 +258,10 @@ export default function TestEmployeeCleanupDialog({
   });
   const evidenceLength = evidence.trim().length;
   const nameMatches = confirmedName === preview?.full_name;
+  const deletionAllowed = preview?.can_delete === true;
+  const deletionBlocked = preview != null && stage !== "mark" && !deletionAllowed;
+  const otherMarkBlockers = stage === "mark" && preview?.blockers.some((blocker) =>
+    blocker !== "Сотрудник не подтверждён как тестовый системным администратором");
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4" data-testid="test-employee-dialog-backdrop">
       <section role="dialog" aria-modal="true" aria-label={title} className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl bg-white p-5 shadow-xl dark:bg-zinc-900">
@@ -185,6 +274,7 @@ export default function TestEmployeeCleanupDialog({
           <div className="mt-4 space-y-3">
             <div className="rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-700">
               <p className="mb-2 font-medium">Будут удалены</p>
+              {!preview.can_delete ? <p className="mb-2 text-zinc-600 dark:text-zinc-400">Пока есть блокеры, удаление не выполняется.</p> : null}
               {groupedRows.length ? <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1">
                 {groupedRows.map(([label, count]) => <React.Fragment key={label}>
                   <dt>{label}</dt><dd className="text-right font-medium">{count}</dd>
@@ -215,8 +305,11 @@ export default function TestEmployeeCleanupDialog({
             {preview.blockers.length ? <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
               <p className="font-medium">Препятствуют удалению</p>
               <ul className="mt-1 list-disc pl-5">
-                {blockerGroups.map((group) => <li key={group.table}>
-                  {tableLabels[group.table] ?? "Связанные данные нового типа"}: {group.count} — требуется отдельное решение
+                {blockerGroups.map((group) => <li key={group.table} className="mb-2">
+                  <span className="font-medium">{blockerTableLabels[group.table] ?? tableLabels[group.table] ?? `Связь ${group.table}`}: {group.count}</span>
+                  {blockerReferences(group) ? <span> · {blockerReferences(group)}</span> : null}
+                  <span className="block">Связь: {group.columns.map((column) => blockerColumnLabels[column] ?? column).join(", ")}.</span>
+                  <span className="block">{blockerReasons[group.table] ?? "Сервер не разрешает удаление связи без отдельной проверки её владельца и истории."}</span>
                 </li>)}
                 {ungroupedBlockers.map((blocker) => <li key={blocker}>{blockerLabel(blocker)}</li>)}
               </ul>
@@ -264,27 +357,35 @@ export default function TestEmployeeCleanupDialog({
             <textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} rows={3} maxLength={1000}
               className="mt-1 w-full rounded-md border border-zinc-300 p-2 dark:border-zinc-700 dark:bg-zinc-950" />
           </label>
+          <p className="text-zinc-600 dark:text-zinc-400">Пример основания: номер или название тестового сценария, по которому создана карточка.</p>
           <p className={evidenceLength > 0 && evidenceLength < 12 ? "text-amber-700 dark:text-amber-300" : "text-zinc-600 dark:text-zinc-400"}>
             Основание: от 12 до 1000 символов после удаления пробелов по краям. Сейчас: {evidenceLength}.
           </p>
+          {otherMarkBlockers && preview ? <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-2 text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+            После разметки останутся другие препятствия: {blockerSummary(preview)}. Подробности связей показаны выше.
+          </p> : null}
           <label className="block">Введите точное ФИО
             <input value={confirmedName} onChange={(event) => setConfirmedName(event.target.value)}
               className="mt-1 w-full rounded-md border border-zinc-300 p-2 dark:border-zinc-700 dark:bg-zinc-950" />
           </label>
           {confirmedName && !nameMatches ? <p className="text-amber-700 dark:text-amber-300">Введите ФИО точно как в карточке, включая пробелы.</p> : null}
-        </div> : <div className="mt-4 space-y-3 text-sm">
-          {stage === "blocked" ? <p role="status" className="text-amber-700 dark:text-amber-300">Тестовое происхождение подтверждено. Удаление пока заблокировано указанными зависимостями.</p> : null}
+        </div> : deletionAllowed ? <div className="mt-4 space-y-3 text-sm">
           <p className="font-medium text-red-700 dark:text-red-400">Сотрудник и связанные с ним тестовые данные будут удалены без возможности восстановления через интерфейс системы.</p>
-          <TestCleanupConfirmationCheckbox checked={confirmed} onChange={setConfirmed} />
-        </div>}
+          {preview && !loading ? <TestCleanupConfirmationCheckbox checked={confirmed} onChange={setConfirmed} />
+            : <p role="status">Дождитесь завершения загрузки зависимостей перед подтверждением.</p>}
+        </div> : null}
         {error ? <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-400">{error}</p> : null}
-        <div className="mt-5 flex justify-end gap-2">
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
           <button type="button" onClick={onClose} disabled={submitting} className="rounded-md border px-3 py-2 text-sm">Отмена</button>
-          {stage !== "blocked" ? <button type="button" onClick={() => void submit()}
-            disabled={submitting || !preview || (stage === "mark" ? evidenceLength < 12 || !nameMatches : !preview.can_delete || !confirmed)}
+          {stage === "mark" ? <p className="max-w-sm text-sm text-zinc-600 dark:text-zinc-400">Отметка сохранится, и система заново проверит зависимости.</p> : null}
+          {deletionBlocked && preview ? <p role="status" className="max-w-sm text-sm text-amber-800 dark:text-amber-200">
+            Удаление заблокировано: {blockerSummary(preview)}.
+          </p> : null}
+          <button type="button" onClick={() => void submit()}
+            disabled={submitting || !preview || (stage === "mark" ? evidenceLength < 12 || !nameMatches : !deletionAllowed || !confirmed)}
             className="rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
             {submitting ? "Выполнение…" : stage === "mark" ? "Подтвердить тестовую запись" : "Удалить окончательно"}
-          </button> : null}
+          </button>
         </div>
       </section>
     </div>

@@ -61,7 +61,21 @@ export async function getPprByPersonId(
 }
 
 export type ApprovedCardRecord = { section: "education" | "training" | "category"; record_id: number;
-  document: import("@/app/profile/personal-card/_lib/selfPersonalCardApi.client").CardDocument };
+  direct_upload?: boolean;
+  document: import("@/app/profile/personal-card/_lib/selfPersonalCardApi.client").CardDocument & { uploaded_by?: number; uploaded_at?: string } };
+export async function attachCardRecordDocument(personId: number, section: ApprovedCardRecord["section"],
+  recordId: number, file: File): Promise<void> {
+  const data = new FormData();
+  data.set("section", section);
+  data.set("record_id", String(recordId));
+  data.set("document_type", section === "education" ? "diploma" : section === "category" ? "category_certificate" : "certificate");
+  data.set("file", file);
+  const path = `/api/ppr/persons/${personId}/record-documents`;
+  const response = await fetch(resolveApiUrl(path), { method: "POST", headers: buildHeaders({ Accept: "application/json" }),
+    body: data, cache: "no-store" });
+  const body = await readJsonSafe(response);
+  if (!response.ok) throw toApiError(response.status, body, { method: "POST", url: path });
+}
 export async function getApprovedCardRecords(personId: number, signal?: AbortSignal): Promise<ApprovedCardRecord[]> {
   const response = await pprGetJson<{ items: ApprovedCardRecord[] }>(
     `/api/ppr/card-change-requests/persons/${personId}/approved-records`, signal);

@@ -85,6 +85,7 @@ export type MeInfo = {
     assign_signing_authority?: boolean;
     mark_ready_for_signature?: boolean;
     return_from_signature?: boolean;
+    sign_document?: boolean;
     archive_review?: boolean;
   };
   /** WP-II — aggregate read projection used for navigation and direct-route access. */

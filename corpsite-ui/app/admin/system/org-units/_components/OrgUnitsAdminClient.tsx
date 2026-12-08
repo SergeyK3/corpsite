@@ -20,6 +20,8 @@ import {
   deleteAdminOrgUnit,
   fetchAdminOrgUnitDependencies,
   fetchAdminOrgUnits,
+  fetchCuratorCandidates,
+  fetchUnitCurator,
   findRootUnits,
   formatBulkDeleteSummary,
   formatDependencyList,
@@ -27,12 +29,15 @@ import {
   mapAdminOrgUnitsApiError,
   previewBulkDeleteAdminOrgUnits,
   resolveGroupLabel,
+  saveUnitCurator,
   updateAdminOrgUnit,
   type AdminOrgUnit,
   type AdminOrgUnitListParams,
   type BulkDeletePreviewResponse,
   type BulkDeleteResultRow,
+  type CuratorCandidate,
   type OrgUnitDependencySummary,
+  type UnitCuratorResponse,
 } from "../_lib/adminOrgUnitsApi.client";
 import { fetchDepartmentGroups, type DepartmentGroupRow } from "@/lib/orgScope";
 import { recordStatusLabel } from "@/lib/i18n";
@@ -94,6 +99,14 @@ export default function OrgUnitsAdminClient() {
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [curator, setCurator] = useState<UnitCuratorResponse | null>(null);
+  const [curatorCandidates, setCuratorCandidates] = useState<CuratorCandidate[]>([]);
+  const [curatorUserId, setCuratorUserId] = useState("");
+  const [curatorStart, setCuratorStart] = useState("");
+  const [curatorEnd, setCuratorEnd] = useState("");
+  const [curatorLoading, setCuratorLoading] = useState(false);
+  const [curatorSaving, setCuratorSaving] = useState(false);
+  const [curatorError, setCuratorError] = useState<string | null>(null);
 
   const [dependencyDialog, setDependencyDialog] = useState<{
     unit: AdminOrgUnit;
@@ -161,6 +174,27 @@ export default function OrgUnitsAdminClient() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!activeUnit || drawerMode !== "edit") return;
+    let live = true;
+    setCuratorLoading(true);
+    setCuratorError(null);
+    void Promise.all([fetchUnitCurator(activeUnit.unit_id), fetchCuratorCandidates()])
+      .then(([assignment, candidates]) => {
+        if (!live) return;
+        setCurator(assignment);
+        setCuratorCandidates(candidates.items ?? []);
+        setCuratorUserId(assignment.current ? String(assignment.current.user_id) : "");
+        setCuratorStart(assignment.current?.date_from ?? assignment.on_date);
+        setCuratorEnd(assignment.current?.date_to ?? "");
+      })
+      .catch((err) => {
+        if (live) setCuratorError(mapAdminOrgUnitsApiError(err, "Не удалось загрузить куратора."));
+      })
+      .finally(() => { if (live) setCuratorLoading(false); });
+    return () => { live = false; };
+  }, [activeUnit, drawerMode]);
 
   const groupLabelById = useMemo(
     () => new Map(groups.map((g) => [g.group_id, g.group_name])),
@@ -324,6 +358,29 @@ export default function OrgUnitsAdminClient() {
       setError(message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleSaveCurator() {
+    if (!activeUnit || !curatorStart || curatorLoading) return;
+    if (curatorEnd && curatorEnd < curatorStart) {
+      setCuratorError("Дата окончания раньше даты начала курации.");
+      return;
+    }
+    setCuratorSaving(true);
+    setCuratorError(null);
+    try {
+      const assignment = await saveUnitCurator(activeUnit.unit_id, {
+        curator_user_id: curatorUserId ? Number(curatorUserId) : null,
+        date_from: curatorStart,
+        date_to: curatorEnd || null,
+      });
+      setCurator(assignment);
+      setSuccess("Куратор подразделения сохранён.");
+    } catch (err) {
+      setCuratorError(mapAdminOrgUnitsApiError(err, "Не удалось сохранить куратора."));
+    } finally {
+      setCuratorSaving(false);
     }
   }
 
@@ -965,6 +1022,50 @@ export default function OrgUnitsAdminClient() {
                   />
                   Разрешить дубль имени у того же родителя
                 </label>
+                {drawerMode === "edit" && activeUnit ? (
+                  <fieldset className="space-y-2 rounded-lg border border-zinc-300 p-3 dark:border-zinc-700">
+                    <legend className="px-1 text-sm font-medium">Курирующий заместитель</legend>
+                    {curatorLoading ? <p className="text-xs">Загрузка куратора…</p> : null}
+                    {curatorError ? <p className="text-xs text-red-700">{curatorError}</p> : null}
+                    {curator?.ambiguous ? <p className="text-xs text-red-700">У подразделения несколько действующих кураторов.</p> : null}
+                    <select
+                      aria-label="Курирующий заместитель"
+                      data-testid="org-unit-curator-user"
+                      value={curatorUserId}
+                      onChange={(e) => setCuratorUserId(e.target.value)}
+                      disabled={curatorLoading}
+                      className="w-full rounded-lg border border-zinc-300 px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+                    >
+                      <option value="">— не назначен —</option>
+                      {curator?.current && !curatorCandidates.some((row) => row.user_id === curator.current?.user_id) ? (
+                        <option value={String(curator.current.user_id)}>{curator.current.curator_name} (текущее назначение недоступно)</option>
+                      ) : null}
+                      {curatorCandidates.map((row) => (
+                        <option key={row.user_id} value={String(row.user_id)}>
+                          {row.full_name} — {row.position_name}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="block text-xs">
+                      Действует с
+                      <input type="date" value={curatorStart} onChange={(e) => setCuratorStart(e.target.value)}
+                        data-testid="org-unit-curator-start" className="mt-1 w-full rounded-lg border border-zinc-300 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900" />
+                    </label>
+                    <label className="block text-xs">
+                      По (необязательно)
+                      <input type="date" value={curatorEnd} onChange={(e) => setCuratorEnd(e.target.value)}
+                        data-testid="org-unit-curator-end" className="mt-1 w-full rounded-lg border border-zinc-300 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900" />
+                    </label>
+                    {curator?.current ? <p className="text-xs text-zinc-500">Сейчас: {curator.current.curator_name}, с {curator.current.date_from}.</p> : null}
+                    <button type="button" onClick={() => void handleSaveCurator()}
+                      disabled={curatorLoading || curatorSaving || !curatorStart || curator?.ambiguous}
+                      data-testid="org-unit-curator-save"
+                      className="rounded-lg border border-zinc-400 px-3 py-1 text-sm disabled:opacity-50 dark:border-zinc-600">
+                      {curatorSaving ? "Сохранение…" : "Сохранить куратора"}
+                    </button>
+                    <p className="text-xs text-zinc-500">Руководитель подразделения хранится отдельно.</p>
+                  </fieldset>
+                ) : null}
                 <button
                   type="submit"
                   disabled={saving}

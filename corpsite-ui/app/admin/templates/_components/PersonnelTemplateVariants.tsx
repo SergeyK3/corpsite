@@ -6,8 +6,8 @@ import PersonnelTemplateTypeDialog from "./PersonnelTemplateTypeDialog";
 import { listPersonnelIndependentTemplates, listPersonnelTemplateVersions,
   type PersonnelIndependentTemplate, type PersonnelOrderTemplateCatalogItem, type PersonnelOrderTemplateDraft } from "../_lib/personnelOrderTemplatesApi.client";
 
-export default function PersonnelTemplateVariants({ item, catalog = [item], initialDraft, initialTemplateId, onSelected, onCreated, onCatalogChanged, renderEditor }: {
-  item: PersonnelOrderTemplateCatalogItem; catalog?: PersonnelOrderTemplateCatalogItem[]; initialDraft?: PersonnelOrderTemplateDraft; initialTemplateId?: number;
+export default function PersonnelTemplateVariants({ item, catalog = [item], initialDraft, initialTemplateId, preferBuiltIn = false, showPicker = true, onSelected, onCreated, onCatalogChanged, renderEditor }: {
+  item: PersonnelOrderTemplateCatalogItem; catalog?: PersonnelOrderTemplateCatalogItem[]; initialDraft?: PersonnelOrderTemplateDraft; initialTemplateId?: number; preferBuiltIn?: boolean; showPicker?: boolean;
   onSelected?: (templateId: number | undefined) => void;
   onCreated?: (draft: PersonnelOrderTemplateDraft) => void;
   onCatalogChanged?: () => void;
@@ -56,9 +56,13 @@ export default function PersonnelTemplateVariants({ item, catalog = [item], init
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [loadedTemplateId, setLoadedTemplateId] = useState<number | null>();
   useEffect(() => {
+    if (preferBuiltIn) {
+      if (selected !== undefined) { setSelected(undefined); setSelectionCleared(false); setCreatedDraft(undefined); setCopying(false); }
+      return;
+    }
     if (initialTemplateId == null || initialTemplateId === selected) return;
     setSelected(initialTemplateId); setSelectionCleared(false); setCreatedDraft(undefined); setCopying(false);
-  }, [initialTemplateId]);
+  }, [initialTemplateId, preferBuiltIn]);
   useEffect(() => {
     let cancelled = false;
     // Keep the validated card mounted while refreshing the same type after
@@ -73,7 +77,7 @@ export default function PersonnelTemplateVariants({ item, catalog = [item], init
       setTemplatesLoaded(true);
       const current = currentSelection.current;
       const valid = result.items.some(t => t.template_id === current.selected);
-      if (!valid && !current.selectionCleared) {
+      if (!valid && !current.selectionCleared && !preferBuiltIn) {
         const fallback = result.items.find(t => t.is_default)?.template_id ?? result.items[0]?.template_id;
         setSelected(fallback);
         if (current.selected != null) onSelected?.(fallback);
@@ -87,7 +91,7 @@ export default function PersonnelTemplateVariants({ item, catalog = [item], init
       }
     });
     return () => { cancelled = true; };
-  }, [editorItem.type_code, refresh]);
+  }, [editorItem.type_code, refresh, preferBuiltIn]);
   useEffect(() => {
     let cancelled = false;
     setVersions([]); setSource(undefined);
@@ -137,12 +141,12 @@ export default function PersonnelTemplateVariants({ item, catalog = [item], init
     sourceVersion={versions.find(v => v.template_version_id === source)} onClose={() => setCopying(false)}
     onCreated={(draft, target) => { setSelectionCleared(false); setEditorItem(target); setCreatedDraft(draft); setSelected(draft.template_id); setRefresh(n => n + 1); setCopying(false); onCreated?.(draft); }} /> : null;
   return <section className="mt-4 space-y-3" data-testid="personnel-independent-templates">
-    <div role="group" aria-label={kk ? "Үлгі нұсқалары" : "Самостоятельные шаблоны"} className="grid gap-2 sm:grid-cols-2">
+    {showPicker ? <div role="group" aria-label={kk ? "Үлгі нұсқалары" : "Самостоятельные шаблоны"} className="grid gap-2 sm:grid-cols-2">
       {templates.map(t => <button key={t.template_id} type="button" aria-pressed={selected === t.template_id}
         data-template-id={t.template_id} onClick={() => { setSelectionCleared(false); setSelected(t.template_id); setCreatedDraft(undefined); setCopying(false); setError(""); onSelected?.(t.template_id); }} className="rounded border px-3 py-2">
         {kk ? t.name_kk || t.name_ru : t.name_ru || t.name_kk}{t.is_default ? (kk ? " · Әдепкі" : " · По умолчанию") : ""}<span className="ml-2 text-xs text-zinc-500">#{t.template_id}</span>
       </button>)}
-    </div>
+    </div> : null}
     {errorMessage && !copying && !legacySchema ? <p role="alert">{errorMessage}{loadStatus ? ` (HTTP ${loadStatus})` : ""}</p> : null}
     {publication && publication.template_id === selected ? <p role="status" data-testid="template-publication-success" className="text-sm text-emerald-700">{kk ? `«${selectedTemplate?.name_kk || publication.title_kk}» үлгісінің v${publication.version_number} нұсқасы жарияланды.` : `Версия v${publication.version_number} шаблона «${selectedTemplate?.name_ru || publication.title_ru}» опубликована.`}</p> : null}
     {copyForm}

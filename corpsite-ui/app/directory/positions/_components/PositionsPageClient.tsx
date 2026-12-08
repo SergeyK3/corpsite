@@ -324,6 +324,7 @@ export default function PositionsPageClient() {
   const [pageError, setPageError] = React.useState<string | null>(null);
   const saveInFlight=React.useRef(false);
   const saveTargetId=React.useRef<number|null>(null);
+  const pendingCreatedAllowedLink=React.useRef<{positionId:number;orgUnitId:number}|null>(null);
   const editorRequest=React.useRef(0);
   const [drawerError, setDrawerError] = React.useState<string | null>(null);
 
@@ -497,7 +498,7 @@ export default function PositionsPageClient() {
 
   function openCreate() {
     if(saveInFlight.current)return;
-    ++editorRequest.current;saveTargetId.current=null;
+    ++editorRequest.current;saveTargetId.current=null;pendingCreatedAllowedLink.current=null;
     setDrawerError(null);
     setSelectedItem(null);
     setDrawerMode("create");
@@ -506,6 +507,7 @@ export default function PositionsPageClient() {
 
   async function openEdit(item: PositionItem) {
     if(saveInFlight.current)return;
+    pendingCreatedAllowedLink.current=null;
     const request=++editorRequest.current;
     setDrawerError(null);setPageError(null);
     try {
@@ -519,7 +521,7 @@ export default function PositionsPageClient() {
 
   function closeDrawer() {
     if (saveInFlight.current) return;
-    ++editorRequest.current;saveTargetId.current=null;
+    ++editorRequest.current;saveTargetId.current=null;pendingCreatedAllowedLink.current=null;
     setDrawerOpen(false);
     setDrawerError(null);
     setSelectedItem(null);
@@ -535,7 +537,7 @@ export default function PositionsPageClient() {
     setPageSuccess(null);
     try {
       const payload = await apiFetchJson<PositionsResponse>(API_BASE, {
-        query: { limit: CATALOG_PAGE_SIZE, offset: 0 },
+        query: { limit: CATALOG_PAGE_SIZE, offset: 0, selectable_only: true },
       });
       setAllowedPositionCatalog(normalizeItems(payload).items);
     } catch (error) {
@@ -567,7 +569,7 @@ export default function PositionsPageClient() {
         { method: "PUT" },
       );
       setAllowedPositionCatalogOpen(false);
-      setPageSuccess(`Должность «${item.name}» разрешена для выбранного подразделения.`);
+      setPageSuccess(`Должность «${item.name}» добавлена в список выбранного отделения.`);
       await loadItems();
     } catch (error) {
       setAllowedPositionCatalogError(extractErrorMessage(error));
@@ -592,9 +594,21 @@ export default function PositionsPageClient() {
       // Remember a committed create before its verification GET. A read failure
       // must turn the next attempt into PUT for this ID, never another POST.
       saveTargetId.current=id;setSelectedItem({...payload,position_id:id,revision:mutation.revision??values.expected_revision});setDrawerMode("edit");
+      if(knownId==null && canDeletePositions && orgUnitId!=null && positionScope==="allowed"){
+        pendingCreatedAllowedLink.current={positionId:id,orgUnitId};
+      }
       const readBack=await apiFetchJson<SavedPosition>(`${API_BASE}/${id}`);
       const savedValues=verifyPositionSaved(payload,readBack,id);
-      setSelectedItem(readBack);setPageSuccess(`Должность «${readBack.name}» сохранена.`);
+      const pendingLink=pendingCreatedAllowedLink.current;
+      if(pendingLink?.positionId===id){
+        try{
+          await apiFetchJson(`/directory/org-units/${pendingLink.orgUnitId}/allowed-positions/${id}`,{method:"PUT"});
+          pendingCreatedAllowedLink.current=null;
+        }catch(error){
+          throw new Error(`Должность создана в общем справочнике, но не добавлена в список отделения: ${extractErrorMessage(error)}. Повторите сохранение.`);
+        }
+      }
+      setSelectedItem(readBack);setPageSuccess(`Должность «${readBack.name}» сохранена${pendingLink ? " и добавлена в список отделения" : ""}.`);
       if(page!==0)setPage(0);else void loadItems();
       return {savedValues};
     }catch(error){setDrawerError(positionSaveError(error));}
@@ -606,7 +620,7 @@ export default function PositionsPageClient() {
 
     const unitName = filterOrgUnitName || orgUnitNameFromUrl || `ID ${orgUnitId}`;
     const confirmed = window.confirm(
-      `Убрать должность «${item.name}» из разрешённых для подразделения «${unitName}»? ` +
+      `Исключить должность «${item.name}» из списка должностей отделения «${unitName}»? ` +
         "Должность останется в глобальном справочнике. " +
         "Разрешённые списки других подразделений не изменятся.",
     );
@@ -807,24 +821,25 @@ export default function PositionsPageClient() {
                 <ExportExcelButton load={loadExcel} filename="Должности.xlsx" disabled={loading || !!pageError} />
               </div>
 
-              <button
-                type="button"
-                onClick={openCreate}
-                className="h-8.5 rounded-lg bg-blue-600 px-3.5 py-1 text-sm font-medium text-white transition hover:bg-blue-500"
-              >
-                Создать
-              </button>
-
               {canDeletePositions && orgUnitId != null && positionScope === "allowed" ? (
-                <button
-                  type="button"
-                  onClick={() => void openAllowedPositionCatalog()}
-                  className="h-8.5 rounded-lg bg-emerald-600 px-3.5 py-1 text-sm font-medium text-white transition hover:bg-emerald-500"
-                  data-testid="allow-existing-position-button"
-                >
-                  Разрешить должность
+                <details className="relative" data-testid="position-add-menu">
+                  <summary className="h-8.5 cursor-pointer list-none rounded-lg bg-blue-600 px-3.5 py-1 text-sm font-medium text-white transition hover:bg-blue-500">
+                    Добавить должность ▾
+                  </summary>
+                  <div className="absolute right-0 z-20 mt-1 w-64 rounded-lg border border-zinc-200 bg-white p-1 shadow-lg dark:border-zinc-800 dark:bg-zinc-950">
+                    <button type="button" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); void openAllowedPositionCatalog(); }} data-testid="choose-existing-position" className="block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-900">
+                      Из общего справочника
+                    </button>
+                    <button type="button" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); openCreate(); }} data-testid="create-new-position" className="block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-900">
+                      Создать новую должность
+                    </button>
+                  </div>
+                </details>
+              ) : (
+                <button type="button" onClick={openCreate} className="h-8.5 rounded-lg bg-blue-600 px-3.5 py-1 text-sm font-medium text-white transition hover:bg-blue-500">
+                  Создать
                 </button>
-              ) : null}
+              )}
             </div>
 
             {canDeletePositions ? (
@@ -950,6 +965,11 @@ export default function PositionsPageClient() {
                           </td>
                           <td className="px-3 py-1 text-[13px] leading-4 text-zinc-900 dark:text-zinc-50">
                             <span className="block truncate" title={item.name}>{item.name}</span>
+                            {item.record_kind === "search_synonym" ? (
+                              <span className="text-[10px] text-amber-700" data-testid={`historical-position-${positionIdOf(item)}`}>
+                                Историческая · не для новых назначений
+                              </span>
+                            ) : null}
                           </td>
                           <td className="px-3 py-1 text-[13px] leading-4 text-zinc-900 dark:text-zinc-50">
                             <span className="block truncate" title={item.name_kk || 'Казахское название требует уточнения'}>{item.name_kk || '—'}</span>
@@ -962,16 +982,19 @@ export default function PositionsPageClient() {
                           </td>
                           <td className="px-3 py-1">
                             <div className="flex flex-wrap items-center gap-1">
-                            {canDeletePositions && item.delete_assessment?.can_delete === false ? (
+                            {canDeletePositions && (item.delete_assessment?.can_delete === false ||
+                              (orgUnitId != null && positionScope === "allowed")) ? (
                               <div
                                 className="mt-0.5 text-[11px] leading-4 text-zinc-600 dark:text-zinc-400"
-                                data-testid={`position-delete-dependencies-${positionIdOf(item)}`}
+                                data-testid={item.delete_assessment?.can_delete === false
+                                  ? `position-delete-dependencies-${positionIdOf(item)}` : undefined}
                               >
                                   <details className="mt-1" data-testid={`position-delete-details-${positionIdOf(item)}`}>
                                     <summary className="cursor-pointer text-zinc-700 underline underline-offset-2 hover:no-underline dark:text-zinc-300">
                                       Подробнее
                                     </summary>
                                     <div className="mt-1 space-y-1">
+                                      {item.delete_assessment?.can_delete === false ? <>
                                       <div>Используется в {item.delete_assessment.total_dependencies} связанных записях. Удаление недоступно.</div>
                                       {item.delete_assessment.dependencies.map((dependency) => (
                                         <div key={dependency.key}>{dependency.label}: {dependency.count}</div>
@@ -1000,6 +1023,20 @@ export default function PositionsPageClient() {
                                           )}
                                         </div>
                                       ))}
+                                      </> : null}
+                                      {orgUnitId != null && positionScope === "allowed" ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleDeactivateAllowedPosition(item)}
+                                          disabled={allowedPositionMutationId === positionIdOf(item)}
+                                          data-testid={`exclude-allowed-position-${positionIdOf(item)}`}
+                                          className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] leading-4 text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-amber-800 dark:bg-amber-950/35 dark:text-amber-200 dark:hover:bg-amber-950/60"
+                                        >
+                                          {allowedPositionMutationId === positionIdOf(item)
+                                            ? "Исключаем..."
+                                            : "Исключить из списка должностей отделения"}
+                                        </button>
+                                      ) : null}
                                     </div>
                                   </details>
                               </div>
@@ -1024,19 +1061,6 @@ export default function PositionsPageClient() {
                               >
                                 Изменить
                               </button>
-
-                              {canDeletePositions && orgUnitId != null && positionScope === "allowed" ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeactivateAllowedPosition(item)}
-                                  disabled={allowedPositionMutationId === positionIdOf(item)}
-                                  className="rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] leading-4 text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-amber-800 dark:bg-amber-950/35 dark:text-amber-200 dark:hover:bg-amber-950/60"
-                                >
-                                  {allowedPositionMutationId === positionIdOf(item)
-                                    ? "Убираем..."
-                                    : "Убрать из разрешённых"}
-                                </button>
-                              ) : null}
 
                               {canDeletePositions && item.delete_assessment?.can_delete !== false ? (
                                 <button
@@ -1072,11 +1096,11 @@ export default function PositionsPageClient() {
       />
 
       {allowedPositionCatalogOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label="Разрешить должность">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label="Добавить должность в список отделения">
           <div className="max-h-[80vh] w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-xl dark:bg-zinc-950">
             <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
               <div>
-                <h2 className="text-base font-semibold">Разрешить должность</h2>
+                <h2 className="text-base font-semibold">Добавить должность в список отделения</h2>
                 <p className="text-sm text-zinc-600 dark:text-zinc-400">Выберите существующую должность из общего каталога.</p>
               </div>
               <button type="button" onClick={closeAllowedPositionCatalog} disabled={allowedPositionAddingId != null} className="rounded-md border px-2 py-1 text-sm disabled:opacity-50">
@@ -1095,7 +1119,7 @@ export default function PositionsPageClient() {
                       <div key={candidateId} className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
                         <span className="text-sm">{candidate.name}</span>
                         <button type="button" onClick={() => void handleAddAllowedPosition(candidate)} disabled={allowedPositionAddingId != null} data-testid={`allow-catalog-position-${candidateId}`} className="rounded-md bg-emerald-600 px-2 py-1 text-xs font-medium text-white disabled:opacity-50">
-                          {adding ? "Добавляем…" : "Разрешить"}
+                          {adding ? "Добавляем…" : "Добавить"}
                         </button>
                       </div>
                     );

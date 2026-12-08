@@ -20,6 +20,20 @@ export type AdminUser = {
   token_version?: number;
   created_at?: string | null;
   audit_id?: number;
+  is_test_account?: boolean;
+};
+
+export type TestAccountDeletionPreview = {
+  user_id: number;
+  login: string | null;
+  employee_id: number | null;
+  is_test_account: boolean;
+  can_delete: boolean;
+  fingerprint: string;
+  dependencies: { table: string; column: string; count: number }[];
+  blockers: string[];
+  deleted: string[];
+  preserved: string[];
 };
 
 /* ---------- Access ---------- */
@@ -336,8 +350,20 @@ export async function fetchAdminUsers(params?: {
 export async function createDocumentationUser(body: {
   full_name: string; login: string; temporary_password: string;
   profile_code?: "DOCUMENTATION_VIEWER" | "SYSADMIN_ASSISTANT";
+  must_change_password?: boolean;
+  test_account?: boolean;
 }): Promise<AdminUser> {
   return apiFetchJson<AdminUser>("/admin/users", { method: "POST", body });
+}
+
+export function fetchTestAccountDeletionPreview(userId: number): Promise<TestAccountDeletionPreview> {
+  return apiFetchJson<TestAccountDeletionPreview>(`/admin/users/${userId}/test-deletion-preview`);
+}
+
+export function deleteTestAccount(userId: number, fingerprint: string): Promise<TestAccountDeletionPreview> {
+  return apiFetchJson<TestAccountDeletionPreview>(`/admin/users/${userId}/test-deletion`, {
+    method: "POST", body: { fingerprint, confirm: true },
+  });
 }
 
 export async function fetchAdminUser(userId: number): Promise<AdminUser> {
