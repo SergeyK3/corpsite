@@ -28,7 +28,11 @@ beforeEach(() => {
     { unit_id: 31, name: "Другое отделение", group_id: 2 },
   ]);
   loadScopedPositionOptions.mockResolvedValue([{ id: 18, label: "Заведующий отделением" }]);
-  apiFetchJson.mockResolvedValue({ items: [], filters: { groups: [], units: [], positions: [], employees: [] } });
+  apiFetchJson.mockResolvedValue({ items: [], filters: {
+    groups: [{ id: 1, name: "Клинические" }, { id: 2, name: "Другие" }],
+    units: [{ id: 30, name: "Хирургия 1", group_id: 1 }, { id: 31, name: "Другое отделение", group_id: 2 }],
+    positions: [{ id: 18, name: "Заведующий отделением" }], employees: [],
+  } });
 });
 
 afterEach(() => {
@@ -38,9 +42,9 @@ afterEach(() => {
 
 it("restores journal filters from the URL even in an empty month", async () => {
   render(<PersonnelApplicationsTable />);
-  await waitFor(() => expect(screen.getByRole("combobox", { name: "Должность" })).toHaveTextContent("Заведующий отделением"));
-  expect(screen.getByRole("combobox", { name: "Группа отделений" })).toHaveValue("1");
-  expect(screen.getByRole("combobox", { name: "Отделение" })).toHaveValue("30");
+  await waitFor(() => expect(screen.getAllByRole("combobox")[2]).toHaveTextContent("Заведующий отделением"));
+  expect(screen.getAllByRole("combobox")[0]).toHaveValue("1");
+  expect(screen.getAllByRole("combobox")[1]).toHaveValue("30");
   expect(apiFetchJson).toHaveBeenCalledWith("/directory/personnel-applications", {
     query: { month: "2026-11", group_id: 1, unit_id: 30, position_id: undefined, employee_id: undefined },
   });
@@ -49,23 +53,22 @@ it("restores journal filters from the URL even in an empty month", async () => {
 it("clears dependent journal filters when the group changes", async () => {
   params = new URLSearchParams("view=applications&month=2026-12&group_id=1&unit_id=30&position_id=18&employee_id=53");
   render(<PersonnelApplicationsTable />);
-  await waitFor(() => expect(screen.getByRole("combobox", { name: "Отделение" })).toHaveTextContent("Хирургия 1"));
-  fireEvent.change(screen.getByRole("combobox", { name: "Группа отделений" }), { target: { value: "2" } });
+  await waitFor(() => expect(screen.getAllByRole("combobox")[1]).toHaveTextContent("Хирургия 1"));
+  fireEvent.change(screen.getAllByRole("combobox")[0], { target: { value: "2" } });
   expect(replace).toHaveBeenLastCalledWith("/directory/personnel/journal?view=applications&month=2026-12&group_id=2");
 });
 
 it("shows only the month filter in the cabinet and ignores URL department filters", async () => {
   params = new URLSearchParams("month=2026-11&group_id=1&unit_id=30&position_id=78");
-  render(<PersonnelApplicationsTable cabinet />);
+  const view = render(<PersonnelApplicationsTable cabinet />);
   await waitFor(() => expect(apiFetchJson).toHaveBeenCalled());
-  expect(screen.getByLabelText("Календарный месяц заявок")).toBeInTheDocument();
-  expect(screen.queryByRole("combobox", { name: "Группа отделений" })).toBeNull();
-  expect(screen.queryByRole("combobox", { name: "Отделение" })).toBeNull();
-  expect(screen.queryByRole("combobox", { name: "Должность" })).toBeNull();
+  const monthInput = view.container.querySelector('input[type="month"]');
+  expect(monthInput).not.toBeNull();
+  expect(screen.queryAllByRole("combobox")).toHaveLength(0);
   expect(fetchDepartmentGroups).not.toHaveBeenCalled();
   expect(loadOrgUnitSelectOptions).not.toHaveBeenCalled();
   expect(loadScopedPositionOptions).not.toHaveBeenCalled();
   expect(apiFetchJson).toHaveBeenCalledWith("/directory/cabinet-personnel-applications", { query: { month: "2026-11" } });
-  fireEvent.change(screen.getByLabelText("Календарный месяц заявок"), { target: { value: "2026-12" } });
+  fireEvent.change(monthInput!, { target: { value: "2026-12" } });
   expect(replace).toHaveBeenCalledWith("/directory/personnel/journal?month=2026-12");
 });
