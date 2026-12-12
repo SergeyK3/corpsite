@@ -59,8 +59,8 @@ def require_password_not_expired_or_change_allowed(
         return
     if not user_ctx.get("must_change_password"):
         return
-    if viewer and request.url.path.rstrip("/") == "/auth/me":
-        return  # The UI needs the flag to route the first login to password change.
+    if request.url.path.rstrip("/") == "/auth/me":
+        return  # Every account needs this flag to reach the forced password-change form.
     if is_password_change_allowed_path(request.url.path):
         return
     raise HTTPException(status_code=403, detail="Password change required.")

@@ -12,6 +12,7 @@ from app.auth import get_current_user, hash_password
 from app.db.engine import engine
 from app.services.operational_contact_service import ensure_operational_contact_for_employee
 from app.services.security_audit_service import write_security_event
+from app.services.test_account_lifecycle_service import mark_test_account, require_test_database
 from app.security.directory_scope import is_privileged as _is_privileged
 from app.security.admin_permissions import USER_ACCESS_ADMIN, has_admin_permission
 
@@ -29,9 +30,11 @@ class UserCreateIn(BaseModel):
     employee_id: int = Field(..., ge=1)
     role_id: int = Field(..., ge=1)
     login: str = Field(..., min_length=1, max_length=200)
-    password: str = Field(..., min_length=8, max_length=200)
+    password: str = Field(..., min_length=8, max_length=200, repr=False)
     unit_id: Optional[int] = Field(default=None, ge=1)
     is_active: bool = True
+    must_change_password: bool = False
+    test_account: bool = False
 
 
 class UserRoleUpdateIn(BaseModel):
@@ -254,6 +257,13 @@ def create_user(
 ) -> Dict[str, Any]:
     if not _can_manage_user_access(user):
         raise HTTPException(status_code=403, detail="Permission required: USER_ACCESS_ADMIN")
+    if body.test_account:
+        if int(user.get("role_id") or 0) != 2:
+            raise HTTPException(status_code=403, detail="System administrator required.")
+        try:
+            require_test_database()
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     login = _normalize_text(body.login)
     if not login:
@@ -269,7 +279,7 @@ def create_user(
     )
     q_role = text(
         """
-        SELECT role_id, code AS role_code, name AS role_name
+        SELECT role_id, code AS role_code, name AS role_name, is_active
         FROM public.roles
         WHERE role_id = :role_id
         LIMIT 1
@@ -288,6 +298,7 @@ def create_user(
         SELECT user_id
         FROM public.users
         WHERE lower(login) = lower(:login)
+           OR lower(google_login) = lower(:login)
         LIMIT 1
         """
     )
@@ -301,6 +312,9 @@ def create_user(
     )
 
     with engine.begin() as conn:
+        # Serialize provisioning so case-insensitive duplicate checks remain
+        # valid even when two administrators submit the same login together.
+        conn.execute(text("LOCK TABLE public.users IN SHARE ROW EXCLUSIVE MODE"))
         emp_row = conn.execute(q_employee, {"employee_id": int(body.employee_id)}).mappings().first()
         if not emp_row:
             raise HTTPException(status_code=404, detail="Employee not found.")
@@ -308,6 +322,9 @@ def create_user(
         role_row = conn.execute(q_role, {"role_id": int(body.role_id)}).mappings().first()
         if not role_row:
             raise HTTPException(status_code=404, detail="Role not found.")
+        role_code = str(role_row["role_code"] or "").upper()
+        if not role_row["is_active"] or role_code in {"DOCUMENTATION_VIEWER", "SYSADMIN_ASSISTANT"}:
+            raise HTTPException(status_code=422, detail="Выберите разрешённую активную роль.")
 
         unit_id = int(body.unit_id) if body.unit_id is not None else emp_row.get("org_unit_id")
         if unit_id is None:
@@ -318,7 +335,7 @@ def create_user(
             raise HTTPException(status_code=404, detail="Org unit not found.")
 
         if conn.execute(q_login, {"login": login}).first():
-            raise HTTPException(status_code=409, detail="Login already exists.")
+            raise HTTPException(status_code=409, detail="Логин уже занят (Login already exists).")
 
         if conn.execute(q_employee_user, {"employee_id": int(body.employee_id)}).first():
             raise HTTPException(status_code=409, detail="User for this employee already exists.")
@@ -336,7 +353,9 @@ def create_user(
                 is_active,
                 login,
                 password_hash,
-                employee_id
+                employee_id,
+                must_change_password,
+                token_version
             )
             VALUES (
                 :full_name,
@@ -346,7 +365,9 @@ def create_user(
                 :is_active,
                 :login,
                 :password_hash,
-                :employee_id
+                :employee_id,
+                :must_change_password,
+                1
             )
             RETURNING user_id
             """
@@ -364,6 +385,7 @@ def create_user(
                     "login": login,
                     "password_hash": password_hash,
                     "employee_id": int(body.employee_id),
+                    "must_change_password": bool(body.must_change_password),
                 },
             ).mappings().first()
         except IntegrityError as exc:
@@ -371,17 +393,30 @@ def create_user(
             if "employee_id" in msg or "uq_users_employee_id" in msg:
                 raise HTTPException(status_code=409, detail="User for this employee already exists.") from exc
             if "login" in msg:
-                raise HTTPException(status_code=409, detail="Login already exists.") from exc
+                raise HTTPException(status_code=409, detail="Логин уже занят (Login already exists).") from exc
             raise HTTPException(status_code=409, detail="Unable to create user.") from exc
 
         if not created or created.get("user_id") is None:
             raise HTTPException(status_code=500, detail="Unable to create user.")
 
         user_id = int(created["user_id"])
+        if body.test_account:
+            mark_test_account(conn, user_id=user_id, actor_user_id=int(user["user_id"]),
+                              login=login, employee_id=int(body.employee_id))
         ensure_operational_contact_for_employee(
             conn,
             employee_id=int(body.employee_id),
             full_name=full_name,
+        )
+        write_security_event(
+            event_type="ACCESS_CHANGED",
+            actor_user_id=int(user["user_id"]),
+            target_user_id=user_id,
+            target_employee_id=int(body.employee_id),
+            metadata={"action": "linked_account_created", "login": login,
+                      "role_code": role_row["role_code"],
+                      "first_login_change_required": bool(body.must_change_password)},
+            conn=conn,
         )
 
     row = _fetch_user_by_id(user_id)

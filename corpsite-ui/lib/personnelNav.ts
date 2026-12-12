@@ -277,7 +277,7 @@ export function resolveDirectoryOrgTreeBasePath(pathname: string): string {
   if (pathname.startsWith("/profile/personal-card")) return "/profile/personal-card";
   if (pathname.startsWith("/admin/regular-tasks/catch-up")) return "/admin/regular-tasks/catch-up";
   if (pathname.startsWith("/admin/regular-tasks")) return "/admin/regular-tasks";
-  if (pathname.startsWith("/admin/system/org-units")) return "/admin/system/org-units";
+  if (pathname.startsWith("/admin/system/org-units")) return "/directory/org-units";
   if (pathname.startsWith("/regular-tasks")) return "/regular-tasks";
   if (pathname.startsWith("/directory/staff")) return "/directory/staff";
   if (pathname.startsWith("/directory/roles")) return "/directory/roles";

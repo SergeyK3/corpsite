@@ -95,11 +95,6 @@ const PRIMARY_ADMIN_NAV: NavItem[] = [
     matchPrefixes: ["/admin/system/personnel-lifecycle"],
   },
   {
-    href: "/admin/system/org-units",
-    title: "Справочник подразделений",
-    matchPrefixes: ["/admin/system/org-units"],
-  },
-  {
     href: "/admin/system/personnel-identity/operations",
     title: "Операции привязки пользователей",
     matchPrefixes: ["/admin/system/personnel-identity"],
@@ -378,6 +373,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const forbiddenNonAdminRoute =
     !loading &&
     !!me &&
+    pathname !== "/admin/system/org-units" &&
     !canAccessDirectoryRoute(pathname, me) &&
     (isPersonnelFileReviewRoute(pathname) || isIncomingInformationRoute(pathname) || isForbiddenAdminRoute(pathname, me));
 

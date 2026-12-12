@@ -4,6 +4,8 @@
 import * as React from "react";
 import ExportExcelButton from "@/components/ExportExcelButton";
 import { allExportPages, type ExcelTable } from "@/lib/tableExport";
+import { personnelOrderStateText } from "@/lib/personnelOrderState";
+import { terminationPlanningText } from "@/lib/personnelTerminationPlanning";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { buildEmployeeCardHref } from "@/lib/employeeCardNav";
@@ -37,10 +39,32 @@ const EVENT_LABEL: Record<string, string> = {
 };
 
 function eventRowLabel(row: PersonnelEventRow): string {
+  if (String(row.event_type).toUpperCase() === "CORRECTION") {
+    const changes = asRecord(row.metadata?.changes);
+    if (changes?.full_name) return "Исправление ФИО";
+    if (changes?.position_id) return "Исправление должности";
+    if (changes?.org_unit_id) return "Исправление отделения";
+    if (changes?.employment_rate) return "Исправление ставки";
+  }
+  if (row.is_temporary) {
+    const type = row.order_item_type_code || String(row.event_type).split(":").at(-1) || "";
+    const labels: Record<string, string> = {
+      TRANSFER: "Перевод", SUPPLEMENTARY_PAY: "Доплата",
+      CONCURRENT_DUTY_START: "Доплата за замещение",
+      "LEAVE.UNPAID.GRANT": "Отпуск без сохранения зарплаты",
+      "LEAVE.ANNUAL.GRANT": "Трудовой отпуск",
+    };
+    const label = labels[type] || row.event_label || type;
+    return row.order_status === "DRAFT" ? `Черновой пункт: ${label}` : label;
+  }
   const fromApi = String(row.event_label ?? "").trim();
   if (fromApi) return fromApi;
   const typeKey = String(row.event_type || "").toUpperCase();
   return EVENT_LABEL[typeKey] || typeKey || "—";
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
 function fmtDate(v: string | null | undefined): string {
@@ -48,6 +72,11 @@ function fmtDate(v: string | null | undefined): string {
   const dt = new Date(v);
   if (Number.isNaN(dt.getTime())) return v;
   return dt.toLocaleDateString("ru-RU");
+}
+
+function eventDateText(row: PersonnelEventRow): string {
+  if (row.period_start && row.period_end) return `${fmtDate(row.period_start)}–${fmtDate(row.period_end)}`;
+  return fmtDate(row.effective_date);
 }
 
 function linkedOrderId(row: PersonnelEventRow): number | null {
@@ -112,30 +141,16 @@ function renderOrderLink(row: PersonnelEventRow): React.ReactNode {
       >
         {orderNumber}
       </a>
-      {row.is_temporary ? (
-        <span className="block text-xs font-medium text-amber-800 dark:text-amber-200">
-          {row.order_status === "DRAFT"
-            ? "Черновик"
-            : "Кадровое событие ещё не создано. Откройте приказ для применения."}
-        </span>
-      ) : null}
+      {personnelOrderStateText(row.order_status, row.application_status).map(line => (
+        <span key={line} className="block text-xs text-zinc-600 dark:text-zinc-400">{line}</span>
+      ))}
     </div>
   );
 }
 
 function fmtRate(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(Number(v))) return "—";
-  return String(parseFloat(Number(v).toFixed(2)));
-}
-
-function nameOrDash(v: string | null | undefined): string {
-  const s = String(v ?? "").trim();
-  return s || "—";
-}
-
-function leaveMetadataString(row: PersonnelEventRow, key: string): string | null {
-  const value = row.metadata?.[key];
-  return typeof value === "string" && value.trim() ? value : null;
+  return String(parseFloat(Number(v).toFixed(2))).replace(".", ",");
 }
 
 function leaveMetadataDays(row: PersonnelEventRow): number | null {
@@ -143,196 +158,86 @@ function leaveMetadataDays(row: PersonnelEventRow): number | null {
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function departmentText(row: PersonnelEventRow): string {
+  const from = String(row.from_org_unit_name || "").trim();
+  const to = String(row.to_org_unit_name || "").trim();
+  return from && to && from !== to ? `${from} → ${to}` : to || from || "—";
+}
+
+function positionText(row: PersonnelEventRow): string {
+  const from = String(row.from_position_name || "").trim();
+  const to = String(row.to_position_name || "").trim();
+  return from && to && from !== to ? `${from} → ${to}` : to || from || "—";
+}
+
+function supplementPercent(row: PersonnelEventRow): string | null {
+  const payload = asRecord(row.order_item_payload);
+  const replacement = asRecord(payload?.replacement);
+  const allowance = asRecord(payload?.allowance);
+  const metadataAllowance = asRecord(row.metadata?.allowance);
+  const value = replacement?.allowance_percent ?? allowance?.percent ?? payload?.supplement_percent ?? metadataAllowance?.percent;
+  if (value == null || !Number.isFinite(Number(value))) return null;
+  return fmtRate(Number(value));
+}
+
+function correctionDetails(row: PersonnelEventRow): string[] {
+  const changes = asRecord(row.metadata?.changes);
+  if (!changes) return [];
+  const labels: Record<string, string> = {
+    full_name: "ФИО", org_unit_id: "Отделение", position_id: "Должность",
+    employment_rate: "Ставка", date_from: "Дата начала", date_to: "Дата окончания", status: "Статус",
+  };
+  function value(key: string, raw: unknown, side: "from" | "to"): string {
+    if (raw == null) return "—";
+    if (key === "org_unit_id" && Number(raw) === (side === "from" ? row.from_org_unit_id : row.to_org_unit_id)) {
+      return (side === "from" ? row.from_org_unit_name : row.to_org_unit_name) || String(raw);
+    }
+    if (key === "position_id" && Number(raw) === (side === "from" ? row.from_position_id : row.to_position_id)) {
+      return (side === "from" ? row.from_position_name : row.to_position_name) || String(raw);
+    }
+    if (key === "employment_rate") return fmtRate(Number(raw));
+    if ((key === "date_from" || key === "date_to") && typeof raw === "string") return fmtDate(raw);
+    return String(raw);
+  }
+  return Object.entries(labels).flatMap(([key, label]) => {
+    const change = asRecord(changes[key]);
+    if (!change || !("from" in change) || !("to" in change) || change.from === change.to) return [];
+    return [`${label}: ${value(key, change.from, "from")} → ${value(key, change.to, "to")}`];
+  });
+}
+
 function formatEventDetails(row: PersonnelEventRow): string[] {
-  const typeKey = String(row.event_type || "").toUpperCase();
-
-  if (typeKey === "ANNUAL_LEAVE") {
-    const lines: string[] = [];
-    const leaveStart = leaveMetadataString(row, "leave_start");
-    const leaveEnd = leaveMetadataString(row, "leave_end");
-    if (leaveStart && leaveEnd) {
-      lines.push(`Период отпуска: ${fmtDate(leaveStart)} – ${fmtDate(leaveEnd)}`);
-    }
-    const leaveDays = leaveMetadataDays(row);
-    if (leaveDays !== null) lines.push(`Календарных дней: ${leaveDays}`);
-    const unit = nameOrDash(row.to_org_unit_name || row.from_org_unit_name);
-    if (unit !== "—") lines.push(`Подразделение: ${unit}`);
-    const position = nameOrDash(row.to_position_name || row.from_position_name);
-    if (position !== "—") lines.push(`Должность: ${position}`);
-    const rate = fmtRate(row.to_rate ?? row.from_rate);
-    if (rate !== "—") lines.push(`Ставка: ${rate}`);
-    return lines;
+  if (String(row.event_type).toUpperCase() === "CORRECTION") return correctionDetails(row);
+  const lines: string[] = [];
+  if (row.event_type === "TERMINATION" || row.order_item_type_code === "TERMINATION") {
+    lines.push(terminationPlanningText(row.last_working_day ?? row.effective_date));
   }
-
-  if (typeKey === "HIRE") {
-    return [
-      `Отделение: ${nameOrDash(row.to_org_unit_name)}`,
-      `Должность: ${nameOrDash(row.to_position_name)}`,
-      `Ставка: ${fmtRate(row.to_rate)}`,
-    ];
+  if (row.event_type === "ANNUAL_LEAVE") {
+    const days = leaveMetadataDays(row);
+    if (days !== null) lines.push(`Календарных дней: ${days}`);
   }
-
-  if (typeKey === "TERMINATION") {
-    return [
-      `Отделение: ${nameOrDash(row.from_org_unit_name)}`,
-      `Должность: ${nameOrDash(row.from_position_name)}`,
-      `Ставка: ${fmtRate(row.from_rate)}`,
-    ];
+  if (row.event_type === "HIRE" && row.to_rate != null) {
+    lines.push(`Ставка: ${fmtRate(row.to_rate)}`);
+  } else if (row.from_rate != null && row.to_rate != null && row.from_rate !== row.to_rate) {
+    lines.push(`Ставка: ${fmtRate(row.from_rate)} → ${fmtRate(row.to_rate)}`);
   }
-
-  if (typeKey === "POSITION_CHANGE") {
-    const lines: string[] = [
-      `Отделение: ${nameOrDash(row.to_org_unit_name || row.from_org_unit_name)}`,
-    ];
-    const fromPos = nameOrDash(row.from_position_name);
-    const toPos = nameOrDash(row.to_position_name);
-    if (fromPos !== toPos) {
-      lines.push(`Должность: ${fromPos} → ${toPos}`);
-    } else if (toPos !== "—") {
-      lines.push(`Должность: ${toPos}`);
+  const percent = supplementPercent(row);
+  if (percent !== null) {
+    const replacement = asRecord(asRecord(row.order_item_payload)?.replacement);
+    const isReplacement = row.order_item_type_code === "CONCURRENT_DUTY_START" || replacement != null;
+    lines.push(`Доплата: ${percent}%${isReplacement ? " за замещение" : ""}`);
+    if (typeof replacement?.employee_name_ru === "string" && replacement.employee_name_ru.trim()) {
+      lines.push(`Замещает: ${replacement.employee_name_ru}`);
     }
-    const fromRate = fmtRate(row.from_rate);
-    const toRate = fmtRate(row.to_rate);
-    if (fromRate !== toRate && toRate !== "—") {
-      lines.push(`Ставка: ${fromRate} → ${toRate}`);
-    }
-    return lines;
   }
-
-  if (typeKey === "RATE_CHANGE") {
-    return [
-      `Отделение: ${nameOrDash(row.to_org_unit_name || row.from_org_unit_name)}`,
-      `Должность: ${nameOrDash(row.to_position_name || row.from_position_name)}`,
-      `Ставка: ${fmtRate(row.from_rate)} → ${fmtRate(row.to_rate)}`,
-    ];
-  }
-
-  if (typeKey === "CORRECTION" && orgUnitsUnchanged(row)) {
-    const lines: string[] = [];
-    const unit = nameOrDash(row.to_org_unit_name || row.from_org_unit_name);
-    lines.push(`Отделение: ${unit}`);
-
-    const fromPos = nameOrDash(row.from_position_name);
-    const toPos = nameOrDash(row.to_position_name);
-    if (fromPos !== toPos) {
-      lines.push(`Должность: ${fromPos} → ${toPos}`);
-    } else if (toPos !== "—") {
-      lines.push(`Должность: ${toPos}`);
-    }
-
-    const fromRate = fmtRate(row.from_rate);
-    const toRate = fmtRate(row.to_rate);
-    if (fromRate !== toRate) {
-      lines.push(`Ставка: ${fromRate} → ${toRate}`);
-    } else if (toRate !== "—") {
-      lines.push(`Ставка: ${toRate}`);
-    }
-
-    if (lines.length === 1) {
-      lines.push("Корректировка данных");
-    }
-    return lines;
-  }
-
-  return [
-    `Отделение: ${nameOrDash(row.from_org_unit_name)} → ${nameOrDash(row.to_org_unit_name)}`,
-    `Должность: ${nameOrDash(row.from_position_name)} → ${nameOrDash(row.to_position_name)}`,
-    `Ставка: ${fmtRate(row.from_rate)} → ${fmtRate(row.to_rate)}`,
-  ];
+  return lines;
 }
 
 function renderEventDetails(row: PersonnelEventRow): React.ReactNode {
   const lines = formatEventDetails(row);
-  return (
-    <div className="min-w-[14rem] max-w-[22rem] space-y-0.5 text-xs leading-snug text-zinc-600 dark:text-zinc-400">
-      {lines.map((line) => (
-        <div key={line}>{line}</div>
-      ))}
-    </div>
-  );
-}
-
-function orgUnitsUnchanged(row: PersonnelEventRow): boolean {
-  if (row.from_org_unit_id != null && row.to_org_unit_id != null) {
-    return row.from_org_unit_id === row.to_org_unit_id;
-  }
-  const from = String(row.from_org_unit_name ?? "").trim();
-  const to = String(row.to_org_unit_name ?? "").trim();
-  return Boolean(from && to && from === to);
-}
-
-function renderOrgUnitCells(row: PersonnelEventRow): React.ReactNode {
-  const typeKey = String(row.event_type || "").toUpperCase();
-
-  if (typeKey === "ANNUAL_LEAVE") {
-    const unit = row.to_org_unit_name || row.from_org_unit_name;
-    return (
-      <td colSpan={2} className="px-3 py-2 text-zinc-700 dark:text-zinc-300">
-        {unit || "—"}
-      </td>
-    );
-  }
-
-  if (typeKey === "HIRE") {
-    return (
-      <>
-        <td className="px-3 py-2 text-zinc-500 dark:text-zinc-400">—</td>
-        <td className="px-3 py-2 text-zinc-700 dark:text-zinc-300">
-          {row.to_org_unit_name || "—"}
-        </td>
-      </>
-    );
-  }
-
-  if (typeKey === "TERMINATION") {
-    return (
-      <>
-        <td className="px-3 py-2 text-zinc-700 dark:text-zinc-300">
-          {row.from_org_unit_name || "—"}
-        </td>
-        <td className="px-3 py-2 text-zinc-500 dark:text-zinc-400">—</td>
-      </>
-    );
-  }
-
-  if (typeKey === "CORRECTION" && orgUnitsUnchanged(row)) {
-    const unit = row.to_org_unit_name || row.from_org_unit_name;
-    return (
-      <td colSpan={2} className="px-3 py-2 text-zinc-700 dark:text-zinc-300">
-        {unit ? (
-          <>
-            <span>{unit}</span>
-            <span className="text-zinc-500 dark:text-zinc-400"> · Корректировка данных</span>
-          </>
-        ) : (
-          <span className="text-zinc-500 dark:text-zinc-400">Корректировка данных</span>
-        )}
-      </td>
-    );
-  }
-
-  if (
-    (typeKey === "POSITION_CHANGE" || typeKey === "RATE_CHANGE") &&
-    orgUnitsUnchanged(row)
-  ) {
-    const unit = row.to_org_unit_name || row.from_org_unit_name;
-    return (
-      <td colSpan={2} className="px-3 py-2 text-zinc-700 dark:text-zinc-300">
-        {unit || "—"}
-      </td>
-    );
-  }
-
-  return (
-    <>
-      <td className="px-3 py-2 text-zinc-700 dark:text-zinc-300">
-        {row.from_org_unit_name || "—"}
-      </td>
-      <td className="px-3 py-2 text-zinc-700 dark:text-zinc-300">
-        {row.to_org_unit_name || "—"}
-      </td>
-    </>
-  );
+  return <div className="min-w-[14rem] max-w-[22rem] space-y-0.5 text-xs leading-snug text-zinc-600 dark:text-zinc-400">
+    {lines.length ? lines.map(line => <div key={line}>{line}</div>) : "—"}
+  </div>;
 }
 
 export default function PersonnelJournalPageClient() {
@@ -434,8 +339,8 @@ export default function PersonnelJournalPageClient() {
     const q = employeeSearch.trim().toLowerCase();
     const filtered = rows.filter((row) => !q || String(row.employee_name || "").toLowerCase().includes(q) || String(row.employee_id).includes(q));
     return {
-      headers: ["Дата", "Сотрудник", "Событие", "Из отделения", "В отделение", "Детали", "Приказ"],
-      rows: filtered.map((row) => [fmtDate(row.effective_date), row.employee_name || `#${row.employee_id}`, eventRowLabel(row), nameOrDash(row.from_org_unit_name), nameOrDash(row.to_org_unit_name), formatEventDetails(row).join("\n"), row.order_number || row.import_order_preparation?.candidate_order_number || "Приказ не связан"]),
+      headers: ["Дата или период", "Сотрудник", "Должность", "Отделение", "Событие", "Детали", "Приказ"],
+      rows: filtered.map((row) => [eventDateText(row), row.employee_name || `#${row.employee_id}`, positionText(row), departmentText(row), eventRowLabel(row), formatEventDetails(row).join("\n"), [row.order_number || row.import_order_preparation?.candidate_order_number || "Приказ не связан", ...personnelOrderStateText(row.order_status, row.application_status)].join("\n")]),
     };
   }
 
@@ -658,19 +563,19 @@ export default function PersonnelJournalPageClient() {
             <thead>
               <tr className="bg-zinc-100 text-left dark:bg-zinc-900">
                 <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
-                  Дата
+                  Дата или период
                 </th>
                 <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
                   Сотрудник
                 </th>
                 <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
+                  Должность
+                </th>
+                <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
+                  Отделение
+                </th>
+                <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
                   Событие
-                </th>
-                <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
-                  Из отделения
-                </th>
-                <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
-                  В отделение
                 </th>
                 <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
                   Детали
@@ -698,7 +603,7 @@ export default function PersonnelJournalPageClient() {
                     data-testid={`personnel-journal-row-${row.event_id}`}
                     className="border-t border-zinc-200 dark:border-zinc-800"
                   >
-                    <td className="px-3 py-2 whitespace-nowrap">{fmtDate(row.effective_date)}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">{eventDateText(row)}</td>
                     <td className="px-3 py-2 font-medium text-zinc-900 dark:text-zinc-50">
                       <a
                         data-testid={`personnel-journal-employee-${row.employee_id}`}
@@ -713,6 +618,8 @@ export default function PersonnelJournalPageClient() {
                         {row.employee_name || `#${row.employee_id}`}
                       </a>
                     </td>
+                    <td className="px-3 py-2">{positionText(row)}</td>
+                    <td className="px-3 py-2">{departmentText(row)}</td>
                     <td className="px-3 py-2">
                       <span
                         className={`inline-flex rounded-md px-2 py-0.5 text-xs font-medium ${
@@ -723,7 +630,6 @@ export default function PersonnelJournalPageClient() {
                         {eventRowLabel(row)}
                       </span>
                     </td>
-                    {renderOrgUnitCells(row)}
                     <td className="px-3 py-2 align-top">{renderEventDetails(row)}</td>
                     <td className="px-3 py-2">{renderOrderLink(row)}</td>
                   </tr>

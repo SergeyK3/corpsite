@@ -1,6 +1,7 @@
 """Published templates applied atomically to all active item-level blocks."""
 from __future__ import annotations
 import json, re
+from datetime import date
 from app.services.personnel_order_print_titles import printable_template, template_text_snapshot, rendered_order_snapshot
 from typing import Any, Mapping
 from sqlalchemy import text
@@ -13,6 +14,7 @@ from app.services.personnel_orders_editorial.position_dictionary import document
 from app.services.personnel_order_termination_reason import termination_basis_is_explicit, termination_reason_basis_text, termination_reason_text
 from app.services.personnel_order_kazakh_name import document_name_kk
 from app.services.personnel_order_unpaid_leave_contract import UnpaidLeaveContractError, format_leave_date, period_clause_kk, period_clause_ru, period_text, unpaid_leave_period
+from app.services.personnel_order_russian_reference_forms import russian_reference_case
 
 _FIELDS=("title_ru","title_kk","preamble_ru","preamble_kk","body_template_ru","body_template_kk","basis_template_ru","basis_template_kk")
 _TOKEN=re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
@@ -36,6 +38,22 @@ def _mapped_text(value:Any,*keys:str)->str:
   candidate=value.get(key)
   if isinstance(candidate,str) and candidate.strip(): return candidate.strip()
  return ""
+def _unit_already_in_position(position:str,unit:str)->bool:
+ """Match catalog titles across simple Russian/Kazakh case endings."""
+ def keys(value:str)->list[str]:
+  return [word[:5] for word in re.findall(r"\w+",value.casefold()) if len(word)>=4]
+ unit_keys=keys(unit); position_keys=set(keys(position))
+ return bool(unit_keys) and all(key in position_keys for key in unit_keys)
+def _annual_leave_period_clause_kk(start:date,end:date)->str:
+ if start == end: return f"{format_leave_date(start,'kk')} күні"
+ if start.year == end.year and start.month == end.month:
+  month=format_leave_date(start,'kk').split()[-1]
+  period=f"{start.year} жылғы {start.day}–{end.day} {month}"
+ elif start.year == end.year:
+  period=f"{format_leave_date(start,'kk')} – {end.day} {format_leave_date(end,'kk').split()[-1]}"
+ else:
+  period=f"{format_leave_date(start,'kk')} – {format_leave_date(end,'kk')}"
+ return f"{period} аралығында (соңғы күнін қоса алғанда)"
 def _document_form_kk(payload:Mapping[str,Any],field:str)->str:
  """Read an explicit source/payload document form, never derive grammar."""
  forms=payload.get("document_forms_kk")
@@ -146,6 +164,19 @@ def _values(conn:Any,item:Mapping[str,Any],template:Mapping[str,Any]|None=None):
  # Legacy payloads keep their existing resolution; no current catalog is read.
  for key,field in (("position_title_ru","position.title_ru"),("position_title_kk","position.title_kk"),("org_unit_title_kk","org_unit.title_kk")):
   if payload.get(key): values[field]=str(payload[key])
+ # Orders created before locale snapshots retain a link to the immutable,
+ # submitted application. Recover its Kazakh titles without changing the item.
+ if str(item["item_type_code"]) == "LEAVE.ANNUAL.GRANT" and (not payload.get("position_title_kk") or not payload.get("org_unit_title_kk")):
+  source=payload.get("source_application")
+  app_id=source.get("application_id") if isinstance(source,Mapping) else None
+  if app_id and item.get("order_id"):
+   submitted=conn.execute(text("SELECT submitted_snapshot FROM public.personnel_employee_application_drafts WHERE application_id=:app AND personnel_order_id=:order"),{"app":app_id,"order":item["order_id"]}).scalar_one_or_none()
+   context=(submitted or {}).get("context_snapshot") or {}
+   employee_context=context.get("employee") or {}
+   for entity,field,key in (("position","position.title_kk","position_title_kk"),("org_unit","org_unit.title_kk","org_unit_title_kk")):
+    if not payload.get(key):
+     title=(employee_context.get(entity) or {}).get("name_kk")
+     if title: values[field]=str(title)
  if isinstance(payload.get("document_position"), Mapping):
   position=payload["document_position"]
   values["position.title_ru"]=str(position.get("name") or "")
@@ -167,6 +198,47 @@ def _values(conn:Any,item:Mapping[str,Any],template:Mapping[str,Any]|None=None):
   values["org_unit.title_ru"]=str(unit.get("name") or "")
   values["org_unit.title_kk"]=str(unit.get("name_kk") or "")
   values["org_unit.document_genitive_kk"]=str(unit.get("document_genitive_kk") or "")
+ if str(item["item_type_code"]) == "LEAVE.ANNUAL.GRANT":
+  values["position.dative_ru"]=(
+   _mapped_text(payload.get("document_forms_ru"),"position_document_dative_ru")
+   or russian_reference_case(values["position.title_ru"],"dative")
+  )
+  for locale,label in (("ru","Подразделение"),("kk","Бөлімшесі")):
+   position_title=values[f"position.title_{locale}"]
+   unit_title=values[f"org_unit.title_{locale}"]
+   values[f"org_unit.clause_{locale}"]=(
+    f" {label}: «{unit_title}»." if unit_title and not _unit_already_in_position(position_title,unit_title) else ""
+   )
+   values[f"org_unit.role_suffix_{locale}"]=(
+    (f" (подразделение «{unit_title}»)" if locale=="ru" else f" («{unit_title}»)")
+    if unit_title and not _unit_already_in_position(position_title,unit_title) else ""
+   )
+ if str(item["item_type_code"]) == "MATERIAL_ASSISTANCE":
+  from decimal import Decimal, InvalidOperation
+  detail=payload.get("material_assistance") or {}
+  try: amount=Decimal(str(detail.get("amount_tenge")))
+  except (InvalidOperation, TypeError, ValueError) as exc: raise TemplateApplicationError("Укажите сумму материальной помощи.") from exc
+  if not amount.is_finite() or amount<=0: raise TemplateApplicationError("Сумма материальной помощи должна быть положительной.")
+  values["material.amount_tenge"]=(f"{amount:,.0f}" if amount==amount.to_integral_value() else f"{amount:,.2f}").replace(",", " ").replace(".", ",")
+  values["position.dative_ru"]=_mapped_text(payload.get("document_forms_ru"),"position_document_dative_ru") or russian_reference_case(values["position.title_ru"],"dative")
+  values["org_unit.genitive_ru"]=_mapped_text(payload.get("document_forms_ru"),"org_unit_document_genitive_ru") or russian_reference_case(values["org_unit.title_ru"],"genitive")
+  values["position.document_possessive_kk"]=forms["position.document_possessive_kk"] or str(payload.get("position_document_possessive_kk") or "")
+  unit_ru=values["org_unit.genitive_ru"].strip()
+  role_ru=values["position.dative_ru"].strip()
+  if unit_ru and role_ru.casefold().endswith(unit_ru.casefold()):
+   values["position.dative_ru"]=role_ru[:-len(unit_ru)].strip()
+  unit_kk=values["org_unit.document_genitive_kk"].strip()
+  role_kk=values["position.document_possessive_kk"].strip()
+  if unit_kk and role_kk.casefold().startswith(unit_kk.casefold()):
+   values["position.document_possessive_kk"]=role_kk[len(unit_kk):].strip()
+  basis=conn.execute(text("SELECT basis_type,document_date,document_number FROM public.personnel_order_item_bases WHERE order_item_id=:id"),{"id":item["item_id"]}).mappings().first()
+  if not basis or basis["basis_type"]!="PERSONAL_APPLICATION" or not basis["document_date"] or not basis["document_number"]:
+   raise TemplateApplicationError("Укажите дату и номер заявления в основании приказа.")
+  date_ru=format_leave_date(basis["document_date"],"ru")
+  date_kk=format_leave_date(basis["document_date"],"kk")
+  number=str(basis["document_number"])
+  values["basis.application_reference_ru"]=f"личное заявление №{number} от {date_ru}"
+  values["basis.application_reference_kk"]=f"қызметкердің {date_kk} күнгі №{number} жеке өтініші"
  if str(item["item_type_code"]) == "HIRE":
   from app.services.personnel_order_hire_wording import hire_department_destination_kk, hire_position_accusative_ru
   from app.services.personnel_order_transfer_name import confirmed_transfer_accusative
@@ -192,6 +264,43 @@ def _values(conn:Any,item:Mapping[str,Any],template:Mapping[str,Any]|None=None):
   if basis and basis["basis_type"]=="PERSONAL_APPLICATION":
    if basis["document_date"]: values.update({"basis.application_date_ru":" от "+format_leave_date(basis["document_date"],"ru"),"basis.application_date_kk":" "+format_leave_date(basis["document_date"],"kk")+" күнгі"})
    if basis["document_number"]:values["basis.application_number_suffix"]=" № "+str(basis["document_number"])
+ if str(item["item_type_code"]) == "LEAVE.ANNUAL.GRANT":
+  raw_start=payload.get("leave_start") or item.get("period_start")
+  raw_end=payload.get("leave_end") or item.get("period_end")
+  try:
+   start=raw_start if isinstance(raw_start,date) else date.fromisoformat(str(raw_start)) if raw_start else None
+   end=raw_end if isinstance(raw_end,date) else date.fromisoformat(str(raw_end)) if raw_end else None
+  except (TypeError,ValueError): start=end=None
+  if start and end and end>=start:
+   values.update({"leave.start_ru":format_leave_date(start,"ru"),
+                  "leave.start_kk":format_leave_date(start,"kk"),
+                  "leave.end_ru":format_leave_date(end,"ru"),
+                  "leave.end_kk":format_leave_date(end,"kk"),
+                  "leave.days":str(payload.get("leave_days") or (end-start).days+1),
+                  "leave.period_clause_ru":period_clause_ru({"start":start,"end":end,"period_type":"SINGLE_DAY" if start==end else "CONTINUOUS_RANGE"}),
+                  "leave.period_clause_kk":_annual_leave_period_clause_kk(start,end)})
+  annual_basis=conn.execute(text("SELECT basis_type,document_date,document_number FROM public.personnel_order_item_bases WHERE order_item_id=:id"),{"id":item["item_id"]}).mappings().first()
+  saved=payload.get("basis") if isinstance(payload.get("basis"),Mapping) else {}
+  if annual_basis is None:
+   annual_basis={"basis_type":saved.get("kind"),"document_date":saved.get("date"),"document_number":saved.get("number")}
+  elif str(annual_basis.get("basis_type") or "").upper()==str(saved.get("kind") or "").upper():
+   annual_basis={"basis_type":annual_basis.get("basis_type"),
+                 "document_date":annual_basis.get("document_date") or saved.get("date"),
+                 "document_number":annual_basis.get("document_number") or saved.get("number")}
+  if str(annual_basis.get("basis_type") or "").upper() == "PERSONAL_APPLICATION":
+   raw_date=annual_basis.get("document_date")
+   try: application_date=raw_date if isinstance(raw_date,date) else date.fromisoformat(str(raw_date)) if raw_date else None
+   except (TypeError,ValueError): application_date=None
+   number=str(annual_basis.get("document_number") or "").strip()
+   date_ru=format_leave_date(application_date,"ru") if application_date else ""
+   date_kk=format_leave_date(application_date,"kk") if application_date else ""
+   values["basis.application_reference_ru"]="личное заявление"+(f" №{number}" if number else "")+(f" от {date_ru}" if date_ru else "")
+   values["basis.application_reference_kk"]="қызметкердің"+(f" {date_kk} күнгі" if date_kk else "")+(f" №{number}" if number else "")+" жеке өтініші"
+   if application_date:
+    values["basis.application_date_ru"]=" от "+format_leave_date(application_date,"ru")
+    values["basis.application_date_kk"]=format_leave_date(application_date,"kk")+" күнгі "
+   if annual_basis.get("document_number"):
+    values["basis.application_number_suffix"]=" №"+str(annual_basis["document_number"])
  if str(item["item_type_code"]) == "TRANSFER":
   from app.services.personnel_order_transfer_name import confirmed_transfer_accusative
   values["employee.full_name_accusative_ru"] = confirmed_transfer_accusative(payload)
@@ -258,6 +367,8 @@ def _render(template:Mapping[str,Any],values:Mapping[str,str], *, draft_preview:
  missing=set()
  from app.services.personnel_order_service_area_contract import enabled
  optional_tokens={'replacement.clause','allowance.term'} if enabled(texts) else set()
+ if template.get('item_type_code') == 'LEAVE.ANNUAL.GRANT':
+  optional_tokens.update({'org_unit.clause_ru','org_unit.clause_kk','org_unit.role_suffix_ru','org_unit.role_suffix_kk'})
  if template.get('item_type_code') == 'EDUCATION_INFORMATION_CHANGE':
   optional_tokens.update({'education.level_ru', 'education.level_kk', 'education.specialty_ru', 'education.specialty_kk'})
  if template.get('item_type_code') == 'QUALIFICATION_CATEGORY':

@@ -449,7 +449,7 @@ export default function MyApplicationDialog({ applicationId, initialLocale, onCl
   return <dialog ref={dialog} aria-labelledby="my-application-dialog-title" onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
     className="m-auto max-h-[95vh] w-[min(96vw,78rem)] overflow-y-auto rounded-xl border border-zinc-300 bg-white p-5 text-zinc-900 shadow-xl backdrop:bg-black/50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100" data-testid="my-application-dialog">
     <div className="flex items-center justify-between gap-3">
-      <h2 id="my-application-dialog-title" className="text-xl font-semibold">{detail ? detail.status === "DRAFT" ? "Черновик заявления" : detail.status === "RETURNED" ? "Возвращено на доработку" : detail.status === "SUBSTITUTE_PENDING" ? "Ожидает согласия замещающего" : detail.status === "ON_VISA" ? "На визировании" : "Завизированное заявление" : "Новое заявление"}</h2>
+      <h2 id="my-application-dialog-title" className="text-xl font-semibold">{detail ? detail.status === "DRAFT" ? "Черновик заявления" : detail.status === "RETURNED" ? "Возвращено на доработку" : detail.status === "REJECTED" ? "Отклонённое заявление" : detail.status === "WITHDRAWN" ? "Отозванное заявление" : detail.status === "SUBSTITUTE_PENDING" ? "Ожидает согласия замещающего" : detail.status === "ON_VISA" ? "На визировании" : "Завизированное заявление" : "Новое заявление"}</h2>
       <button type="button" onClick={onClose} disabled={busy} className="rounded border px-3 py-1 text-sm">Закрыть</button>
     </div>
     {loading ? <p className="mt-4">Загрузка данных сотрудника и шаблонов…</p> : <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(16rem,21rem)_1fr]">

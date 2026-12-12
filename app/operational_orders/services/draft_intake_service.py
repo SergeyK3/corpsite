@@ -261,6 +261,49 @@ def _build_detail(conn, workspace_id: int) -> dict[str, Any]:
     workspace = fetch_workspace_row(conn, workspace_id)
     if not workspace:
         raise OperationalOrderWorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
+    workspace["document_id"] = conn.execute(
+        text("SELECT id FROM public.operational_order_documents WHERE workspace_id=:id"),
+        {"id": workspace_id},
+    ).scalar_one_or_none()
+    workspace["submitting_org_unit_name"] = conn.execute(
+        text("SELECT name FROM public.org_units WHERE unit_id=:id"),
+        {"id": workspace["submitting_org_unit_id"]},
+    ).scalar_one_or_none()
+    workspace["creation_actor_user_id"] = conn.execute(text("""
+        SELECT actor_user_id FROM public.operational_order_draft_audit
+        WHERE workspace_id=:id AND action=:action
+        ORDER BY audit_id LIMIT 1
+    """), {"id": workspace_id, "action": AUDIT_ACTION_SUBMISSION_CREATED}).scalar_one_or_none()
+    def person_display(reference_type: str, reference: str) -> tuple[str | None, str | None]:
+        if reference_type != "PERSON" or not str(reference).isdigit():
+            return None, None
+        person = conn.execute(text("""
+            SELECT COALESCE(e.full_name,u.full_name) AS full_name,
+                   p.name AS position_name
+            FROM public.users u
+            LEFT JOIN public.employees e ON e.employee_id=u.employee_id
+            LEFT JOIN LATERAL (
+                SELECT a.position_id FROM public.person_assignments a
+                WHERE a.person_id=e.person_id AND a.active_flag
+                  AND a.lifecycle_status='active' AND a.start_date<=CURRENT_DATE
+                  AND (a.end_date IS NULL OR a.end_date>=CURRENT_DATE)
+                ORDER BY a.is_primary DESC,a.assignment_id DESC LIMIT 1
+            ) assignment ON TRUE
+            LEFT JOIN public.positions p
+              ON p.position_id=COALESCE(assignment.position_id,e.position_id)
+            WHERE u.user_id=:id
+        """), {"id": int(reference)}).mappings().first()
+        return (person["full_name"], person["position_name"]) if person else (None, None)
+
+    author_name, workspace["content_author_position"] = person_display(
+        workspace["content_author_type"], workspace["content_author_reference"])
+    initiator_name, workspace["initiator_position"] = person_display(
+        workspace["initiator_type"], workspace["initiator_reference"])
+    creator_name, workspace["record_creator_position"] = person_display(
+        "PERSON", str(workspace["creation_actor_user_id"] or workspace["record_creator_user_id"]))
+    workspace["content_author_display_name"] = author_name or workspace.get("content_author_display_name")
+    workspace["initiator_display_name"] = initiator_name or workspace.get("initiator_display_name")
+    workspace["record_creator_display_name"] = creator_name
     blocks = _fetch_blocks(conn, workspace_id)
     clarifications = _fetch_clarifications(conn, workspace_id)
     provenance = _fetch_provenance(conn, workspace_id)
@@ -328,6 +371,7 @@ def create_submission(
     source_language: str | None = None,
     required_locales: Sequence[str] | None = None,
     document_operator_user_id: int | None = None,
+    test_record: bool = False,
 ) -> dict[str, Any]:
     _require_available()
     if not blocks:
@@ -358,6 +402,9 @@ def create_submission(
     locales_required = list(required_locales or [LOCALE_RU, LOCALE_KK])
 
     with engine.begin() as conn:
+        if test_record:
+            from app.services.test_operational_workspace_cleanup_service import assert_actor
+            assert_actor(conn, int(record_creator_user_id))
         workspace_row = conn.execute(
             text(
                 """
@@ -428,6 +475,10 @@ def create_submission(
             },
         ).fetchone()
         workspace_id = int(workspace_row[0])
+        if test_record:
+            conn.execute(text("""UPDATE public.operational_order_draft_workspaces
+                SET test_origin_created_by=:actor,test_origin_at=now()
+                WHERE workspace_id=:id"""), {"actor": int(record_creator_user_id), "id": workspace_id})
 
         for block in blocks:
             locale = _normalize_locale(str(block["locale"]))
@@ -510,6 +561,202 @@ def create_submission(
         return _build_detail(conn, workspace_id)
 
 
+def get_editor_options(*, workspace_id: int, query: str = "",
+                       scope_unit_ids: Sequence[int] | None = None) -> dict[str, Any]:
+    """Minimal active directory choices for a user allowed to edit this workspace."""
+    with engine.connect() as conn:
+        workspace = fetch_workspace_row(conn, workspace_id)
+        if not workspace:
+            raise OperationalOrderWorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
+        units = [dict(row) for row in conn.execute(text("""
+            SELECT unit_id,name FROM public.org_units
+            WHERE is_active IS TRUE AND (:all_units OR unit_id = ANY(:scope))
+            ORDER BY name,unit_id
+        """), {"all_units": scope_unit_ids is None,
+               "scope": list(scope_unit_ids or [])}).mappings()]
+        term = query.strip()
+        people = [dict(row) for row in conn.execute(text("""
+            SELECT u.user_id,COALESCE(e.full_name,u.full_name) AS name,
+                   p.name AS position_name,e.org_unit_id
+            FROM public.users u
+            JOIN public.employees e ON e.employee_id=u.employee_id
+            LEFT JOIN public.positions p ON p.position_id=e.position_id
+            WHERE u.is_active IS TRUE AND e.is_active IS TRUE
+              AND e.operational_status='active'
+              AND (:term='' OR COALESCE(e.full_name,u.full_name) ILIKE :pattern)
+            ORDER BY name,u.user_id LIMIT 50
+        """), {"term": term, "pattern": f"%{term}%"}).mappings()]
+        return {"units": units, "people": people}
+
+
+def get_initiating_memo(*, workspace_id: int, user_id: int) -> dict[str, Any]:
+    """Follow only the explicit memo-task-result link, never an initiator match."""
+    from app.internal_memos.router import _can_read
+
+    with engine.connect() as conn:
+        row = conn.execute(text("""
+            SELECT source.* FROM public.internal_memo_order_workspace_links link
+            JOIN public.internal_memo_task_results result ON result.id=link.order_result_id
+            JOIN public.internal_memo_resolution_tasks task ON task.id=result.task_id
+            JOIN public.internal_memo_resolutions resolution ON resolution.id=task.resolution_id
+            JOIN public.internal_memos successor ON successor.id=resolution.memo_id
+            JOIN public.internal_memos source
+              ON source.id=COALESCE(successor.parent_memo_id,successor.id)
+            WHERE link.workspace_id=:workspace AND source.status='SUBMITTED'
+            LIMIT 1
+        """), {"workspace": workspace_id}).mappings().first()
+        if row is None:
+            return {"linked": False, "can_open": False}
+        source = dict(row)
+        if not _can_read(conn, source, user_id):
+            return {"linked": True, "can_open": False}
+        return {"linked": True, "can_open": True,
+                "memo_id": int(source["id"]), "subject": source["subject"]}
+
+
+def edit_workspace(*, workspace_id: int, expected_version: int,
+                   submitting_org_unit_id: int, initiator_user_id: int,
+                   content_author_user_id: int, proposed_title: str,
+                   blocks: Sequence[dict[str, Any]], actor_user_id: int) -> dict[str, Any]:
+    """Atomically revise an intake draft while preserving original submitted text and creator."""
+    _require_available()
+    title = proposed_title.strip()
+    if not title:
+        raise OperationalOrderValidationError("Title must not be empty.")
+    if len({int(item["block_id"]) for item in blocks}) != len(blocks):
+        raise OperationalOrderValidationError("Duplicate draft block in edit.")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            SELECT workspace_id FROM public.operational_order_draft_workspaces
+            WHERE workspace_id=:id FOR UPDATE
+        """), {"id": workspace_id}).first()
+        workspace = fetch_workspace_row(conn, workspace_id)
+        if not workspace:
+            raise OperationalOrderWorkspaceNotFoundError(f"Workspace {workspace_id} not found.")
+        assert_workspace_not_frozen(workspace)
+        _assert_version(workspace, expected_version)
+        if workspace["stage"] not in ACTIVE_INTAKE_STAGES:
+            raise OperationalOrderInvalidWorkspaceStageError("This draft has passed intake editing.")
+        if conn.execute(text("SELECT 1 FROM public.operational_order_documents WHERE workspace_id=:id"),
+                        {"id": workspace_id}).first():
+            raise OperationalOrderInvalidWorkspaceStageError("Official document is read-only here.")
+        unit = conn.execute(text("""
+            SELECT unit_id FROM public.org_units WHERE unit_id=:id AND is_active IS TRUE
+        """), {"id": submitting_org_unit_id}).first()
+        if not unit:
+            raise OperationalOrderValidationError("Select an active submitting unit.")
+
+        def active_person(user_id: int) -> str:
+            row = conn.execute(text("""
+                SELECT COALESCE(e.full_name,u.full_name) AS name
+                FROM public.users u JOIN public.employees e ON e.employee_id=u.employee_id
+                WHERE u.user_id=:id AND u.is_active IS TRUE AND e.is_active IS TRUE
+                  AND e.operational_status='active'
+            """), {"id": user_id}).mappings().first()
+            if not row:
+                raise OperationalOrderValidationError("Select an active employee with an account.")
+            return str(row["name"])
+
+        def selected_name(role: str, user_id: int) -> str:
+            # Keep a legacy party unchanged when editing another field. Every new
+            # selection must come from the active employee directory.
+            if (workspace[f"{role}_type"] == "PERSON"
+                    and str(workspace[f"{role}_reference"]) == str(user_id)):
+                return str(workspace.get(f"{role}_display_name") or user_id)
+            return active_person(user_id)
+
+        initiator_name = selected_name("initiator", initiator_user_id)
+        author_name = selected_name("content_author", content_author_user_id)
+        if (str(workspace["content_author_reference"]) != str(content_author_user_id)
+                and workspace.get("author_assignment_id") is not None):
+            raise OperationalOrderInvalidWorkspaceStageError(
+                "Confirmed author assignment must be cleared through its existing workflow first.")
+
+        current_blocks = {int(row["block_id"]): dict(row) for row in conn.execute(text("""
+            SELECT * FROM public.operational_order_draft_blocks WHERE workspace_id=:id
+        """), {"id": workspace_id}).mappings()}
+        changed_blocks = []
+        effective_texts = {block_id: str(row["workspace_effective_text"] or row["submitted_text"]).strip()
+                           for block_id, row in current_blocks.items()}
+        for item in blocks:
+            block_id = int(item["block_id"])
+            if block_id not in current_blocks:
+                raise OperationalOrderBlockNotFoundError(f"Block {block_id} not found.")
+            value = str(item["text"]).strip()
+            if not value:
+                raise OperationalOrderValidationError("Document text must not be empty.")
+            old = current_blocks[block_id]
+            if value != effective_texts[block_id]:
+                changed_blocks.append((old, value))
+            effective_texts[block_id] = value
+        ru_titles = [row for row in current_blocks.values()
+                     if row["locale"] == LOCALE_RU and row["block_type"] == "TITLE"]
+        if len(ru_titles) == 1 and effective_texts[int(ru_titles[0]["block_id"])] != title:
+            raise OperationalOrderValidationError("Russian document title and card title must match.")
+        if not any((
+            int(workspace["submitting_org_unit_id"]) != submitting_org_unit_id,
+            str(workspace["initiator_reference"]) != str(initiator_user_id),
+            str(workspace["content_author_reference"]) != str(content_author_user_id),
+            str(workspace.get("proposed_title") or "") != title,
+            bool(changed_blocks),
+        )):
+            return _build_detail(conn, workspace_id)
+
+        now = _utcnow()
+        updated = conn.execute(text("""
+            UPDATE public.operational_order_draft_workspaces
+            SET submitting_org_unit_id=:unit,
+                initiator_type='PERSON',initiator_reference=:initiator,
+                initiator_display_name=:initiator_name,
+                content_author_type='PERSON',content_author_reference=:author,
+                content_author_display_name=:author_name,proposed_title=:title,
+                version=version+1,updated_at=:now
+            WHERE workspace_id=:id AND version=:version RETURNING workspace_id
+        """), {"unit": submitting_org_unit_id, "initiator": str(initiator_user_id),
+               "initiator_name": initiator_name, "author": str(content_author_user_id),
+               "author_name": author_name, "title": title, "now": now,
+               "id": workspace_id, "version": expected_version}).first()
+        if not updated:
+            raise OperationalOrderVersionConflictError("Workspace changed during editing.")
+        for old, value in changed_blocks:
+            block_id = int(old["block_id"])
+            conn.execute(text("""
+                UPDATE public.operational_order_draft_blocks
+                SET workspace_effective_text=:value,review_state=:state,
+                    version=version+1,updated_at=:now WHERE block_id=:id
+            """), {"value": value, "state": STALENESS_CURRENT,
+                   "now": now, "id": block_id})
+            provenance_id = _append_provenance(
+                conn, workspace_id=workspace_id, draft_block_id=block_id,
+                locale=str(old["locale"]), source_type=TEXT_SOURCE_OVERRIDE,
+                source_actor_type="PERSON", source_actor_reference=str(actor_user_id),
+                source_org_unit_id=submitting_org_unit_id, source_language=str(old["locale"]),
+                action=PROVENANCE_ACTION_EFFECTIVE_EDIT, submitted_or_effective_text=value,
+                metadata={"previous_text_hash": content_fingerprint(
+                    str(old["workspace_effective_text"] or old["submitted_text"]))},
+            )
+            _append_audit(conn, workspace_id=workspace_id,
+                          action=AUDIT_ACTION_EFFECTIVE_TEXT_CHANGED,
+                          actor_user_id=actor_user_id,
+                          metadata={"block_id": block_id, "provenance_id": provenance_id,
+                                    "workspace_version": expected_version + 1})
+            from app.operational_orders.services import editorial_workflow_service as editorial_svc
+            editorial_svc.on_block_text_changed(
+                conn, workspace_id=workspace_id, block_id=block_id,
+                locale=str(old["locale"]), actor_user_id=actor_user_id,
+            )
+        if any(old["locale"] == LOCALE_RU for old, _ in changed_blocks):
+            changed_kk = [int(old["block_id"]) for old, _ in changed_blocks if old["locale"] == LOCALE_KK]
+            conn.execute(text("""
+                UPDATE public.operational_order_draft_blocks
+                SET review_state=:state,updated_at=:now
+                WHERE workspace_id=:workspace AND locale=:locale
+                  AND NOT (block_id = ANY(:changed_kk))
+            """), {"state": STALENESS_REVIEW_REQUIRED, "now": now,
+                   "workspace": workspace_id, "locale": LOCALE_KK, "changed_kk": changed_kk})
+        return _build_detail(conn, workspace_id)
+
+
 def accept_submission(
     *,
     workspace_id: int,
@@ -585,8 +832,11 @@ def get_workspace(*, workspace_id: int) -> dict[str, Any]:
 
 def list_workspaces(
     *,
+    q: str | None = None,
     stage: str | None = None,
+    org_group_id: int | None = None,
     submitting_org_unit_id: int | None = None,
+    position_id: int | None = None,
     record_creator_user_id: int | None = None,
     drafting_path: str | None = None,
     promoted: bool | None = None,
@@ -596,22 +846,48 @@ def list_workspaces(
 ) -> dict[str, Any]:
     _require_available()
     if stage:
-        clauses = ["w.stage = :stage"]
+        clauses = ["w.deleted_at IS NULL", "w.stage = :stage"]
         params: dict[str, Any] = {"stage": str(stage).strip().upper()}
     elif promoted is True:
-        clauses = ["w.stage = :promoted_stage"]
+        clauses = ["w.deleted_at IS NULL", "w.stage = :promoted_stage"]
         params = {"promoted_stage": WORKSPACE_STAGE_DOCUMENT_PROMOTED}
     elif promoted is False:
-        clauses = ["w.stage <> :promoted_stage"]
+        clauses = ["w.deleted_at IS NULL", "w.stage <> :promoted_stage"]
         params = {"promoted_stage": WORKSPACE_STAGE_DOCUMENT_PROMOTED}
     else:
-        clauses = ["w.stage = ANY(:all_stages)"]
+        clauses = ["w.deleted_at IS NULL", "w.stage = ANY(:all_stages)"]
         params = {"all_stages": list(WORKSPACE_STAGES)}
     params["limit"] = max(1, min(int(limit), 200))
     params["offset"] = max(0, int(offset))
+    if q and q.strip():
+        clauses.append("(w.proposed_title ILIKE :search OR CAST(w.workspace_id AS text) = :exact_id)")
+        params["search"] = f"%{q.strip()}%"
+        params["exact_id"] = q.strip()
+    if org_group_id is not None:
+        clauses.append("""(
+            WITH RECURSIVE ancestry AS (
+                SELECT unit_id, parent_unit_id, group_id, 0 AS depth
+                FROM public.org_units WHERE unit_id = w.submitting_org_unit_id
+                UNION ALL
+                SELECT parent.unit_id, parent.parent_unit_id, parent.group_id, child.depth + 1
+                FROM public.org_units parent
+                JOIN ancestry child ON parent.unit_id = child.parent_unit_id
+            )
+            SELECT group_id FROM ancestry WHERE group_id IS NOT NULL
+            ORDER BY depth LIMIT 1
+        ) = :org_group_id""")
+        params["org_group_id"] = int(org_group_id)
     if submitting_org_unit_id is not None:
         clauses.append("w.submitting_org_unit_id = :submitting_org_unit_id")
         params["submitting_org_unit_id"] = int(submitting_org_unit_id)
+    if position_id is not None:
+        clauses.append("""EXISTS (
+            SELECT 1 FROM public.users creator
+            JOIN public.employees employee ON employee.employee_id = creator.employee_id
+            WHERE creator.user_id = w.record_creator_user_id
+              AND employee.position_id = :position_id
+        )""")
+        params["position_id"] = int(position_id)
     if record_creator_user_id is not None:
         clauses.append("w.record_creator_user_id = :record_creator_user_id")
         params["record_creator_user_id"] = int(record_creator_user_id)

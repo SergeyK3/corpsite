@@ -2,6 +2,7 @@
 """Sysadmin CRUD for org_units dictionary."""
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -23,6 +24,9 @@ from app.services.org_units_admin_service import (
     list_admin_org_units,
     preview_bulk_delete_admin_org_units,
     update_admin_org_unit,
+)
+from app.services.org_unit_curator_service import (
+    curator_candidates, set_unit_curator, unit_curator,
 )
 
 router = APIRouter(prefix="/org-units", tags=["admin-org-units"])
@@ -47,12 +51,24 @@ class AdminOrgUnitCreateIn(BaseModel):
 
 class AdminOrgUnitUpdateIn(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1)
+    name_kk: Optional[str] = None
     code: Optional[str] = None
     group_id: Optional[int] = Field(default=None, ge=1)
     parent_unit_id: Optional[int] = Field(default=None, ge=1)
     is_active: Optional[bool] = None
     allow_duplicate: bool = False
     clear_parent: bool = False
+
+
+class OrgUnitCuratorIn(BaseModel):
+    curator_user_id: Optional[int] = Field(default=None, ge=1)
+    date_from: date
+    date_to: Optional[date] = None
+
+
+class AdminOrgUnitHeadIn(BaseModel):
+    user_id: int = Field(..., ge=1)
+    effective_date: date
 
 
 class AdminOrgUnitBulkDeleteIn(BaseModel):
@@ -141,6 +157,40 @@ def admin_list_org_units(
     )
 
 
+@router.get("/curator-candidates")
+def admin_list_curator_candidates(
+    _admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    return {"items": curator_candidates()}
+
+
+@router.get("/{unit_id}/curator")
+def admin_get_unit_curator(
+    unit_id: int = Path(..., ge=1),
+    _admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    try:
+        return unit_curator(unit_id)
+    except LookupError as exc:
+        raise _lookup_to_404(exc) from exc
+
+
+@router.put("/{unit_id}/curator")
+def admin_set_unit_curator(
+    body: OrgUnitCuratorIn,
+    unit_id: int = Path(..., ge=1),
+    admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    try:
+        return set_unit_curator(actor_user_id=int(admin["user_id"]), unit_id=unit_id,
+                                user_id=body.curator_user_id,
+                                date_from=body.date_from, date_to=body.date_to)
+    except LookupError as exc:
+        raise _lookup_to_404(exc) from exc
+    except ValueError as exc:
+        raise _value_to_400(exc) from exc
+
+
 @router.post("")
 def admin_create_org_unit(
     body: AdminOrgUnitCreateIn,
@@ -204,6 +254,42 @@ def admin_get_org_unit_dependencies(
     return check_org_unit_dependencies(int(unit_id)).to_dict()
 
 
+@router.get("/{unit_id}/head")
+def admin_get_org_unit_head(
+    unit_id: int = Path(..., ge=1),
+    on_date: Optional[date] = Query(default=None),
+    admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    _canonical_sysadmin(admin)
+    from app.services.org_unit_head_service import get_unit_head_settings
+    try:
+        return get_unit_head_settings(unit_id, on_date=on_date)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except LookupError as exc:
+        raise _lookup_to_404(exc) from exc
+
+
+@router.put("/{unit_id}/head")
+def admin_assign_org_unit_head(
+    body: AdminOrgUnitHeadIn,
+    unit_id: int = Path(..., ge=1),
+    admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    _canonical_sysadmin(admin)
+    from app.services.org_unit_head_service import assign_unit_head
+    try:
+        return assign_unit_head(unit_id=unit_id, user_id=body.user_id,
+                                effective_date=body.effective_date,
+                                actor_user_id=int(admin["user_id"]))
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except LookupError as exc:
+        raise _lookup_to_404(exc) from exc
+    except ValueError as exc:
+        raise _value_to_400(exc) from exc
+
+
 @router.patch("/{unit_id}")
 def admin_update_org_unit(
     unit_id: int = Path(..., ge=1),
@@ -218,6 +304,9 @@ def admin_update_org_unit(
     elif body.parent_unit_id is not None:
         parent_kw["parent_unit_id"] = body.parent_unit_id
     try:
+        name_kk_kw: Dict[str, Any] = {}
+        if "name_kk" in body.model_fields_set:
+            name_kk_kw["name_kk"] = body.name_kk
         return update_admin_org_unit(
             actor_user_id=int(admin["user_id"]),
             unit_id=int(unit_id),
@@ -226,6 +315,7 @@ def admin_update_org_unit(
             group_id=body.group_id,
             is_active=body.is_active,
             allow_duplicate=body.allow_duplicate,
+            **name_kk_kw,
             **parent_kw,
         )
     except LookupError as exc:

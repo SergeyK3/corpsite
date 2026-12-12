@@ -2,14 +2,16 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import ExportExcelButton from "@/components/ExportExcelButton";
 import { allExportPages, type ExcelTable } from "@/lib/tableExport";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import ConfirmDialog from "../../_components/shared/ConfirmDialog";
 import ErrorBanner, { SuccessBanner } from "../../_components/shared/ErrorBanner";
 import {
   activateAdminOrgUnit,
+  assignAdminOrgUnitHead,
   bulkDeleteAdminOrgUnits,
   buildBulkDeleteConfirmMessage,
   buildBulkDeleteResultRows,
@@ -19,6 +21,7 @@ import {
   deactivateAdminOrgUnit,
   deleteAdminOrgUnit,
   fetchAdminOrgUnitDependencies,
+  fetchAdminOrgUnitHead,
   fetchAdminOrgUnits,
   fetchCuratorCandidates,
   fetchUnitCurator,
@@ -37,6 +40,7 @@ import {
   type BulkDeleteResultRow,
   type CuratorCandidate,
   type OrgUnitDependencySummary,
+  type OrgUnitHeadSettings,
   type UnitCuratorResponse,
 } from "../_lib/adminOrgUnitsApi.client";
 import { fetchDepartmentGroups, type DepartmentGroupRow } from "@/lib/orgScope";
@@ -72,6 +76,12 @@ const ACTION_BTN_DANGER =
 const PAGE_SIZE = 50;
 
 export default function OrgUnitsAdminClient() {
+  const searchParams = useSearchParams();
+  const requestedUnitId = Number(searchParams.get("org_unit_id"));
+  const deepLinkId = Number.isSafeInteger(requestedUnitId) && requestedUnitId > 0 ? requestedUnitId : null;
+  const initialQuery = deepLinkId ? String(deepLinkId) : searchParams.get("q") ?? "";
+  const initialStatus = searchParams.get("status");
+  const openedDeepLink = useRef<number | null>(null);
   const me = useCurrentUser();
   const canCleanup = Number(me?.role_id) === 2 && me?.is_sysadmin_assistant !== true;
   const [cleanupIds, setCleanupIds] = useState<number[] | null>(null);
@@ -81,10 +91,12 @@ export default function OrgUnitsAdminClient() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const [qInput, setQInput] = useState("");
-  const [q, setQ] = useState("");
-  const [status, setStatus] = useState<"all" | "active" | "inactive">("active");
-  const [orgGroupId, setOrgGroupId] = useState("");
+  const [qInput, setQInput] = useState(initialQuery);
+  const [q, setQ] = useState(initialQuery);
+  const [status, setStatus] = useState<"all" | "active" | "inactive">(
+    deepLinkId ? "all" : initialStatus === "all" || initialStatus === "inactive" ? initialStatus : "active"
+  );
+  const [orgGroupId, setOrgGroupId] = useState(searchParams.get("org_group_id") ?? "");
   const [parentFilter, setParentFilter] = useState("");
   const [rootsOnly, setRootsOnly] = useState(false);
   const [withoutEmployees, setWithoutEmployees] = useState(false);
@@ -107,6 +119,14 @@ export default function OrgUnitsAdminClient() {
   const [curatorLoading, setCuratorLoading] = useState(false);
   const [curatorSaving, setCuratorSaving] = useState(false);
   const [curatorError, setCuratorError] = useState<string | null>(null);
+
+  const [headSettings, setHeadSettings] = useState<OrgUnitHeadSettings | null>(null);
+  const [headUserId, setHeadUserId] = useState("");
+  const [headDate, setHeadDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [headLoading, setHeadLoading] = useState(false);
+  const [headSaving, setHeadSaving] = useState(false);
+  const [headError, setHeadError] = useState<string | null>(null);
+  const [headNotice, setHeadNotice] = useState<string | null>(null);
 
   const [dependencyDialog, setDependencyDialog] = useState<{
     unit: AdminOrgUnit;
@@ -163,6 +183,28 @@ export default function OrgUnitsAdminClient() {
   useEffect(() => {
     void loadItems();
   }, [loadItems]);
+
+  useEffect(() => {
+    if (!deepLinkId || loading || openedDeepLink.current === deepLinkId) return;
+    const selected = items.find(item => item.unit_id === deepLinkId);
+    if (!selected) return;
+    openedDeepLink.current = deepLinkId;
+    setActiveUnit(selected);
+    setDrawerMode("view");
+  }, [deepLinkId, items, loading]);
+
+  useEffect(() => {
+    if (!canCleanup || !activeUnit || drawerMode === "create" || !drawerMode) return;
+    let cancelled = false;
+    setHeadLoading(true);
+    setHeadError(null);
+    void fetchAdminOrgUnitHead(activeUnit.unit_id).then((data) => {
+      if (!cancelled) setHeadSettings(data);
+    }).catch((reason) => {
+      if (!cancelled) setHeadError(mapAdminOrgUnitsApiError(reason, "Не удалось загрузить руководителя подразделения."));
+    }).finally(() => { if (!cancelled) setHeadLoading(false); });
+    return () => { cancelled = true; };
+  }, [activeUnit, drawerMode, canCleanup]);
 
   useEffect(() => {
     void (async () => {
@@ -270,6 +312,11 @@ export default function OrgUnitsAdminClient() {
 
   function openEdit(unit: AdminOrgUnit) {
     setActiveUnit(unit);
+    setHeadSettings(null);
+    setHeadUserId("");
+    setHeadNotice(null);
+    setHeadError(null);
+    setHeadDate(new Date().toISOString().slice(0, 10));
     setForm({
       name: unit.name,
       code: unit.code ?? "",
@@ -308,7 +355,37 @@ export default function OrgUnitsAdminClient() {
 
   function openView(unit: AdminOrgUnit) {
     setActiveUnit(unit);
+    setHeadSettings(null);
+    setHeadNotice(null);
+    setHeadError(null);
+    setHeadDate(new Date().toISOString().slice(0, 10));
     setDrawerMode("view");
+  }
+
+  async function saveHead() {
+    if (!activeUnit || !headUserId || !headDate || headSaving) return;
+    setHeadSaving(true);
+    setHeadError(null);
+    setHeadNotice(null);
+    try {
+      const updated = await assignAdminOrgUnitHead(activeUnit.unit_id, Number(headUserId), headDate);
+      if (headDate <= new Date().toISOString().slice(0, 10)) setHeadSettings(updated);
+      if (updated.assignment_status === "ALREADY_EFFECTIVE") {
+        setHeadNotice("Это назначение уже действует");
+      } else {
+        setHeadNotice("Назначение сохранено");
+        setHeadUserId("");
+      }
+      try {
+        setHeadSettings(await fetchAdminOrgUnitHead(activeUnit.unit_id));
+      } catch {
+        // The write succeeded; retain the server's write response and the success notice.
+      }
+    } catch (reason) {
+      setHeadError(mapAdminOrgUnitsApiError(reason, "Не удалось назначить руководителя подразделения."));
+    } finally {
+      setHeadSaving(false);
+    }
   }
 
   async function handleSave() {
@@ -1076,6 +1153,48 @@ export default function OrgUnitsAdminClient() {
                 </button>
               </form>
             )}
+            {canCleanup && activeUnit && drawerMode !== "create" ? (
+              <section className="mt-6 space-y-3 border-t border-zinc-200 pt-4 text-sm dark:border-zinc-700"
+                data-testid="org-unit-head-section">
+                <h3 className="font-semibold">Руководитель подразделения</h3>
+                {headLoading ? <p>Загрузка назначения…</p> : null}
+                <p data-testid="org-unit-current-head">Действующий руководитель: {headSettings?.current_head
+                  ? `${headSettings.current_head.full_name} (аккаунт №${headSettings.current_head.user_id})`
+                  : "не назначен"}.</p>
+                <p data-testid="org-unit-current-curator">Курирующий заместитель: {headSettings?.curator
+                  ? `${headSettings.curator.full_name} (аккаунт №${headSettings.curator.user_id})`
+                  : "не назначен"}.</p>
+                {drawerMode === "edit" ? <>
+                  <label className="block">Новый руководитель
+                    <select value={headUserId} onChange={(event) => { setHeadUserId(event.target.value); setHeadNotice(null); setHeadError(null); }}
+                      className="mt-1 w-full rounded-lg border border-zinc-300 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900"
+                      data-testid="org-unit-head-user">
+                      <option value="">— выберите сотрудника —</option>
+                      {(headSettings?.candidates ?? []).map((candidate) => (
+                        <option key={candidate.user_id} value={candidate.user_id}>
+                          {candidate.full_name} — {candidate.position_name ?? "должность не указана"} (№{candidate.user_id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block">Дата начала действия
+                    <input type="date" value={headDate} onChange={(event) => { setHeadDate(event.target.value); setHeadNotice(null); setHeadError(null); }}
+                      className="mt-1 w-full rounded-lg border border-zinc-300 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900"
+                      data-testid="org-unit-head-date" />
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button type="button" disabled={!headUserId || !headDate || headSaving || headLoading}
+                      onClick={() => void saveHead()}
+                      className="rounded-lg bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
+                      data-testid="org-unit-head-save">
+                      {headSaving ? "Сохранение…" : "Назначить руководителя"}
+                    </button>
+                    {headNotice ? <p role="status" data-testid="org-unit-head-notice" className="text-green-700">{headNotice}</p> : null}
+                    {headError ? <p role="alert" data-testid="org-unit-head-error" className="text-red-700">{headError}</p> : null}
+                  </div>
+                </> : null}
+              </section>
+            ) : null}
           </div>
         </div>
       ) : null}

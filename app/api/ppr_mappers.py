@@ -73,9 +73,14 @@ def _education_record(record: EducationRecord) -> PprEducationRecordResponse:
     from app.services.education_program_kinds_service import lookup
     with engine.connect() as conn:
         kind = lookup(conn,record.education_kind) or {}
+    metadata = dict(record.metadata or {})
+    date_quality = metadata.get("date_quality") or {}
+    source = metadata.get("control_list_source") or {}
     return PprEducationRecordResponse(
         record_id=record.record_id,
         education_kind=record.education_kind,
+        education_level=metadata.get("education_level"),
+        education_document=metadata.get("education_document"),
         education_kind_name_ru=kind.get('name_ru'),
         education_kind_name_kk=kind.get('name_kk'),
         education_kind_active=kind.get('is_active'),
@@ -85,6 +90,12 @@ def _education_record(record: EducationRecord) -> PprEducationRecordResponse:
         qualification=record.qualification,
         started_at=record.started_at,
         completed_at=record.completed_at,
+        started_at_calculated=date_quality.get("started_at") == "calculated",
+        completed_at_calculated=date_quality.get("completed_at") == "calculated",
+        graduation_year=source.get("source_year"),
+        source_education_level=metadata.get("source_education_level"),
+        control_list_document_checked=metadata.get("document_checked") if metadata.get("control_list_source") else None,
+        source_kind_unset=bool(metadata.get("source_kind_unset")),
         diploma_number=record.diploma_number,
         document_date=record.document_date,
         verification_status=record.verification_status,
@@ -107,6 +118,7 @@ def _training_record(record: TrainingRecord) -> PprTrainingRecordResponse:
         certificate_number=record.certificate_number,
         document_date=record.document_date,
         document_type=str(document_type).strip().lower() if document_type else None,
+        control_list_document_checked=metadata.get("document_checked") if metadata.get("control_list_source") else None,
         verification_status=record.verification_status,
         lifecycle_status=record.lifecycle_status,
         updated_at=record.updated_at,
@@ -268,11 +280,14 @@ def _additional_response(
                 assigned_at=str(item.get("assigned_at") or ""),
                 document_number=str(item.get("document_number") or ""),
                 document_date=str(item.get("document_date") or ""),
+                document_basis=str(item.get("document_basis") or ""),
                 valid_until=str(item.get("valid_until") or ""),
                 assigned_at_calculated=bool(item.get("assigned_at_calculated")),
                 review_status=str(item.get("review_status") or "REVIEW_REQUIRED"),
                 review_reason=str(item.get("review_reason")) if item.get("review_reason") else None,
                 source_fingerprint=str((item.get("provenance") or {}).get("source_fingerprint")) or None,
+                control_list_document_checked=(item.get("provenance") or {}).get("document_checked")
+                    if (item.get("provenance") or {}).get("control_list_source") else None,
             )
             for item in additional.qualification_categories
         ],

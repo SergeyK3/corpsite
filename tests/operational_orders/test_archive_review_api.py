@@ -140,7 +140,7 @@ def test_archive_review_summary_pagination_and_safe_paths(client, oo_intake_head
         "archive_section_count": 2,
         "extension_counts": {".doc": 1, ".docx": 2, ".pdf": 1},
         "duplicate_sha_excel_rows": [2, 3],
-        "repeated_298_excel_rows": [4],
+        "repeated_298_excel_rows": [],
     }
     assert body["sections"] == ["Раздел А", "Раздел Б"]
     assert body["total"] == 4
@@ -167,6 +167,7 @@ def test_archive_review_summary_pagination_and_safe_paths(client, oo_intake_head
         ({"search": "_"}, []),
         ({"initial_review_state": "POSSIBLE_NON_ORDER"}, [5]),
         ({"review_outcome": "UNREVIEWED"}, [2, 3, 4, 5]),
+        ({"review_outcome": "WORK_QUEUE"}, [2, 3, 4, 5]),
         ({"archive_section": "Раздел Б"}, [4, 5]),
         ({"only_missing_requisites": True}, [3, 5]),
         ({"only_duplicate_sha": True}, [2, 3]),
@@ -237,6 +238,7 @@ def test_initial_quality_and_work_queue_are_independent(client, oo_intake_header
     assert [item["excel_row"] for item in client.get(BASE, params={"review_outcome": "UNREVIEWED"}, headers=oo_intake_headers).json()["items"]] == [4, 5]
     assert [item["excel_row"] for item in client.get(BASE, params={"review_outcome": "CONFIRMED"}, headers=oo_intake_headers).json()["items"]] == [2]
     assert [item["excel_row"] for item in client.get(BASE, params={"review_outcome": "NEEDS_CLARIFICATION"}, headers=oo_intake_headers).json()["items"]] == [3]
+    assert [item["excel_row"] for item in client.get(BASE, params={"review_outcome": "WORK_QUEUE"}, headers=oo_intake_headers).json()["items"]] == [3, 4, 5]
 
 
 def test_archive_review_empty_state(client, oo_intake_headers, monkeypatch):

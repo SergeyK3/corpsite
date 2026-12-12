@@ -47,6 +47,12 @@ export type PersonnelEventRow = {
   is_temporary?: boolean;
   order_item_id?: number | null;
   order_status?: string | null;
+  application_status?: "APPLIED" | "NOT_APPLIED" | null;
+  last_working_day?: string | null;
+  order_item_type_code?: string | null;
+  order_item_payload?: Record<string, unknown> | null;
+  period_start?: string | null;
+  period_end?: string | null;
   employee_id: number;
   employee_name: string;
   event_type: string;

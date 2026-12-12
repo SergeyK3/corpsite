@@ -152,6 +152,35 @@ def test_list_positions_returns_200(client, privileged_headers):
     assert isinstance(body["items"], list)
 
 
+def test_historical_position_stays_readable_but_is_not_a_new_assignment_option(client, seed, sysadmin_headers):
+    prefix = f"pytest_historical_position_{uuid4().hex[:8]}"
+    current_id = historical_id = 0
+    try:
+        with engine.begin() as conn:
+            current_id = _insert_position(conn, name=f"{prefix}_current")
+            historical_id = _insert_position(conn, name=f"{prefix}_old")
+            conn.execute(text("UPDATE public.positions SET record_kind='search_synonym' WHERE position_id=:id"),
+                         {"id": historical_id})
+        all_rows = client.get("/directory/positions", params={"q": prefix}, headers=sysadmin_headers)
+        assert all_rows.status_code == 200, all_rows.text
+        assert {row["position_id"] for row in all_rows.json()["items"]} == {current_id, historical_id}
+        options = client.get("/directory/positions", params={"q": prefix, "selectable_only": "true"},
+                             headers=sysadmin_headers)
+        assert options.status_code == 200, options.text
+        assert [row["position_id"] for row in options.json()["items"]] == [current_id]
+        detail = client.get(f"/directory/positions/{historical_id}", headers=sysadmin_headers)
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["name"] == f"{prefix}_old"
+        denied = client.put(f"/directory/org-units/{seed['unit_id']}/allowed-positions/{historical_id}",
+                            headers=sysadmin_headers)
+        assert denied.status_code == 404, denied.text
+    finally:
+        if historical_id:
+            _delete_position_fixture(historical_id)
+        if current_id:
+            _delete_position_fixture(current_id)
+
+
 def _insert_position(conn, *, name: str) -> int:
     return int(
         conn.execute(

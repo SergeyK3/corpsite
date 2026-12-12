@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { approveVisa, getVisaInboxItem, listVisaInbox, returnVisa, type ApplicationLocale, type VisaInboxItem } from "../_lib/myApplicationsApi.client";
+import { approveVisa, getVisaInboxItem, listVisaInbox, returnVisa, rejectVisa, type ApplicationLocale, type VisaInboxItem } from "../_lib/myApplicationsApi.client";
 import { renderApplicationDocument } from "../_lib/applicationDocumentPreview";
 import ApplicationLanguageSwitch from "./ApplicationLanguageSwitch";
 import ApplicationHistory from "./ApplicationHistory";
@@ -50,6 +50,13 @@ export default function VisaInbox({ focusApplicationId = null }: { focusApplicat
     catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   };
+  const rejectApplication = async () => {
+    if (!selected || !returnReason.trim()) return;
+    setBusy(true); setError("");
+    try { await rejectVisa(selected.application_id, returnReason.trim()); setSelected(null); setReturnReason(""); await refresh(); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  };
   const snapshot = selected?.submitted_snapshot;
   const document = snapshot ? renderApplicationDocument({
     ...snapshot, version_id: snapshot.template_version_id, version_number: 0,
@@ -90,6 +97,7 @@ export default function VisaInbox({ focusApplicationId = null }: { focusApplicat
       {selected.can_visa ? <div className="mt-4 space-y-3"><button type="button" disabled={busy} onClick={() => void approve()} className="rounded bg-green-700 px-4 py-2 text-white disabled:opacity-50">Поставить визу</button>
         <label className="block text-sm">Причина возврата<textarea value={returnReason} onChange={event => setReturnReason(event.target.value)} maxLength={2000} className="mt-1 w-full rounded border p-2" /></label>
         <button type="button" disabled={busy || !returnReason.trim()} onClick={() => void returnApplication()} className="rounded border border-amber-700 px-4 py-2 text-amber-800 disabled:opacity-50">Вернуть на доработку</button>
+        <button type="button" disabled={busy || !returnReason.trim()} onClick={() => void rejectApplication()} className="ml-2 rounded border border-red-700 px-4 py-2 text-red-800 disabled:opacity-50">Отклонить</button>
       </div> : null}
       {error ? <p role="alert" className="mt-3 text-red-700">{error}</p> : null}
     </article></div> : null}

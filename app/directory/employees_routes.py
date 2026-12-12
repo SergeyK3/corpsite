@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 from typing import Any, Dict, Optional, List, Literal, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -43,6 +44,9 @@ from app.services.manual_assignment_change_service import (
 )
 from app.services.assignment_type_service import set_current_assignment_manual_type
 from app.services.current_assignment_position_correction import correct_current_assignment_position
+from app.services.first_primary_assignment_service import (
+    FirstPrimaryAssignmentError, create_first_primary_assignment,
+)
 
 from .common import as_http500, call_service
 from .rbac import (
@@ -119,6 +123,17 @@ class EmployeeAssignmentChangeIn(BaseModel):
     start_date: date
     idempotency_key: str = Field(..., min_length=1, max_length=128)
     comment: Optional[str] = Field(default=None, max_length=2000)
+
+
+class FirstPrimaryAssignmentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_person_id: int = Field(..., ge=1)
+    org_unit_id: int = Field(..., ge=1)
+    position_id: int = Field(..., ge=1)
+    rate: Decimal = Field(..., gt=0, le=Decimal("1.5"))
+    start_date: date
+    reason: str = Field(..., min_length=1, max_length=500)
 
 
 class EmployeeAssignmentTypeIn(BaseModel):
@@ -489,7 +504,7 @@ def export_employees(
     order: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Response:
-    from app.services.staff_export import build_staff_workbook
+    from app.services.staff_export import build_staff_workbook, fetch_staff_logins
 
     # Use the roster route itself so visibility, filtering and ordering stay identical.
     items: List[Dict[str, Any]] = []
@@ -506,8 +521,9 @@ def export_employees(
             break
     if not items:
         raise HTTPException(status_code=404, detail="Нет записей для выгрузки по текущим фильтрам.")
+    logins_by_employee_id = fetch_staff_logins([int(item["id"]) for item in items])
     return Response(
-        content=build_staff_workbook(items),
+        content=build_staff_workbook(items, logins_by_employee_id),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="staff.xlsx"', "Cache-Control": "no-store"},
     )
@@ -565,7 +581,7 @@ def create_employee(
             """
             SELECT position_id
             FROM public.positions
-            WHERE position_id = :position_id
+            WHERE position_id = :position_id AND record_kind <> 'search_synonym'
             LIMIT 1
             """
         )
@@ -778,6 +794,28 @@ def create_personnel_event_route(
         raise HTTPException(status_code=409, detail="Unable to create personnel event.")
     except Exception as e:
         raise as_http500(e)
+
+
+@router.post("/employees/{employee_id}/first-primary-assignment")
+def first_primary_assignment_route(
+    employee_id: int = Path(..., ge=1),
+    body: FirstPrimaryAssignmentIn = ...,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    actor_user_id = int(user["user_id"])
+    if not (_is_privileged(user) or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)):
+        raise HTTPException(status_code=403, detail="HR enrollment management access required.")
+    try:
+        with engine.begin() as conn:
+            return create_first_primary_assignment(
+                conn, employee_id=employee_id, expected_person_id=body.expected_person_id,
+                org_unit_id=body.org_unit_id, position_id=body.position_id, rate=body.rate,
+                start_date=body.start_date, reason=body.reason, actor_user_id=actor_user_id,
+            )
+    except FirstPrimaryAssignmentError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from None
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="First assignment conflicted with current data.") from exc
 
 
 @router.post("/employees/{employee_id}/assignment-change")

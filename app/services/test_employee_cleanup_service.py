@@ -13,6 +13,7 @@ import logging
 import os
 import re
 from collections import defaultdict, deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -815,6 +816,23 @@ def _file_plan(conn: Connection, plan: dict[str, dict[str, dict[str, Any]]]) -> 
     return sorted(set(files)), sorted(set(blockers))
 
 
+def _blocker_related_ids(table: str, rows: Iterable[dict[str, Any]]) -> dict[str, list[int]]:
+    """Expose bounded record references, never payloads, to the SYSADMIN preview."""
+    states = list(rows)
+    keys = {"workspace_id": "workspace_ids", "document_id": "document_ids",
+            "promotion_id": "promotion_ids", "grant_id": "grant_ids"}
+    result: dict[str, list[int]] = {}
+    for column, label in keys.items():
+        values = sorted({int(row[column]) for row in states
+                         if isinstance(row.get(column), int) and not isinstance(row[column], bool)})
+        if values:
+            result[label] = values[:20]
+    if table == "operational_order_documents":
+        result["document_ids"] = sorted({int(row["id"]) for row in states
+                                         if isinstance(row.get("id"), int)})[:20]
+    return result
+
+
 def _build_plan(conn: Connection, employee_id: int) -> dict[str, Any]:
     employee = _employee(conn, employee_id)
     person_id = int(employee["person_id"]) if employee.get("person_id") is not None else None
@@ -882,6 +900,7 @@ def _build_plan(conn: Connection, employee_id: int) -> dict[str, Any]:
     retained: list[dict[str, Any]] = []
     blocked_rows: dict[str, set[str]] = defaultdict(set)
     blocked_columns: dict[str, set[str]] = defaultdict(set)
+    blocked_record_states: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     # A child reached through another owner edge is safe. Every remaining
     # reference, even ON DELETE CASCADE/SET NULL, must be resolved explicitly.
     for parent, parents in list(plan.items()):
@@ -899,17 +918,19 @@ def _build_plan(conn: Connection, employee_id: int) -> dict[str, Any]:
                 blockers.append(f"Внешняя зависимость {edge.child}.{edge.child_column}: {len(external)}")
                 blocked_rows[edge.child].update(tid for tid, _ in external)
                 blocked_columns[edge.child].add(edge.child_column)
+                blocked_record_states[edge.child].update(external)
         for edge in composite_edges:
             if edge.parent != parent:
                 continue
-            external_composite = [tid for tid, _ in _composite_child_rows(conn, edge, parents)
+            external_composite = [(tid, state) for tid, state in _composite_child_rows(conn, edge, parents)
                                   if tid not in plan.get(edge.child, {})
                                   and tid not in removal_tids.get(edge.child, set())]
             unknown = len(external_composite)
             if unknown:
                 blockers.append(f"Составная внешняя зависимость {edge.child}.{edge.constraint}: {unknown}")
-                blocked_rows[edge.child].update(external_composite)
+                blocked_rows[edge.child].update(tid for tid, _ in external_composite)
                 blocked_columns[edge.child].update(edge.child_columns)
+                blocked_record_states[edge.child].update(external_composite)
     blockers.extend(_historical_safety_blockers(conn, retained, plan))
     blockers.extend(_logical_blockers(conn, plan, employee_id, person_id, user_ids, edges))
     files, file_blockers = _file_plan(conn, plan)
@@ -965,7 +986,9 @@ def _build_plan(conn: Connection, employee_id: int) -> dict[str, Any]:
         "personnel_orders": order_details,
         "history_actions": history_actions,
         "blocker_groups": [{"table": table, "count": len(rows),
-                            "columns": sorted(blocked_columns[table])}
+                            "columns": sorted(blocked_columns[table]),
+                            "related_ids": _blocker_related_ids(
+                                table, blocked_record_states[table].values())}
                            for table, rows in sorted(blocked_rows.items())],
         "can_delete": marker is not None and not blockers,
         "snapshot_hash": state_hash, "_plan": plan, "_edges": edges,

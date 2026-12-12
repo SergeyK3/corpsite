@@ -56,10 +56,11 @@ export type MyApplicationSummary = {
   concurrent_details?: ConcurrentDetails | null;
   application_details?: SpecialApplicationDetails | null;
   template_version_id: number; version_number: number; revision: number; created_at: string; updated_at: string;
-  status: "DRAFT" | "ON_VISA" | "VISA_APPROVED" | "RETURNED" | "SUBSTITUTE_PENDING";
+  status: "DRAFT" | "ON_VISA" | "VISA_APPROVED" | "RETURNED" | "SUBSTITUTE_PENDING" | "REJECTED" | "WITHDRAWN";
   submitted_at: string | null; visa_decided_at: string | null;
   return_reason?: string | null; substitute_consent_status?: "PENDING" | "APPROVED" | "DECLINED" | null;
   substitute_employee_id?: number | null;
+  personnel_order_id?: number | null;
 };
 export type ApplicationEvent = { event_id: number; event_code: string; actor_user_id: number; actor_name: string | null; comment: string | null; submitted_snapshot: SubmittedApplication | null; created_at: string };
 export type MyApplicationDetail = MyApplicationSummary & PublishedApplicationTemplate & {
@@ -104,6 +105,8 @@ export const listVisaInbox = () => apiFetchJson<VisaInboxItem[]>(`${BASE}/visa/i
 export const getVisaInboxItem = (id: number) => apiFetchJson<VisaInboxItem>(`${BASE}/visa/inbox/${id}`);
 export const approveVisa = (id: number) => apiFetchJson<VisaInboxItem>(`${BASE}/visa/inbox/${id}/approve`, { method: "POST" });
 export const returnVisa = (id: number, reason: string) => apiFetchJson<{ application_id: number; status: "RETURNED" }>(`${BASE}/visa/inbox/${id}/return`, {method:"POST",body:{reason}});
+export const rejectVisa = (id: number, reason: string) => apiFetchJson<{ application_id: number; status: "REJECTED" }>(`${BASE}/visa/inbox/${id}/reject`, {method:"POST",body:{reason}});
+export const withdrawMyApplication = (id: number) => apiFetchJson<{ application_id: number; status: "WITHDRAWN" }>(`${BASE}/${id}/withdraw`, {method:"POST"});
 export const createPersonnelOrderFromApplication = (id: number, amountTenge?: string) => apiFetchJson<{ order_id: number; created: boolean; order_type_code: string }>(`${BASE}/visa/inbox/${id}/personnel-order`, {method:"POST", ...(amountTenge ? {body:{amount_tenge:amountTenge}} : {})});
 export const listSubstituteCandidates = () => apiFetchJson<SubstituteCandidate[]>(`${BASE}/substitutes`);
 export const listSubstitutionInbox = () => apiFetchJson<SubstitutionInboxItem[]>(`${BASE}/substitution/inbox`);

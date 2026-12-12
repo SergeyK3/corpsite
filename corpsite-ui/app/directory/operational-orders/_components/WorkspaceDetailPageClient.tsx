@@ -48,6 +48,7 @@ import WorkspaceProgressTimeline from "./WorkspaceProgressTimeline";
 import WorkspaceStageBadge from "./WorkspaceStageBadge";
 import WorkspaceTestOriginControl from "./WorkspaceTestOriginControl";
 import MemoOrderWorkflowSection from "./MemoOrderWorkflowSection";
+import TravelersSection from "./TravelersSection";
 
 type Props = { workspaceId: number };
 
@@ -246,6 +247,7 @@ export default function WorkspaceDetailPageClient({ workspaceId }: Props) {
         </button>
       </div>
 
+      <TravelersSection workspaceId={workspaceId} />
       <MemoOrderWorkflowSection key={workspaceId} workspaceId={workspaceId} workspaceStage={ws.stage}
         workspaceVersion={ws.version} canAcceptWorkspace={Boolean(detail.can_edit)}
         needsKazakhText={needsKazakhText} canEnterKazakh={canOperate && !frozen}

@@ -37,9 +37,9 @@ export function OrdersTable({ orders, locale, loading, emptyText, noNumber, stat
   </div>;
 }
 
-export function ApplicationsTable({ applications, locale, state, error, onRetry, onOpen }: {
+export function ApplicationsTable({ applications, locale, state, error, onRetry, onOpen, onWithdraw }: {
   applications: MyApplicationSummary[]; locale: OrderLocale; state: "loading" | "success" | "error";
-  error: string; onRetry: () => void; onOpen: (id: number) => void;
+  error: string; onRetry: () => void; onOpen: (id: number) => void; onWithdraw: (id: number) => void;
 }) {
   return <section className="mt-8 space-y-3" data-testid="my-applications-list">
     <h2 className="text-lg font-semibold">{locale === "kk" ? "Менің өтініштерім" : "Мои заявления"}</h2>
@@ -59,8 +59,10 @@ export function ApplicationsTable({ applications, locale, state, error, onRetry,
           <td className={`${TD} min-w-56 font-medium`}>{locale === "kk" ? item.name_kk : item.name_ru}</td>
           <td className={TD}>{item.type_code === "TRANSFER.REQUEST" || item.type_code === "CONCURRENT_DUTY.REQUEST" ? dateText(item.leave_start_date, locale) : `${dateText(item.leave_start_date, locale)} — ${dateText(item.leave_end_date, locale)}`}</td>
           <td className={TD}>{item.type_code === "TRANSFER.REQUEST" || item.type_code === "CONCURRENT_DUTY.REQUEST" ? "—" : inclusiveCalendarDays(item.leave_start_date, item.leave_end_date) ?? "—"}</td>
-          <td className={TD}>{item.status === "DRAFT" ? locale === "kk" ? "Жоба" : "Черновик" : item.status === "RETURNED" ? "Возвращено на доработку" : item.status === "SUBSTITUTE_PENDING" ? "Ожидает согласия замещающего" : item.status === "ON_VISA" ? "На визировании" : "Завизировано · передано в отдел кадров"}</td>
-          <td className={TD}><button type="button" onClick={() => onOpen(item.application_id)} className={OPEN}>{locale === "kk" ? "Ашу" : "Открыть"}</button></td>
+          <td className={TD}>{item.status === "DRAFT" ? locale === "kk" ? "Жоба" : "Черновик" : item.status === "RETURNED" ? "Возвращено на доработку" : item.status === "REJECTED" ? "Отклонено" : item.status === "WITHDRAWN" ? "Отозвано" : item.status === "SUBSTITUTE_PENDING" ? "Ожидает согласия замещающего" : item.status === "ON_VISA" ? "На визировании" : "Завизировано · передано в отдел кадров"}</td>
+          <td className={TD}><button type="button" onClick={() => onOpen(item.application_id)} className={OPEN}>{locale === "kk" ? "Ашу" : "Открыть"}</button>
+            {item.personnel_order_id == null && ["DRAFT", "RETURNED", "ON_VISA", "SUBSTITUTE_PENDING", "VISA_APPROVED"].includes(item.status) &&
+              <button type="button" onClick={() => onWithdraw(item.application_id)} className="ml-2 rounded border border-red-700 px-3 py-1.5 text-red-700">Отозвать</button>}</td>
         </tr>)}</tbody>
     </table></div> : null}
   </section>;

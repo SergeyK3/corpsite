@@ -111,11 +111,13 @@ class PprQualificationCategoryRecordResponse(BaseModel):
     assigned_at: str = ""
     document_number: str = ""
     document_date: str = ""
+    document_basis: str = ""
     valid_until: str = ""
     assigned_at_calculated: bool = False
     review_status: str = "REVIEW_REQUIRED"
     review_reason: str | None = None
     source_fingerprint: str | None = None
+    control_list_document_checked: bool | None = None
 
 
 class PprAdditionalProfileResponse(BaseModel):
@@ -158,6 +160,8 @@ class PprGeneralResponse(BaseModel):
 class PprEducationRecordResponse(BaseModel):
     record_id: int | None = None
     education_kind: str
+    education_level: str | None = None
+    education_document: str | None = None
     education_kind_name_ru: str | None = None
     education_kind_name_kk: str | None = None
     education_kind_active: bool | None = None
@@ -167,6 +171,12 @@ class PprEducationRecordResponse(BaseModel):
     qualification: str | None = None
     started_at: date | None = None
     completed_at: date | None = None
+    started_at_calculated: bool = False
+    completed_at_calculated: bool = False
+    graduation_year: str | None = None
+    source_education_level: str | None = None
+    control_list_document_checked: bool | None = None
+    source_kind_unset: bool = False
     diploma_number: str | None = None
     document_date: date | None = None
     verification_status: str
@@ -185,6 +195,7 @@ class PprTrainingRecordResponse(BaseModel):
     certificate_number: str | None = None
     document_date: date | None = None
     document_type: str | None = None
+    control_list_document_checked: bool | None = None
     verification_status: str
     lifecycle_status: str
     updated_at: datetime | None = None

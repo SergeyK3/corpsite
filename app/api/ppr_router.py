@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
 from fastapi.responses import Response
+from sqlalchemy import text
 
 from app.api.ppr_errors import map_ppr_query_error
 from app.api.ppr_mappers import composite_to_response, summary_to_response
@@ -19,6 +20,8 @@ from app.api.ppr_schemas import (
     PprPersonnelApplicationItemResponse,
 )
 from app.auth import get_current_user
+from app.db.engine import engine
+from app.personnel_files.access import self_person
 from app.db.models.person_photos import MAX_PHOTO_BYTE_SIZE, MIME_TYPE_JPEG
 from app.security.personnel_card_edit import require_personnel_card_edit_for_person
 from app.security.personnel_admin_guard import evaluate_personnel_admin_access
@@ -44,6 +47,51 @@ from app.services.ppr_query_access_service import (
 router = APIRouter(prefix="/api/ppr", tags=["ppr"])
 
 _query_service = PprQueryApplicationService()
+
+
+def _certificate_card_items(person_id: int) -> dict[str, Any]:
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        rows = [dict(row) for row in conn.execute(text("""SELECT d.document_id,t.code kind,t.name kind_name,
+            d.specialty_name_at_issue specialty,d.document_number number,d.issued_at,d.valid_until,
+            d.training_title,d.file_url,d.lifecycle_status,d.verification_status,d.comment
+            FROM public.employee_documents d JOIN public.employees e USING(employee_id)
+            JOIN public.document_types t USING(document_type_id)
+            LEFT JOIN public.document_kinds k USING(document_kind_id)
+            WHERE e.person_id=:person AND (t.code='SPECIALIST_CERTIFICATION' OR k.code='CERTIFICATE')
+              AND d.lifecycle_status IN ('ACTIVE','DRAFT')
+            ORDER BY d.valid_until DESC NULLS LAST,d.document_id DESC"""), {"person":person_id}).mappings()]
+        sources = {}
+        for payload in conn.execute(text("""SELECT event_payload FROM public.personnel_record_events
+            WHERE person_id=:person AND event_type='PPR_CONTROL_LIST_SUPPLEMENT_SAVED'"""), {"person":person_id}).scalars():
+            for change in (payload or {}).get("changes") or []:
+                if change.get("section") == "certificate" and change.get("record_id") is not None:
+                    sources[int(change["record_id"])] = change
+        conn.rollback()
+    for row in rows:
+        comment = row.pop("comment") or ""
+        source = sources.get(int(row["document_id"])) or {}
+        row["control_list_source_id"] = (source.get("source") or {}).get("normalized_record_id")
+        row["source_text"] = source.get("source_fragment") or source.get("source_text")
+        row["control_list_document_checked"] = (True if comment == "Сверено с документом" else
+            False if comment == "Из контрольного списка · требует сверки с документом" else None)
+    return {"items":rows}
+
+
+@router.get("/persons/{person_id}/certificates")
+def get_person_card_certificates(person_id: int = Path(..., ge=1), user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    assert_ppr_read_path_activation_allowed()
+    full_reader = require_personnel_card_reader(user)
+    composite = _query_service.load_by_person_id(person_id)
+    assert_personnel_card_scope_for_person(user, composite.person_id,
+                                           employee_id=composite.employee_id, full_reader=full_reader)
+    return _certificate_card_items(composite.person_id)
+
+
+@router.get("/me/certificates")
+def get_my_card_certificates(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    assert_ppr_read_path_activation_allowed()
+    return _certificate_card_items(self_person(user))
 
 
 def _card_response(composite, user: dict[str, Any], *, full_reader: bool) -> PprCompositeReadResponse:

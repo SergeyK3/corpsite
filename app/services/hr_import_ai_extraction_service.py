@@ -104,18 +104,25 @@ def _parse_llm_json(content: str) -> dict[str, Any]:
 
 
 def _call_openai_compatible(fields: dict[str, str]) -> dict[str, Any]:
-    api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+    user_prompt = USER_PROMPT_TEMPLATE.format(fields_json=json.dumps(fields, ensure_ascii=False, indent=2))
+    return _parse_llm_json(call_openai_compatible_json(SYSTEM_PROMPT, user_prompt))
+
+
+def call_openai_compatible_json(system_prompt: str, user_prompt: str) -> str:
+    """Shared transport for narrowly scoped HR review prompts; returns model JSON text."""
+    from app.services.openai_integration_store import active_api_key
+    api_key = active_api_key()
     if not api_key:
         raise AiExtractionNotConfiguredError("OPENAI_API_KEY is not configured")
     base_url = (os.environ.get("OPENAI_API_BASE") or "https://api.openai.com/v1").rstrip("/")
-    model = (os.environ.get("OPENAI_MODEL") or "gpt-4o-mini").strip()
-    user_prompt = USER_PROMPT_TEMPLATE.format(fields_json=json.dumps(fields, ensure_ascii=False, indent=2))
+    from app.services.openai_integration_manager import model_name
+    model = model_name()
     payload = {
         "model": model,
         "temperature": 0,
         "response_format": {"type": "json_object"},
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
@@ -128,7 +135,7 @@ def _call_openai_compatible(fields: dict[str, str]) -> dict[str, Any]:
         response.raise_for_status()
         body = response.json()
     content = body["choices"][0]["message"]["content"]
-    return _parse_llm_json(content)
+    return str(content)
 
 
 def load_ai_extraction_draft(conn: Connection, batch_id: int, row_id: int) -> Optional[dict[str, Any]]:

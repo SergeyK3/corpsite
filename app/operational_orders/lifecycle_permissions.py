@@ -56,3 +56,10 @@ def can_sign_document(user: dict[str, Any], document: dict[str, Any]) -> bool:
     if is_privileged(user):
         return True
     return has_admin_permission(int(user["user_id"]), PERMISSION_SIGN)
+
+
+def can_register_document(user: dict[str, Any], document: dict[str, Any]) -> bool:
+    return can_read_document(user, document) and (
+        is_privileged(user)
+        or has_admin_permission(int(user["user_id"]), "OPERATIONAL_ORDERS_REGISTER")
+    )

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping, Optional
 
 from sqlalchemy import text
@@ -79,6 +80,14 @@ def prepare_manual_item_payload(conn: Any, *, item_type_code: str, employee_id: 
             return prepare_service_length_payload(conn, item_payload, employee_id, effective_date, unresolved_subject)
         except ValueError as exc:
             raise PersonnelOrderValidationError(str(exc)) from exc
+    if item_type_code == "MATERIAL_ASSISTANCE":
+        detail = (item_payload or {}).get("material_assistance") or {}
+        try:
+            amount = Decimal(str(detail.get("amount_tenge")))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise PersonnelOrderValidationError("Укажите сумму материальной помощи в тенге.") from exc
+        if not amount.is_finite() or amount <= 0 or amount > 999999999 or amount.as_tuple().exponent < -2:
+            raise PersonnelOrderValidationError("Сумма должна быть положительной, не более 999999999 тенге, с точностью до тиынов.")
     if item_type_code == "QUALIFICATION_CATEGORY":
         from app.services.personnel_order_category_contract import prepare_category_payload
         try:
@@ -129,6 +138,8 @@ def prepare_manual_item_payload(conn: Any, *, item_type_code: str, employee_id: 
     for key in ("document_forms_ru", "document_forms_kk"):
         if key in (item_payload or {}):
             base_payload[key] = {**base_payload.get(key, {}), **dict(item_payload[key])}
+    if item_type_code == "MATERIAL_ASSISTANCE":
+        base_payload["material_assistance"] = {"amount_tenge": format(amount, "f")}
     if item_type_code == "TERMINATION":
         reason = str((item_payload or {}).get("termination_reason") or (item_payload or {}).get("reason") or "").strip()
         if not reason:
@@ -275,7 +286,7 @@ def prepare_manual_item_payload(conn: Any, *, item_type_code: str, employee_id: 
     return out
 
 
-def create_manual_draft(*, created_by: int, template_version_id: int | None = None, order_number: str, order_date: date, source_title: str, source_title_locale: str, item_type_code: str, employee_id: Optional[int], effective_date: date, period_start: Optional[date] = None, period_end: Optional[date] = None, item_payload: Optional[Mapping[str, Any]] = None, unresolved_subject: Optional[Mapping[str, Any]] = None, document_subject_context: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+def create_manual_draft(*, created_by: int, template_version_id: int | None = None, order_number: str, order_date: date, source_title: str, source_title_locale: str, item_type_code: str, employee_id: Optional[int], effective_date: date, period_start: Optional[date] = None, period_end: Optional[date] = None, item_payload: Optional[Mapping[str, Any]] = None, unresolved_subject: Optional[Mapping[str, Any]] = None, document_subject_context: Optional[Mapping[str, Any]] = None, source_application_id: int | None = None) -> dict[str, Any]:
     if item_type_code == "HIRE":
         raise PersonnelOrderValidationError("Приём на работу начинается с электронного заявления.")
     number = str(order_number or "").strip()
@@ -284,6 +295,10 @@ def create_manual_draft(*, created_by: int, template_version_id: int | None = No
         raise PersonnelOrderValidationError("Manual order number and source title are required.")
     if item_type_code not in PERSONNEL_ORDER_ITEM_TYPE_CODES:
         raise PersonnelOrderValidationError("Unsupported item type.")
+    if source_application_id is not None and item_type_code != "MATERIAL_ASSISTANCE":
+        raise PersonnelOrderValidationError("Выбор заявления доступен только для материальной помощи.")
+    if item_type_code == "MATERIAL_ASSISTANCE" and (employee_id is None or template_version_id is None):
+        raise PersonnelOrderValidationError("Выберите сотрудника и опубликованный шаблон материальной помощи.")
     if (employee_id is None) == (unresolved_subject is None):
         raise PersonnelOrderValidationError("SUBJECT_SELECTION_REQUIRED")
     duplicate = duplicate_preview(order_number=number, order_date=order_date)
@@ -295,6 +310,39 @@ def create_manual_draft(*, created_by: int, template_version_id: int | None = No
             raise PersonnelOrderValidationError(capabilities['creation_reason'])
         if template_version_id is not None and not capabilities['independent_supported']:
             raise PersonnelOrderValidationError("Независимые варианты шаблонов недоступны в текущей схеме БД. Выберите основной вид приказа; требуется миграция hrtpl001.")
+        material_basis = None
+        if item_type_code == "MATERIAL_ASSISTANCE":
+            version = conn.execute(text("""
+                SELECT v.template_version_id FROM public.personnel_order_template_versions v
+                JOIN public.personnel_order_templates t ON t.template_id=v.template_id
+                WHERE t.item_type_code='MATERIAL_ASSISTANCE' AND t.is_default IS TRUE
+                  AND v.template_version_id=:id AND v.status='PUBLISHED' FOR SHARE OF v
+            """), {"id": template_version_id}).first()
+            if version is None:
+                raise PersonnelOrderValidationError("Выберите опубликованную версию основного варианта приказа о материальной помощи.")
+            if source_application_id is not None:
+                application = conn.execute(text("""
+                    SELECT a.application_id,a.employee_id,a.status,a.submitted_at,a.personnel_order_id
+                    FROM public.personnel_employee_application_drafts a
+                    JOIN public.personnel_application_template_versions v ON v.version_id=a.template_version_id
+                    JOIN public.personnel_application_templates t ON t.template_id=v.template_id
+                    WHERE a.application_id=:id AND a.type_code='MATERIAL_ASSISTANCE.REQUEST'
+                      AND t.type_code='MATERIAL_ASSISTANCE.REQUEST' FOR UPDATE OF a
+                """), {"id": source_application_id}).mappings().first()
+                if application is None or application["employee_id"] != employee_id or application["status"] != "VISA_APPROVED":
+                    raise PersonnelOrderValidationError("Выберите согласованное заявление о материальной помощи этого сотрудника.")
+                if application["personnel_order_id"] is not None:
+                    raise PersonnelOrderValidationError("По этому заявлению уже создан проект приказа.")
+                material_basis = {"date": application["submitted_at"].date(), "number": str(source_application_id)}
+            else:
+                supplied = (item_payload or {}).get("basis") or {}
+                try:
+                    material_basis = {"date": date.fromisoformat(str(supplied.get("date"))),
+                                      "number": str(supplied.get("number") or "").strip()}
+                except ValueError as exc:
+                    raise PersonnelOrderValidationError("Укажите дату заявления-основания.") from exc
+                if not material_basis["number"] or len(material_basis["number"]) > 200:
+                    raise PersonnelOrderValidationError("Укажите номер заявления-основания.")
         base_payload = prepare_manual_item_payload(conn, item_type_code=item_type_code, employee_id=employee_id, effective_date=effective_date, period_start=period_start, period_end=period_end, item_payload=item_payload, unresolved_subject=unresolved_subject, document_subject_context=document_subject_context, template_version_id=template_version_id, capabilities=capabilities)
         # Recheck inside the write transaction; browser preview is never authoritative.
         duplicate = duplicate_preview(order_number=number, order_date=order_date,conn=conn)
@@ -305,10 +353,20 @@ def create_manual_draft(*, created_by: int, template_version_id: int | None = No
             if selected is None:
                 raise PersonnelOrderValidationError("Selected published template does not belong to this order type or is no longer published.")
         order_id = _insert_manual_order(conn,{"number":number,"order_date":order_date,"item_type":item_type_code,"source_mode":SOURCE_MODE_MANUAL,"title":title,"locale":source_title_locale,"created_by":created_by,"template_version":template_version_id},supports_selection=capabilities['independent_supported'])
-        conn.execute(text("""
+        item_id = conn.execute(text("""
             INSERT INTO personnel_order_items(order_id,item_number,item_type_code,item_status,employee_id,effective_date,period_start,period_end,payload)
             VALUES(:order_id,1,:item_type,'ACTIVE',:employee_id,:effective_date,:period_start,:period_end,CAST(:payload AS jsonb))
-        """), {"order_id": order_id, "item_type": item_type_code, "employee_id": employee_id, "effective_date": effective_date, "period_start": period_start, "period_end": period_end, "payload": json.dumps(base_payload, ensure_ascii=False)})
+            RETURNING item_id
+        """), {"order_id": order_id, "item_type": item_type_code, "employee_id": employee_id, "effective_date": effective_date, "period_start": period_start, "period_end": period_end, "payload": json.dumps(base_payload, ensure_ascii=False)}).scalar_one()
+        if material_basis is not None:
+            conn.execute(text("""
+                INSERT INTO public.personnel_order_item_bases
+                  (order_item_id,basis_type,subject_employee_id,document_date,document_number)
+                VALUES (:item_id,'PERSONAL_APPLICATION',:employee_id,:document_date,:document_number)
+            """), {"item_id": item_id, "employee_id": employee_id,
+                   "document_date": material_basis["date"], "document_number": material_basis["number"]})
+            conn.execute(text("UPDATE public.personnel_orders SET basis_summary=:summary WHERE order_id=:id"),
+                         {"summary": f"Заявление №{material_basis['number']} от {material_basis['date'].isoformat()}", "id": order_id})
         create_personnel_order_evidence_scope_tx(conn, order_id=order_id)
         generate_editorial(order_id, user_id=created_by, conn=conn)
         if template_version_id is not None:
@@ -317,6 +375,19 @@ def create_manual_draft(*, created_by: int, template_version_id: int | None = No
                 apply_template_application_tx(conn, order_id, created_by, expected_document_revision=1)
             except TemplateApplicationError as exc:
                 raise PersonnelOrderValidationError(str(exc)) from exc
+        if source_application_id is not None:
+            linked = conn.execute(text("""
+                UPDATE public.personnel_employee_application_drafts
+                SET personnel_order_id=:order_id,updated_at=now()
+                WHERE application_id=:application_id AND personnel_order_id IS NULL
+            """), {"order_id": order_id, "application_id": source_application_id})
+            if linked.rowcount != 1:
+                raise PersonnelOrderValidationError("По этому заявлению уже создан проект приказа.")
+            conn.execute(text("""
+                UPDATE public.personnel_orders SET storage_json=CAST(:storage AS jsonb) WHERE order_id=:order_id
+            """), {"order_id": order_id, "storage": json.dumps({"source_application": {
+                "application_id": source_application_id,
+                "url": f"/profile/orders?visa_application_id={source_application_id}"}}, ensure_ascii=False)})
     return {"order_id": order_id, "order_number": number, "order_type_code": item_type_code, "status": "DRAFT", "source_mode": SOURCE_MODE_MANUAL, "document_revision": 1, "document_review_state": "NEEDS_REVIEW"}
 
 

@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.admin_schemas import (
     DocumentationAccountCreate,
@@ -81,6 +82,7 @@ from app.services.telegram_health_service import get_telegram_health
 from app.api.admin_org_units_routes import router as admin_org_units_router
 from app.api.test_data_cleanup_routes import router as test_data_cleanup_router
 from app.api.admin_hire_approval_routes import router as admin_hire_approval_router
+from app.api.admin_production_calendar_routes import router as admin_production_calendar_router
 from app.services.personnel_order_template_catalog_service import list_personnel_order_template_catalog
 from app.services.personnel_order_template_draft_service import TemplateDraftError, copy_template, list_templates, list_versions, create_draft_from_working_copy, get_draft, get_published, get_editor_base, preview_draft, save_draft, publish_draft
 
@@ -88,10 +90,201 @@ from app.api.admin_schemas import PersonnelOrderTemplateCopy, PersonnelOrderTemp
 from app.services.personnel_order_template_draft_service import remove_template, change_template_type
 from app.api.admin_schemas import PersonnelOrderTemplateTypeChange
 
+from app.services.personnel_application_template_service import (
+    ApplicationTemplateError,
+    get_template as get_application_template,
+    get_published_template as get_published_application_template,
+    list_templates as list_application_templates,
+    copy_template as copy_application_template,
+    save_draft as save_application_template_draft,
+    publish_draft as publish_application_template_draft,
+    get_template_by_id as get_application_template_by_id,
+    list_versions_by_id as list_application_template_versions_by_id,
+    get_version_by_id as get_application_template_version_by_id,
+    create_template_from_version as create_application_template_from_version,
+    rename_draft_template as rename_application_template_draft,
+)
+
 router = APIRouter(prefix="/admin", tags=["admin"])
 router.include_router(admin_org_units_router)
 router.include_router(test_data_cleanup_router)
 router.include_router(admin_hire_approval_router)
+router.include_router(admin_production_calendar_router)
+
+
+class ApplicationTemplateText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    header_ru: str = Field(min_length=1, max_length=20000)
+    header_kk: str = Field(min_length=1, max_length=20000)
+    title_ru: str = Field(min_length=1, max_length=20000)
+    title_kk: str = Field(min_length=1, max_length=20000)
+    body_ru: str = Field(min_length=1, max_length=20000)
+    body_kk: str = Field(min_length=1, max_length=20000)
+    signature_ru: str = Field(min_length=1, max_length=20000)
+    signature_kk: str = Field(min_length=1, max_length=20000)
+
+
+class ApplicationTemplateDraftSave(ApplicationTemplateText):
+    expected_version_id: int | None = Field(default=None, ge=1)
+    expected_revision: int | None = Field(default=None, ge=1)
+    expected_published_version_id: int | None = Field(default=None, ge=1)
+
+
+class ApplicationTemplatePublish(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version_id: int = Field(ge=1)
+    expected_revision: int = Field(ge=1)
+
+
+class ApplicationTemplateCopy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_type_code: str
+    source_version_id: int = Field(ge=1)
+    expected_revision: int = Field(ge=1)
+
+
+class ApplicationTemplateVariantCopy(ApplicationTemplateText):
+    model_config = ConfigDict(extra="forbid")
+    source_version_id: int = Field(ge=1)
+    expected_revision: int = Field(ge=1)
+    target_type_code: str
+    name_ru: str = Field(min_length=1, max_length=250)
+    name_kk: str = Field(min_length=1, max_length=250)
+
+
+class ApplicationTemplateVariantRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name_ru: str = Field(min_length=1, max_length=250)
+    name_kk: str = Field(min_length=1, max_length=250)
+    expected_version_id: int = Field(ge=1)
+    expected_revision: int = Field(ge=1)
+
+
+def _application_template_error(exc: ApplicationTemplateError) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)})
+
+
+@router.get("/application-templates")
+def admin_list_application_templates(_admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> list[Dict[str, Any]]:
+    try:
+        return list_application_templates()
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.get("/application-templates/{type_code}")
+def admin_get_application_template(type_code: str, _admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return get_application_template(type_code)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.post("/application-templates/{type_code}/copies", status_code=201)
+def admin_copy_application_template(type_code: str, body: ApplicationTemplateCopy, admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return copy_application_template(type_code, body.source_type_code, body.source_version_id,
+                                         body.expected_revision, int(admin["user_id"]))
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.get("/application-templates/{type_code}/published")
+def admin_get_published_application_template(type_code: str, _admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any] | None:
+    try:
+        return get_published_application_template(type_code)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.put("/application-templates/{type_code}/draft")
+def admin_save_application_template_draft(type_code: str, body: ApplicationTemplateDraftSave, admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return save_application_template_draft(
+            type_code, body.model_dump(include=set(ApplicationTemplateText.model_fields)),
+            int(admin["user_id"]),
+            expected_version_id=body.expected_version_id,
+            expected_revision=body.expected_revision,
+            expected_published_version_id=body.expected_published_version_id,
+        )
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.post("/application-templates/{type_code}/draft/publish")
+def admin_publish_application_template_draft(type_code: str, body: ApplicationTemplatePublish, admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return publish_application_template_draft(type_code, body.version_id, body.expected_revision, int(admin["user_id"]))
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.post("/application-template-variants/copies", status_code=201)
+def admin_create_application_template_variant(body: ApplicationTemplateVariantCopy, response: Response,
+    dry_run: bool = Query(False), admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        if dry_run:
+            response.status_code = 200
+        return create_application_template_from_version(body.source_version_id, body.expected_revision,
+            body.target_type_code, body.name_ru, body.name_kk, int(admin["user_id"]),
+            body.model_dump(include=set(ApplicationTemplateText.model_fields)), dry_run=dry_run)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.get("/application-template-variants/versions/{version_id}")
+def admin_get_application_template_variant_version(version_id: int, _admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return get_application_template_version_by_id(version_id)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.get("/application-template-variants/{template_id}")
+def admin_get_application_template_variant(template_id: int, _admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return get_application_template_by_id(template_id)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.put("/application-template-variants/{template_id}/name")
+def admin_rename_application_template_variant(template_id: int, body: ApplicationTemplateVariantRename,
+    admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        return rename_application_template_draft(template_id, body.name_ru, body.name_kk,
+            body.expected_version_id, body.expected_revision, int(admin["user_id"]))
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.get("/application-template-variants/{template_id}/versions")
+def admin_list_application_template_variant_versions(template_id: int, _admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> list[Dict[str, Any]]:
+    try:
+        return list_application_template_versions_by_id(template_id)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.put("/application-template-variants/{template_id}/draft")
+def admin_save_application_template_variant_draft(template_id: int, body: ApplicationTemplateDraftSave, admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        current = get_application_template_by_id(template_id)
+        return save_application_template_draft(current["type_code"], body.model_dump(include=set(ApplicationTemplateText.model_fields)),
+            int(admin["user_id"]), expected_version_id=body.expected_version_id, expected_revision=body.expected_revision,
+            expected_published_version_id=body.expected_published_version_id, template_id=template_id)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
+
+
+@router.post("/application-template-variants/{template_id}/draft/publish")
+def admin_publish_application_template_variant_draft(template_id: int, body: ApplicationTemplatePublish, admin: Dict[str, Any] = Depends(require_sysadmin_api)) -> Dict[str, Any]:
+    try:
+        current = get_application_template_by_id(template_id)
+        return publish_application_template_draft(current["type_code"], body.version_id, body.expected_revision,
+            int(admin["user_id"]), template_id=template_id)
+    except ApplicationTemplateError as exc:
+        raise _application_template_error(exc) from exc
 
 
 def _value_error_to_http(exc: ValueError) -> HTTPException:
@@ -550,6 +743,44 @@ def admin_get_user(
         return get_admin_user(int(user_id))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+class TestAccountDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fingerprint: str = Field(min_length=64, max_length=64)
+    confirm: bool
+
+
+@router.get("/users/{user_id}/test-deletion-preview")
+def admin_test_account_deletion_preview(
+    user_id: int, admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    if int(admin.get("role_id") or 0) != 2:
+        raise HTTPException(403, "System administrator required.")
+    from app.services.test_account_lifecycle_service import preview_test_account_deletion
+    try:
+        return preview_test_account_deletion(int(user_id))
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/users/{user_id}/test-deletion")
+def admin_delete_test_account(
+    user_id: int, body: TestAccountDeleteRequest,
+    admin: Dict[str, Any] = Depends(require_sysadmin_api),
+) -> Dict[str, Any]:
+    if int(admin.get("role_id") or 0) != 2:
+        raise HTTPException(403, "System administrator required.")
+    from app.services.test_account_lifecycle_service import delete_test_account
+    try:
+        return delete_test_account(user_id=int(user_id), actor_user_id=int(admin["user_id"]),
+                                   fingerprint=body.fingerprint, confirm=body.confirm)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/users/{user_id}/lock", response_model=AdminUserResponse)

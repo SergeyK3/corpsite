@@ -22,9 +22,30 @@ BLOCKING_TABLES = frozenset({
 
 
 class DraftDeletionError(Exception):
-    def __init__(self, code: str, message: str, status_code: int = 409):
+    def __init__(self, code: str, message: str, status_code: int = 409, details: dict | None = None):
         self.code, self.message, self.status_code = code, message, status_code
+        self.details = details or {}
         super().__init__(message)
+
+
+def _linked_application_id(conn, order_id: int) -> int | None:
+    for table in ("personnel_employee_application_drafts", "personnel_applications"):
+        result = conn.execute(text(f"SELECT application_id FROM public.{table} WHERE personnel_order_id=:id LIMIT 1"), {"id": order_id}).scalar()
+        if result is not None:
+            return int(result)
+    return None
+
+
+def _reject_linked_application_delete(conn, order_id: int) -> None:
+    application_id = _linked_application_id(conn, order_id)
+    if application_id is None:
+        return
+    url = f"/profile/orders?visa_application_id={application_id}"
+    raise DraftDeletionError(
+        "APPLICATION_ORDER_DELETE_FORBIDDEN",
+        f"Приказ связан с заявлением №{application_id}. Удаление недоступно: заявление и история согласования должны сохраниться. Доступное действие — «Аннулировать» приказ.",
+        details={"application_id": application_id, "application_url": url, "available_action": "VOID"},
+    )
 
 
 def _fk_rows(conn, referenced_table: str, ids: list[int]) -> list[dict[str, Any]]:
@@ -71,6 +92,7 @@ def _preview_tx(conn, order_id: int, *, lock: bool = False, scope_unit_ids: list
     assert_delete_owner(order, owner_user_id=owner_user_id)
     if order.get("deleted_at") is not None:
         raise DraftDeletionError("DRAFT_ORDER_ALREADY_DELETED", "Personnel order has already been removed from the working contour.")
+    _reject_linked_application_delete(conn, order_id)
     if str(order.get("status")) != "DRAFT":
         raise DraftDeletionError("DRAFT_ORDER_STATUS_REQUIRED", "Only DRAFT personnel orders may be deleted.")
     _ensure_scope(conn, order_id, scope_unit_ids)
@@ -130,6 +152,7 @@ def execute_hr_head(*, order_id: int, actor_user_id: int) -> dict[str, Any]:
                 "DRAFT_ORDER_ALREADY_DELETED",
                 "Personnel order has already been removed from the working contour.",
             )
+        _reject_linked_application_delete(conn, int(order_id))
 
         snapshot = dict(order)
         snapshot["items"] = [dict(row) for row in conn.execute(
@@ -178,6 +201,7 @@ def execute_physical_delete(*, order_id: int) -> dict[str, Any]:
         order = conn.execute(text("SELECT order_id FROM public.personnel_orders WHERE order_id=:id FOR UPDATE"), {"id": int(order_id)}).first()
         if not order:
             raise DraftDeletionError("PERSONNEL_ORDER_NOT_FOUND", "Personnel order not found.", 404)
+        _reject_linked_application_delete(conn, int(order_id))
         conn.execute(text("SELECT set_config('corpsite.allow_personnel_order_physical_delete', 'on', true)"))
         item_ids = [int(row) for row in conn.execute(text("SELECT item_id FROM public.personnel_order_items WHERE order_id=:id FOR UPDATE"), {"id": int(order_id)}).scalars()]
         if item_ids:

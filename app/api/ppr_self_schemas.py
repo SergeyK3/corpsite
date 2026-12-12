@@ -129,6 +129,8 @@ class SelfContactsCommand(_StrictSelfCommand):
 class SelfEducationRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
     education_kind: str
+    education_level: str | None = None
+    education_document: str | None = None
     institution_type: str | None = None
     institution_name: str | None = None
     specialty: str | None = None

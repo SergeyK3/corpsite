@@ -11,6 +11,8 @@ from typing import Any, Mapping
 class AddEducationRecord:
     person_id: int
     education_kind: str
+    education_level: str | None = None
+    education_document: str | None = None
     employee_context_id: int | None = None
     institution_type: str | None = None
     institution_name: str | None = None
@@ -29,6 +31,8 @@ class UpdateEducationRecord:
     record_id: int
     expected_updated_at: datetime
     education_kind: str | None = None
+    education_level: str | None = None
+    education_document: str | None = None
     institution_type: str | None = None
     institution_name: str | None = None
     specialty: str | None = None

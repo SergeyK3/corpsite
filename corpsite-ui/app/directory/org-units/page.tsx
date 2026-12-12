@@ -7,6 +7,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import OrgScopeFilter from "@/components/OrgScopeFilter";
 import ExportExcelButton from "@/components/ExportExcelButton";
 import { useCurrentUser } from "@/lib/currentUser";
+import { canSeeSysadminCabinetNav } from "@/lib/adminNav";
+import OrgUnitsAdminClient from "@/app/admin/system/org-units/_components/OrgUnitsAdminClient";
 import { readOrgScopeFromSearchParams } from "@/lib/orgScope";
 
 import { nodeSearchText, type TreeNode } from "./_components/OrgUnitsTree";
@@ -77,8 +79,12 @@ function flattenListRows(nodes: TreeNode[]): OrgUnitListRow[] {
 
 export default function OrgUnitsPage() {
   const me = useCurrentUser();
-  const canManage = me?.is_sysadmin_assistant !== true;
-  const canDeleteTestUnit = Number(me?.role_id) === 2 && me?.is_sysadmin_assistant !== true;
+  if (canSeeSysadminCabinetNav(me)) return <OrgUnitsAdminClient />;
+  return <DirectoryOrgUnitsPage canManage={me?.is_privileged === true && me?.is_sysadmin_assistant !== true} />;
+}
+
+function DirectoryOrgUnitsPage({ canManage }: { canManage: boolean }) {
+  const canDeleteTestUnit = false;
   const router = useRouter();
   const sp = useSearchParams();
   const orgScope = useMemo(() => readOrgScopeFromSearchParams(sp), [sp]);

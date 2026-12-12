@@ -4,12 +4,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -21,6 +21,8 @@ from app.directory.personnel_lk_schemas import (
     ActiveEmployeePersonCardApplyOut,
     ActiveEmployeePersonCardPreflightIn,
     ActiveEmployeePersonCardPreflightOut,
+    EmployeeIinConfirmationIn,
+    EmployeeIinConfirmationOut,
     ControlListRepairPreflightIn,
     ControlListRepairPreflightOut,
     PersonnelLkRegistryListOut,
@@ -33,6 +35,12 @@ from app.services.active_employee_person_card_service import (
     active_employee_person_card_preflight,
     create_active_employee_person_card_tx,
 )
+from app.services.employee_iin_confirmation_service import (
+    EmployeeIinConfirmationError,
+    confirm_employee_iin_tx,
+)
+from app.security.admin_permissions import HR_ENROLLMENT_MANAGER_CODE, has_admin_permission
+from app.security.directory_scope import is_privileged
 from app.directory.personnel_lk_schemas import PersonLinkApplyIn, PersonLinkApplyOut
 from app.personnel_lk.application.control_list_repair_preflight_service import (
     control_list_repair_preflight,
@@ -56,7 +64,12 @@ class _ControlListRepairSafeValidationRoute(APIRoute):
             try:
                 return await original_handler(request)
             except RequestValidationError as exc:
-                if request.url.path != "/directory/personnel/lk/control-list-repair/preflight":
+                if request.url.path not in {
+                    "/directory/personnel/lk/control-list-repair/preflight",
+                } and not (
+                    request.url.path.startswith("/directory/personnel/lk/active-employee-card/")
+                    and request.url.path.endswith("/confirm-iin")
+                ):
                     raise
                 safe_errors = [
                     {
@@ -208,6 +221,33 @@ def active_employee_person_card_preflight_route(
         finally:
             transaction.rollback()
     return ActiveEmployeePersonCardPreflightOut.model_validate(result)
+
+
+@router.post(
+    "/active-employee-card/{employee_id}/confirm-iin",
+    response_model=EmployeeIinConfirmationOut,
+)
+def confirm_existing_employee_iin_route(
+    body: EmployeeIinConfirmationIn,
+    employee_id: int = Path(ge=1),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> EmployeeIinConfirmationOut:
+    actor_user_id = int(user["user_id"])
+    if not (is_privileged(user) or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)):
+        raise HTTPException(status_code=403, detail="HR enrollment management access required.")
+    scope = compute_scope(actor_user_id, user)
+    scope_ids = None if scope.get("scope_unit_ids") is None else set(scope.get("scope_unit_ids") or [])
+    try:
+        with engine.begin() as conn:
+            result = confirm_employee_iin_tx(
+                conn, employee_id=employee_id, iin=body.iin,
+                actor_user_id=actor_user_id, scope_unit_ids=scope_ids,
+            )
+        return EmployeeIinConfirmationOut.model_validate(result)
+    except EmployeeIinConfirmationError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from None
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail={"code": "IIN_CONFLICT", "message": "ИИН не удалось подтвердить из-за конфликта данных."}) from None
 
 
 @router.post(

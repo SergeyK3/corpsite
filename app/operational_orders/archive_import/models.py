@@ -23,6 +23,8 @@ class SourceOrderRow:
     source_folder: str
     archive_section: str
     relative_path: str
+    source_file_id: int | None = None
+    source_excel_order_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

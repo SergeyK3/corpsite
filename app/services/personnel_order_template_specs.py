@@ -56,10 +56,12 @@ from app.services.personnel_order_category_classifier_contract import VARIABLES 
 
 from app.services.personnel_order_education_template_contract import TYPE as EDUCATION_TYPE, VARIABLES as EDUCATION_VARIABLES, REQUIRED as EDUCATION_REQUIRED, PREVIEW as EDUCATION_PREVIEW
 from app.services.personnel_order_personal_data_contract import TYPE as PERSONAL_DATA_TYPE, VARIABLES as PERSONAL_DATA_VARIABLES, REQUIRED as PERSONAL_DATA_REQUIRED, preview_context as personal_data_preview_context
-TEMPLATE_ONLY_TYPES = set()
+from app.services.personnel_order_material_assistance_contract import TYPE as MATERIAL_ASSISTANCE_TYPE, VARIABLES as MATERIAL_ASSISTANCE_VARIABLES, REQUIRED as MATERIAL_ASSISTANCE_REQUIRED, PREVIEW as MATERIAL_ASSISTANCE_PREVIEW
+TEMPLATE_ONLY_TYPES = {MATERIAL_ASSISTANCE_TYPE}
 from app.services.personnel_order_service_length_contract import TYPE as SERVICE_LENGTH_TYPE, VARIABLES as SERVICE_LENGTH_VARIABLES, REQUIRED as SERVICE_LENGTH_REQUIRED, PREVIEW as SERVICE_LENGTH_PREVIEW
 
 PERSONNEL_ORDER_TEMPLATE_SPECS = {
+    MATERIAL_ASSISTANCE_TYPE: _spec(MATERIAL_ASSISTANCE_TYPE, MATERIAL_ASSISTANCE_VARIABLES, required=MATERIAL_ASSISTANCE_REQUIRED, preview=MATERIAL_ASSISTANCE_PREVIEW),
     PERSONAL_DATA_TYPE: _spec(PERSONAL_DATA_TYPE, PERSONAL_DATA_VARIABLES, required=PERSONAL_DATA_REQUIRED, preview=personal_data_preview_context()),
     EDUCATION_TYPE: _spec(EDUCATION_TYPE, EDUCATION_VARIABLES, required=EDUCATION_REQUIRED, preview=EDUCATION_PREVIEW),
     SERVICE_LENGTH_TYPE: _spec(SERVICE_LENGTH_TYPE, SERVICE_LENGTH_VARIABLES, required=SERVICE_LENGTH_REQUIRED, preview=SERVICE_LENGTH_PREVIEW),
@@ -69,7 +71,24 @@ PERSONNEL_ORDER_TEMPLATE_SPECS = {
     "TERMINATION": _spec("TERMINATION", ("employee.full_name", "position.title_ru", "position.title_kk", "org_unit.title_ru", "org_unit.title_kk", "effective_date", "effective_date_local", "termination.reason", "termination.unused_leave_days", "basis"), preview={"ru": {"effective_date": "[[Дата увольнения]]", "effective_date_local": "[[Дата увольнения]]"}, "kk": {"effective_date": "[[Жұмыстан босату күні]]", "effective_date_local": "[[Жұмыстан босату күні]]"}}),
     "CONCURRENT_DUTY_START": _spec("CONCURRENT_DUTY_START", CONCURRENT_VARIABLES + REPLACEMENT_VARIABLES + SERVICE_AREA_VARIABLES, preview=CONCURRENT_PREVIEW),
     "CONCURRENT_DUTY_END": _spec("CONCURRENT_DUTY_END", CESSATION_VARIABLES, preview=CESSATION_PREVIEW),
-    "LEAVE.ANNUAL.GRANT": _spec("LEAVE.ANNUAL.GRANT", _LEAVE),
+    "LEAVE.ANNUAL.GRANT": _spec("LEAVE.ANNUAL.GRANT", _LEAVE + (
+        "basis.application_date_ru", "basis.application_date_kk", "basis.application_number_suffix",
+        "org_unit.clause_ru", "org_unit.clause_kk",
+        "basis.application_reference_ru", "basis.application_reference_kk",
+        "employee.full_name_dative_ru", "employee.full_name_dative_kk", "position.dative_ru",
+        "org_unit.role_suffix_ru", "org_unit.role_suffix_kk",
+        "leave.period_clause_ru", "leave.period_clause_kk",
+    ), preview={
+        "ru": {"org_unit.clause_ru": " Подразделение: «[[Подразделение]]».",
+               "basis.application_reference_ru": "личное заявление №[[Номер]] от [[Дата]]",
+               "position.dative_ru": "[[Должность в дательном падеже]]",
+               "org_unit.role_suffix_ru": " (подразделение «[[Подразделение]]»)",
+               "leave.period_clause_ru": "с 1 по 8 декабря 2026 года включительно"},
+        "kk": {"org_unit.clause_kk": " Бөлімшесі: «[[Бөлімше]]».",
+               "basis.application_reference_kk": "қызметкердің [[Күні]] күнгі №[[Нөмірі]] жеке өтініші",
+               "org_unit.role_suffix_kk": " («[[Бөлімше]]»)",
+               "leave.period_clause_kk": "2026 жылғы 1–8 желтоқсан аралығында (соңғы күнін қоса алғанда)"},
+    }),
     "LEAVE.CHILDCARE.GRANT": _spec("LEAVE.CHILDCARE.GRANT", CHILDCARE_VARIABLES, required=CHILDCARE_REQUIRED_VARIABLES),
     "SUPPLEMENTARY_PAY": _spec("SUPPLEMENTARY_PAY", SUPPLEMENTARY_VARIABLES, preview=supplementary_preview_context()),
     "LEAVE.UNPAID.GRANT": _spec("LEAVE.UNPAID.GRANT", _LEAVE[:-1] + (

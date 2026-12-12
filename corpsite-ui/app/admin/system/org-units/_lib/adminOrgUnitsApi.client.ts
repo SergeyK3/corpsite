@@ -76,6 +76,24 @@ export type AdminOrgUnitUpdatePayload = {
   allow_duplicate?: boolean;
 };
 
+export type OrgUnitHeadSettings = {
+  unit_id: number;
+  on_date: string;
+  assignment_status?: "CREATED" | "ALREADY_EFFECTIVE";
+  current_head: {
+    manager_id: number; user_id: number; full_name: string; login: string;
+    employee_id: number | null; date_from: string | null; date_to: string | null;
+  } | null;
+  curator: {
+    manager_id: number; user_id: number; full_name: string; login: string;
+    date_from: string | null; date_to: string | null;
+  } | null;
+  candidates: {
+    user_id: number; login: string; full_name: string; employee_id: number;
+    position_id: number | null; position_name: string | null;
+  }[];
+};
+
 export type BulkDeleteFailedItem = {
   id: number;
   name: string;
@@ -191,6 +209,17 @@ export async function saveUnitCurator(unitId: number, payload: {
   date_to: string | null;
 }): Promise<UnitCuratorResponse> {
   return apiFetchJson(`/admin/org-units/${unitId}/curator`, { method: "PUT", body: payload });
+}
+
+export function fetchAdminOrgUnitHead(unitId: number, onDate?: string): Promise<OrgUnitHeadSettings> {
+  return apiFetchJson<OrgUnitHeadSettings>(`/admin/org-units/${unitId}/head`,
+    { query: onDate ? { on_date: onDate } : undefined });
+}
+
+export function assignAdminOrgUnitHead(unitId: number, userId: number,
+  effectiveDate: string): Promise<OrgUnitHeadSettings> {
+  return apiFetchJson<OrgUnitHeadSettings>(`/admin/org-units/${unitId}/head`,
+    { method: "PUT", body: { user_id: userId, effective_date: effectiveDate } });
 }
 
 export async function createAdminOrgUnit(

@@ -416,7 +416,7 @@ def save_draft(item_type_code: str, expected_revision: int, values: Mapping[str,
     return _row(row)
 
 
-def preview_draft(item_type_code: str, values: Mapping[str, str]) -> dict[str, Any]:
+def preview_draft(item_type_code: str, values: Mapping[str, str], sample_values: Mapping[str, str] | None = None) -> dict[str, Any]:
     _assert_type(item_type_code); _validate(values, item_type_code, require_complete=False)
     values = printable_template({**dict.fromkeys(PRINT_TITLE_FIELDS), **values}, preview=True)
     spec = get_personnel_order_template_spec(item_type_code)
@@ -435,6 +435,19 @@ def preview_draft(item_type_code: str, values: Mapping[str, str]) -> dict[str, A
     }
     for locale, overrides in spec.preview_context.items():
         locale_samples[locale].update(overrides)
+    if item_type_code == "MATERIAL_ASSISTANCE" and sample_values is not None:
+        from decimal import Decimal, InvalidOperation
+        from app.services.personnel_order_material_assistance_contract import VARIABLES
+        if set(sample_values) != set(VARIABLES) or any(not isinstance(v, str) or not v.strip() or len(v) > 200 for v in sample_values.values()):
+            raise TemplateDraftError("MATERIAL_SAMPLE_REQUIRED", "Заполните сотрудника, формы падежей, сумму и реквизиты заявления.")
+        try:
+            amount = Decimal(sample_values["material.amount_tenge"].replace(" ", ""))
+        except InvalidOperation as exc:
+            raise TemplateDraftError("MATERIAL_AMOUNT_INVALID", "Укажите положительную сумму в тенге.") from exc
+        if not amount.is_finite() or amount <= 0 or amount.as_tuple().exponent < 0:
+            raise TemplateDraftError("MATERIAL_AMOUNT_INVALID", "Укажите положительную сумму в целых тенге.")
+        for locale in locale_samples:
+            locale_samples[locale].update(sample_values)
     if item_type_code == 'QUALIFICATION_CATEGORY':
         from app.services.personnel_order_category_classifier_contract import CONTRACT, is_classifier_template, classifier_values
         if is_classifier_template(values):

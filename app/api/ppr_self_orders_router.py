@@ -16,6 +16,9 @@ from app.db.engine import engine
 
 
 router = APIRouter(prefix="/api/ppr/me/orders", tags=["ppr-self-orders"])
+# The TEST reverse proxy removes the leading /api from public requests.
+# Keep the existing direct route for callers that use it internally.
+public_router = APIRouter(prefix="/ppr/me/orders", tags=["ppr-self-orders"])
 
 _UNCONFIRMED_WARNING = (
     "Приказ ещё не подтверждён кадровой службой. Сведения могут быть уточнены после сверки с оригиналом."
@@ -178,6 +181,7 @@ def _group_orders(rows: list[Any]) -> list[list[Any]]:
     return list(grouped.values())
 
 
+@public_router.get("", response_model=PprSelfOrderListResponse)
 @router.get("", response_model=PprSelfOrderListResponse)
 def list_my_orders(
     year: int | None = Query(default=None, ge=1900, le=9999),
@@ -195,6 +199,7 @@ def list_my_orders(
     return PprSelfOrderListResponse(status="READY", orders=rows)
 
 
+@public_router.get("/{order_id}", response_model=PprSelfOrderDetailResponse)
 @router.get("/{order_id}", response_model=PprSelfOrderDetailResponse)
 def get_my_order(
     order_id: int = Path(ge=1),

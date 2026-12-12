@@ -14,7 +14,8 @@ def upgrade() -> None:
     op.execute("""CREATE UNIQUE INDEX uq_person_card_change_pending
         ON public.person_card_change_requests (person_id, section, COALESCE(record_id, 0))
         WHERE status = 'pending' AND request_kind <> 'addition'""")
-    op.execute("DROP INDEX public.person_relative_requests_one_pending_addition")
+    # TEST had this index removed before the PROD migration was captured.
+    op.execute("DROP INDEX IF EXISTS public.person_relative_requests_one_pending_addition")
 
 
 def downgrade() -> None:

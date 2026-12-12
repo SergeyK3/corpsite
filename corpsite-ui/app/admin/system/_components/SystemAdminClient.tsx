@@ -19,6 +19,7 @@ import UsersTab from "./tabs/UsersTab";
 import VisibilityTab from "./tabs/VisibilityTab";
 import HireApprovalRolloutTab from "./tabs/HireApprovalRolloutTab";
 import MemoDiagnosticsTab from "./tabs/MemoDiagnosticsTab";
+import ProductionCalendarTab from "./tabs/ProductionCalendarTab";
 import TelegramStatusPanel from "./TelegramStatusPanel";
 import PersonnelOrderQualityControlPanel from "./PersonnelOrderQualityControlPanel";
 import DataCleanupCenter from "../data-cleanup/_components/DataCleanupCenter";
@@ -34,7 +35,8 @@ type MainTab =
   | "quality-control"
   | "data-cleanup"
   | "hire-approval-rollout"
-  | "memo-diagnostics";
+  | "memo-diagnostics"
+  | "production-calendar";
 
 const TABS: { id: MainTab; label: string }[] = [
   { id: "users", label: "Пользователи" },
@@ -59,7 +61,10 @@ export default function SystemAdminClient() {
   const me = useCurrentUser();
   const canManageHireRollout = me?.is_system_admin === true;
   const searchParams = useSearchParams();
-  const [activeTab, setActiveTab] = useState<MainTab>(searchParams.get("section") === "data-cleanup" ? "data-cleanup" : "users");
+  const section = searchParams.get("section");
+  const [activeTab, setActiveTab] = useState<MainTab>(
+    section === "data-cleanup" || section === "production-calendar" ? section : "users",
+  );
 
   return (
     <div className="space-y-4">
@@ -92,9 +97,11 @@ export default function SystemAdminClient() {
         {me?.is_system_admin ? <button type="button" onClick={() => setActiveTab("quality-control")} className={tabButtonClass(activeTab === "quality-control")} aria-current={activeTab === "quality-control" ? "page" : undefined}>Контроль качества приказов</button> : null}
         {canManageHireRollout ? <button type="button" onClick={() => setActiveTab("hire-approval-rollout")} className={tabButtonClass(activeTab === "hire-approval-rollout")} aria-current={activeTab === "hire-approval-rollout" ? "page" : undefined}>Внедрение электронного согласования</button> : null}
         {me?.is_system_admin ? <button type="button" onClick={() => setActiveTab("memo-diagnostics")} className={tabButtonClass(activeTab === "memo-diagnostics")} aria-current={activeTab === "memo-diagnostics" ? "page" : undefined}>Диагностика записок</button> : null}
+        {me?.is_system_admin ? <button type="button" onClick={() => setActiveTab("production-calendar")} className={tabButtonClass(activeTab === "production-calendar")} aria-current={activeTab === "production-calendar" ? "page" : undefined}>Производственный календарь</button> : null}
       </nav>
 
       <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-950">
+        {activeTab === "production-calendar" ? (me?.is_system_admin ? <ProductionCalendarTab /> : <UsersTab />) : null}
         {activeTab === "users" ? <UsersTab /> : null}
         {activeTab === "access" ? <AccessTab /> : null}
         {activeTab === "visibility" ? <VisibilityTab /> : null}

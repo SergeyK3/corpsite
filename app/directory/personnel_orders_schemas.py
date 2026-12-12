@@ -42,6 +42,7 @@ class PersonnelOrderListItemOut(PersonnelOrderHeaderOut):
     item_count: int = 0
     employee_ids: List[int] = Field(default_factory=list)
     employee_names: List[str] = Field(default_factory=list)
+    org_unit_names: List[str] = Field(default_factory=list)
 
 
 class PersonnelOrderListResponse(BaseModel):
@@ -257,6 +258,8 @@ class PersonnelOrderLocalizedTextUpsertIn(BaseModel):
 
 class PersonnelOrderRegisterIn(BaseModel):
     target_status: str = Field(..., min_length=1, max_length=40)
+    order_number: str = Field(..., min_length=1, max_length=200)
+    order_date: date
 
 
 class PersonnelOrderVoidIn(BaseModel):
@@ -516,6 +519,7 @@ class PersonnelOrderDocumentItemListResponse(BaseModel):
 class PersonnelOrderManualDraftCreateIn(BaseModel):
     model_config = {"extra": "forbid"}
     template_version_id: Optional[int] = Field(default=None, ge=1)
+    source_application_id: Optional[int] = Field(default=None, ge=1)
     order_number: str = Field(..., min_length=1, max_length=200)
     order_date: date
     source_title: str = Field(..., min_length=1, max_length=2000)

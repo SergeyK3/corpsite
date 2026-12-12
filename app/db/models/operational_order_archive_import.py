@@ -111,6 +111,8 @@ class OperationalOrderImportBatch(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     source_manifest_name: Mapped[str] = mapped_column(Text, nullable=False)
     source_manifest_sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    source_orders_sha256: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    source_mapping_sha256: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     batch_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
     format_version: Mapped[str] = mapped_column(Text, nullable=False)
     source_root_name: Mapped[str] = mapped_column(Text, nullable=False)
@@ -149,10 +151,11 @@ class OperationalOrderImportRow(Base):
             "source_row_number",
             name="uq_oo_import_rows_batch_source_row",
         ),
-        UniqueConstraint(
-            "batch_id",
-            "relative_path",
-            name="uq_oo_import_rows_batch_relative_path",
+        Index(
+            "uq_oo_import_rows_source_pair",
+            "batch_id", "source_file_id", "source_excel_order_id",
+            unique=True,
+            postgresql_where=text("source_file_id IS NOT NULL AND source_excel_order_id IS NOT NULL"),
         ),
         CheckConstraint(
             "initial_review_state IN "
@@ -229,6 +232,8 @@ class OperationalOrderImportRow(Base):
         nullable=False,
     )
     source_row_number: Mapped[str] = mapped_column(Text, nullable=False)
+    source_file_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    source_excel_order_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     source_filename: Mapped[str] = mapped_column(Text, nullable=False)
     source_document_type: Mapped[str] = mapped_column(Text, nullable=False)
     source_status: Mapped[str] = mapped_column(Text, nullable=False)
@@ -246,6 +251,9 @@ class OperationalOrderImportRow(Base):
     confirmed_document_type: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confirmed_order_number: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confirmed_order_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    clarified_order_number: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    clarified_order_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    clarified_subject: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confirmed_subject: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     review_outcome: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     review_comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -271,3 +279,37 @@ class OperationalOrderImportRow(Base):
         default=1,
         server_default=text("1"),
     )
+
+
+class OperationalOrderArchiveReviewReturn(Base):
+    """Immutable snapshot of a completed review returned to the work queue."""
+
+    __tablename__ = "operational_order_archive_review_returns"
+    __table_args__ = (
+        CheckConstraint(
+            "previous_review_outcome IN ('CONFIRMED', 'DRAFT_ORDER', 'ORDER_ANNEX', "
+            "'SUPPORTING_DOCUMENT', 'DUPLICATE', 'NOT_AN_ORDER')",
+            name="chk_oo_archive_return_previous_outcome",
+        ),
+        CheckConstraint("btrim(reason) <> ''", name="chk_oo_archive_return_reason"),
+        Index("ix_oo_archive_return_row_time", "row_id", "returned_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    row_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("operational_order_import_rows.id", ondelete="CASCADE"), nullable=False
+    )
+    previous_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_review_outcome: Mapped[str] = mapped_column(Text, nullable=False)
+    previous_confirmed_document_type: Mapped[Optional[str]] = mapped_column(Text)
+    previous_confirmed_order_number: Mapped[Optional[str]] = mapped_column(Text)
+    previous_confirmed_order_date: Mapped[Optional[date]] = mapped_column(Date)
+    previous_confirmed_subject: Mapped[Optional[str]] = mapped_column(Text)
+    previous_review_comment: Mapped[Optional[str]] = mapped_column(Text)
+    previous_reviewer_user_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    previous_reviewer_display_name: Mapped[Optional[str]] = mapped_column(Text)
+    previous_reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    returned_by_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    returned_by_display_name: Mapped[str] = mapped_column(Text, nullable=False)
+    returned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp())
+    reason: Mapped[str] = mapped_column(Text, nullable=False)

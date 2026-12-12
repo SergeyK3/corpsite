@@ -6,10 +6,12 @@ from app.auth import hash_password
 from app.db.engine import engine
 from app.services.admin_users_service import _fetch_user, _serialize_user
 from app.services.security_audit_service import write_security_event
+from app.services.test_account_lifecycle_service import mark_test_account, require_test_database
 
 
 def create_documentation_account(*, full_name: str, login: str, temporary_password: str,
-                                 actor_user_id: int, profile_code: str = "DOCUMENTATION_VIEWER") -> dict:
+                                 actor_user_id: int, profile_code: str = "DOCUMENTATION_VIEWER",
+                                 must_change_password: bool = True, test_account: bool = False) -> dict:
     from app.security.sysadmin_assistant import PERMISSIONS, WORKING_CONTACTS_READ
     if profile_code not in {"DOCUMENTATION_VIEWER", "SYSADMIN_ASSISTANT"}:
         raise ValueError("Unsupported standalone profile.")
@@ -21,6 +23,8 @@ def create_documentation_account(*, full_name: str, login: str, temporary_passwo
     if not 8 <= len(temporary_password) <= 200 or not temporary_password.strip():
         raise ValueError("Temporary password must contain 8 to 200 characters.")
     password_hash = hash_password(temporary_password)
+    if test_account:
+        require_test_database()
     try:
         with engine.begin() as conn:
             # Acquire before row locks to avoid a lock upgrade deadlock with
@@ -58,9 +62,13 @@ def create_documentation_account(*, full_name: str, login: str, temporary_passwo
             uid = conn.execute(text("""INSERT INTO public.users
                 (full_name, login, google_login, password_hash, role_id, unit_id,
                  employee_id, is_active, must_change_password, token_version)
-                VALUES (:name,:login,NULL,:hash,:role,NULL,NULL,TRUE,TRUE,1)
+                VALUES (:name,:login,NULL,:hash,:role,NULL,NULL,TRUE,:must_change_password,1)
                 RETURNING user_id"""),
-                {"name": name, "login": login, "hash": password_hash, "role": role_id}).scalar_one()
+                {"name": name, "login": login, "hash": password_hash, "role": role_id,
+                 "must_change_password": bool(must_change_password)}).scalar_one()
+            if test_account:
+                mark_test_account(conn, user_id=int(uid), actor_user_id=actor_user_id,
+                                  login=login, employee_id=None)
             for permission_id in permission_ids:
                 conn.execute(text("""INSERT INTO public.access_grants
                     (access_role_id,target_type,target_id,resource_key,scope_type,
@@ -71,7 +79,7 @@ def create_documentation_account(*, full_name: str, login: str, temporary_passwo
             write_security_event(event_type="ACCESS_CHANGED", actor_user_id=actor_user_id,
                 target_user_id=int(uid), metadata={"action": "documentation_account_created",
                 "role_code": profile_code, "access_role_codes": permissions,
-                "login": login}, conn=conn)
+                "login": login, "first_login_change_required": bool(must_change_password)}, conn=conn)
             return _serialize_user(_fetch_user(conn, int(uid)))
     except IntegrityError as exc:
         raise ValueError("Login conflicts with an existing account.") from exc

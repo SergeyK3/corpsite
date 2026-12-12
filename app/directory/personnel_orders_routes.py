@@ -7,8 +7,10 @@ from typing import Annotated, Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from app.auth import get_current_user
+from app.db.personnel_order_header_uniqueness import INDEX_NAME
 from app.directory.common import as_http500, call_service
 from app.directory.personnel_orders_schemas import (
     EditorialBlockPatchIn,
@@ -112,6 +114,7 @@ from app.services.personnel_order_document_review_service import (
     mutate_document_review,
 )
 from app.services.personnel_order_document_header_service import duplicate_preview, patch_document_header, PersonnelOrderDuplicateError
+from app.services.personnel_order_registration_number_service import suggest_registration_number
 from app.services.personnel_order_document_item_service import list_document_items, patch_document_item
 from app.services.personnel_order_manual_draft_service import create_manual_draft
 from app.services.personnel_order_template_draft_service import TemplateDraftError, get_published, list_templates
@@ -237,6 +240,30 @@ def create_manual_personnel_order_draft_route(payload: PersonnelOrderManualDraft
     except PersonnelOrderConflictError as exc:
         if isinstance(exc,PersonnelOrderDuplicateError):raise _conflict_http409(exc, user)
         raise HTTPException(status_code=409, detail={"code": str(exc)})
+
+
+@router.get("/personnel-orders/material-assistance-applications")
+def list_material_assistance_applications_route(
+    employee_id: int = Query(..., ge=1),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Unlinked approved material-assistance applications eligible for a manual draft."""
+    require_personnel_admin_or_403(user)
+    from sqlalchemy import text
+    from app.db.engine import engine
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT a.application_id,a.submitted_at
+            FROM public.personnel_employee_application_drafts a
+            JOIN public.personnel_application_template_versions v ON v.version_id=a.template_version_id
+            JOIN public.personnel_application_templates t ON t.template_id=v.template_id
+            WHERE a.employee_id=:employee_id AND a.type_code='MATERIAL_ASSISTANCE.REQUEST'
+              AND a.status='VISA_APPROVED' AND a.personnel_order_id IS NULL
+              AND t.type_code='MATERIAL_ASSISTANCE.REQUEST'
+            ORDER BY a.submitted_at DESC,a.application_id DESC
+        """), {"employee_id": employee_id}).mappings().all()
+    return {"items": [{"application_id": row["application_id"],
+                       "submitted_at": row["submitted_at"].isoformat()} for row in rows]}
 
 
 def _require_user_id(user: Dict[str, Any]) -> int:
@@ -508,7 +535,7 @@ def personnel_order_draft_deletion_preview_route(
         options = {"owner_user_id": int(user["user_id"])} if is_assistant(user) else {}
         return draft_deletion.preview(order_id, scope_unit_ids=_draft_order_scope_or_403(user), **options)
     except draft_deletion.DraftDeletionError as exc:
-        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message, **exc.details}) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -528,7 +555,7 @@ def delete_personnel_order_draft_route(
         options = {"owner_user_id": int(user["user_id"])} if is_assistant(user) else {}
         return draft_deletion.execute(order_id=order_id, actor_user_id=int(user["user_id"]), reason=payload.reason, confirmation_phrase=payload.confirmation_phrase, scope_unit_ids=_draft_order_scope_or_403(user), **options)
     except draft_deletion.DraftDeletionError as exc:
-        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message, **exc.details}) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -545,7 +572,7 @@ def delete_personnel_order_hr_head_route(
         _require_hr_head_order_delete_or_403(user)
         return draft_deletion.execute_physical_delete(order_id=order_id)
     except draft_deletion.DraftDeletionError as exc:
-        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+        raise HTTPException(exc.status_code, detail={"code": exc.code, "message": exc.message, **exc.details}) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -967,6 +994,19 @@ def clear_personnel_order_acknowledgement_route(
         raise as_http500(exc)
 
 
+@router.get("/personnel-orders/{order_id}/registration-number-suggestion")
+def personnel_order_registration_number_suggestion_route(
+    order_id: int = Path(..., ge=1),
+    order_date: date = Query(...),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    require_personnel_admin_or_403(user)
+    try:
+        return call_service(suggest_registration_number, order_date=order_date, order_id=order_id)
+    except PersonnelOrderNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.post("/personnel-orders/{order_id}/register", response_model=PersonnelOrderDetailResponse)
 def register_personnel_order_route(
     payload: PersonnelOrderRegisterIn,
@@ -980,6 +1020,8 @@ def register_personnel_order_route(
             register_personnel_order,
             order_id=order_id,
             target_status=payload.target_status,
+            order_number=payload.order_number,
+            order_date=payload.order_date,
         )
     except PersonnelOrderNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -988,7 +1030,15 @@ def register_personnel_order_route(
     except PersonnelOrderValidationError as exc:
         raise validation_error_to_http422(exc)
     except PersonnelOrderConflictError as exc:
-        raise _conflict_http409(exc)
+        raise _conflict_http409(exc, user)
+    except IntegrityError as exc:
+        if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == INDEX_NAME:
+            duplicate = call_service(
+                duplicate_preview, order_number=payload.order_number,
+                order_date=payload.order_date, order_id=order_id,
+            )
+            raise _conflict_http409(PersonnelOrderDuplicateError(duplicate), user) from None
+        raise as_http500(exc)
     except HTTPException:
         raise
     except Exception as exc:

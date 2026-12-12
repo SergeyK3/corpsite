@@ -10,6 +10,7 @@ from sqlalchemy.engine import Connection
 from app.db.models.personnel_orders import ORDER_TYPE_HIRE
 from app.ppr.domain.models import HR_RELATIONSHIP_CANDIDATE, HR_RELATIONSHIP_FORMER_EMPLOYEE
 from app.services.personnel_orders_command_service import PersonnelOrderValidationError
+from app.services.position_directory_service import require_selectable_position
 
 
 def parse_person_id_from_payload(payload: Dict[str, Any] | None) -> Optional[int]:
@@ -269,6 +270,8 @@ def ensure_person_assignment_for_hire(
     ).mappings().first()
     if existing is not None:
         return int(existing["assignment_id"])
+
+    require_selectable_position(conn, position_id)
 
     row = conn.execute(
         text(

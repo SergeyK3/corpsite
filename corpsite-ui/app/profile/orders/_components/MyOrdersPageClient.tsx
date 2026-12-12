@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import PositionCabinetSectionShell from "@/components/PositionCabinetSectionShell";
 import { getMyOrder, getMyOrders, type MyOrder, type MyOrderDetail, type OrderLocale } from "../_lib/myOrdersApi.client";
-import { listMyApplications, type MyApplicationSummary } from "../_lib/myApplicationsApi.client";
+import { listMyApplications, withdrawMyApplication, type MyApplicationSummary } from "../_lib/myApplicationsApi.client";
 import MyApplicationDialog from "./MyApplicationDialog";
 import VisaInbox from "./VisaInbox";
 import SubstitutionInbox from "./SubstitutionInbox";
@@ -149,7 +149,8 @@ export default function MyOrdersPageClient() {
     {error && <p role="alert">{error}</p>}
     <OrdersTable orders={orders} locale={locale} loading={loading} emptyText={text.empty} noNumber={text.noNumber} statusText={statusText} itemText={(value, language) => compactItemText(value, language) || missingContent[language]} onOpen={(id) => { void open(id); }} />
     {selected && <div className="fixed inset-0 z-50 overflow-auto bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={text.dialog}><article className="relative my-8 mx-auto max-w-3xl bg-white p-6 text-zinc-900 shadow dark:bg-zinc-950 dark:text-zinc-100" data-testid="my-order-document"><div className="mb-5 flex justify-end gap-2"><button className="rounded border px-3 py-2" onClick={() => setSelected(null)}>{text.close}</button></div>{unconfirmed && <><div className="mb-4 rounded border border-amber-500 bg-amber-50 p-3 text-amber-900">{selected.warning || text.warning}</div><div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rotate-[-28deg] text-4xl font-bold text-red-600/25" data-testid="my-order-unconfirmed-watermark">{text.watermark}</div></>}<p className="text-sm">{dateText(selected.order_date)} · № {selected.order_number || text.noNumber}</p><h2 className="mt-2 text-xl font-bold">{selected.title}</h2><p className={unconfirmed ? "mt-3 text-amber-700" : "mt-3 text-green-700"}>{statusText(selected.confirmation_status)}</p><div className="mt-6 space-y-4">{selected.items.map((item) => <p key={item.item_number} className="whitespace-pre-wrap" data-testid={`my-order-item-${item.item_number}`}>{item.item_text || missingContent[locale]}</p>)}</div></article></div>}
-    <ApplicationsTable applications={applications} locale={locale} state={applicationsState} error={applicationsError} onRetry={reloadApplications} onOpen={setApplicationDialog} />
+    <ApplicationsTable applications={applications} locale={locale} state={applicationsState} error={applicationsError} onRetry={reloadApplications} onOpen={setApplicationDialog}
+      onWithdraw={id => { void withdrawMyApplication(id).then(reloadApplications).catch(reason => setApplicationsError(reason?.details?.detail?.message || reason?.message || "Не удалось отозвать заявление.")); }} />
     <VisaInbox focusApplicationId={Number(searchParams.get("visa_application_id")) || null} />
     <SubstitutionInbox />
     {applicationDialog !== null ? <MyApplicationDialog key={applicationDialog} applicationId={applicationDialog === "new" ? null : applicationDialog} initialLocale={locale} onClose={() => {

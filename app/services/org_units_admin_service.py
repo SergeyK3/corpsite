@@ -280,6 +280,8 @@ def _org_unit_to_dict(unit: OrgUnit) -> Dict[str, Any]:
         "parent_unit_id": unit.parent_unit_id,
         "parent_id": unit.parent_unit_id,
         "name": unit.name,
+        "name_kk": unit.name_kk,
+        "document_genitive_kk": unit.document_genitive_kk,
         "code": unit.code,
         "group_id": unit.group_id,
         "is_active": unit.is_active,
@@ -579,6 +581,7 @@ def update_admin_org_unit(
     actor_user_id: int,
     unit_id: int,
     name: Optional[str] = None,
+    name_kk: Optional[str] = ...,  # type: ignore[assignment]
     code: Optional[str] = None,
     group_id: Optional[int] = None,
     parent_unit_id: Optional[int] = ...,  # type: ignore[assignment]
@@ -608,6 +611,9 @@ def update_admin_org_unit(
                 f"duplicate org unit name under same parent: existing unit_id={dup_id}"
             )
         updated = _ORG_UNITS.rename_org_unit(unit_id=int(unit_id), new_name=nm)
+
+    if name_kk is not ...:
+        updated = _ORG_UNITS.update_org_unit_name_kk(unit_id=int(unit_id), name_kk=name_kk)
 
     if code is not None:
         updated = _ORG_UNITS.update_org_unit_code(unit_id=int(unit_id), code=code)

@@ -1,6 +1,6 @@
 # FILE: app/services/directory_service.py
 from __future__ import annotations
-from app.services.position_directory_service import consumer_position
+from app.services.position_directory_service import consumer_position, require_selectable_position
 
 import json
 from datetime import date, datetime
@@ -1148,7 +1148,9 @@ def get_employee(
         if include_assignments and person_id is not None and ("person_assignments", "table") in _list_relations():
             position_relation = 'public.position_directory' if ('position_directory','view') in _list_relations() else 'public.positions'
             assignment_rows = conn.execute(text(f"""
-                SELECT pa.assignment_id, pa.position_id, pa.org_unit_id, pa.rate, pa.is_primary, to_jsonb(p) AS position, to_jsonb(ou) AS org_unit
+                SELECT pa.assignment_id, pa.position_id, pa.org_unit_id, pa.rate, pa.is_primary,
+                       pa.employment_type, pa.start_date, pa.assignment_key,
+                       to_jsonb(p) AS position, to_jsonb(ou) AS org_unit
                 FROM public.person_assignments pa
                 LEFT JOIN {position_relation} p ON p.position_id=pa.position_id
                 LEFT JOIN public.org_units ou ON ou.unit_id=pa.org_unit_id
@@ -1223,6 +1225,7 @@ def create_employee(
     )
 
     with engine.begin() as conn:
+        require_selectable_position(conn, position_id)
         row = conn.execute(
             q_insert,
             {
@@ -1780,6 +1783,8 @@ def _apply_employee_org_change(
         pos_row = conn.execute(q_position, {"position_id": effective_to_position_id}).first()
         if pos_row is None:
             raise HTTPException(status_code=404, detail="Position not found.")
+        if from_position_id != effective_to_position_id:
+            require_selectable_position(conn, effective_to_position_id)
 
         if to_employment_rate is not None:
             effective_to_rate = float(to_employment_rate)
@@ -2116,6 +2121,8 @@ def _correct_employee_assignment(
         pos_row = conn.execute(q_position, {"position_id": effective_to_position_id}).first()
         if pos_row is None:
             raise HTTPException(status_code=404, detail="Position not found.")
+        if from_position_id != effective_to_position_id:
+            require_selectable_position(conn, effective_to_position_id)
 
         if employment_rate is not None:
             effective_to_rate = float(employment_rate)
@@ -2255,6 +2262,9 @@ def correct_employee_status(
     reason: Optional[str],
     comment: Optional[str],
     created_by: int,
+    expected_assignment_id: Optional[int] = None,
+    expected_assignment_rate: Optional[float] = None,
+    employment_rate: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Apply an order-free administrative correction to operational status.
 
@@ -2274,9 +2284,23 @@ def correct_employee_status(
     target_is_active, target_operational_status = targets[normalized_status]
     normalized_reason = (reason or "").strip() or None
     normalized_comment = (comment or "").strip() or None
-    expected_assignment_id: Optional[int] = None,
-    expected_assignment_rate: Optional[float] = None,
-    employment_rate: Optional[float] = None,
+    if expected_assignment_id is not None:
+        if not normalized_reason:
+            raise HTTPException(status_code=422, detail="Correction reason is required.")
+        return _correct_employee_status_and_rate(
+            employee_id=target_id_text,
+            target_is_active=target_is_active,
+            target_operational_status=target_operational_status,
+            status=normalized_status,
+            expected_assignment_id=int(expected_assignment_id),
+            expected_assignment_rate=expected_assignment_rate,
+            employment_rate=employment_rate,
+            reason=normalized_reason,
+            comment=normalized_comment,
+            created_by=created_by,
+        )
+    if employment_rate is not None:
+        raise HTTPException(status_code=422, detail="Assignment ID is required for rate correction.")
 
     with engine.begin() as conn:
         row = conn.execute(text("""
@@ -2296,23 +2320,6 @@ def correct_employee_status(
 
         conn.execute(text("""
             UPDATE public.employees
-    if expected_assignment_id is not None:
-        if not normalized_reason:
-            raise HTTPException(status_code=422, detail="Correction reason is required.")
-        return _correct_employee_status_and_rate(
-            employee_id=target_id_text,
-            target_is_active=target_is_active,
-            target_operational_status=target_operational_status,
-            status=normalized_status,
-            expected_assignment_id=int(expected_assignment_id),
-            expected_assignment_rate=expected_assignment_rate,
-            employment_rate=employment_rate,
-            reason=normalized_reason,
-            comment=normalized_comment,
-            created_by=created_by,
-        )
-    if employment_rate is not None:
-        raise HTTPException(status_code=422, detail="Assignment ID is required for rate correction.")
             SET is_active=:is_active, operational_status=:operational_status, updated_at=NOW()
             WHERE employee_id=:employee_id
         """), {
@@ -2357,25 +2364,6 @@ def correct_employee_status(
         )
 
 
-def list_employee_events(
-    *,
-    employee_id: str,
-    event_type: Optional[str] = None,
-    limit: int = 50,
-    offset: int = 0,
-) -> Dict[str, Any]:
-    target_id_text = _normalize_employee_id_text(employee_id)
-    if not target_id_text:
-        raise HTTPException(status_code=404, detail="Employee not found.")
-
-    allowed_types = {
-        "TRANSFER",
-        "CORRECTION",
-        "HIRE",
-        "TERMINATION",
-        "POSITION_CHANGE",
-        "RATE_CHANGE",
-    }
 def _correct_employee_status_and_rate(
     *,
     employee_id: str,
@@ -2486,6 +2474,26 @@ def _correct_employee_status_and_rate(
         )
 
 
+def list_employee_events(
+    *,
+    employee_id: str,
+    event_type: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> Dict[str, Any]:
+    target_id_text = _normalize_employee_id_text(employee_id)
+    if not target_id_text:
+        raise HTTPException(status_code=404, detail="Employee not found.")
+
+    allowed_types = {
+        "TRANSFER",
+        "CORRECTION",
+        "HIRE",
+        "TERMINATION",
+        "POSITION_CHANGE",
+        "RATE_CHANGE",
+    }
+
     if event_type is not None:
         normalized_type = event_type.strip().upper()
         if normalized_type not in allowed_types:
@@ -2552,41 +2560,80 @@ def _correct_employee_status_and_rate(
 def _list_unapplied_personnel_order_items(
     *,
     scope_unit_ids: Optional[List[int]],
+    registry_codes: Optional[set[str]],
+    date_from: Optional[date],
+    date_to: Optional[date],
+    org_group_id: Optional[int],
+    org_unit_id: Optional[int],
+    position_id: Optional[int],
 ) -> List[Dict[str, Any]]:
     """Read-only journal projections for order items not yet represented by an event."""
+    target_unit = "CASE WHEN poi.item_type_code='TRANSFER' THEN COALESCE(NULLIF(poi.payload->>'to_org_unit_id','')::bigint,e.org_unit_id) ELSE e.org_unit_id END"
+    target_position = "CASE WHEN poi.item_type_code='TRANSFER' THEN COALESCE(NULLIF(poi.payload->>'to_position_id','')::bigint,e.position_id) ELSE e.position_id END"
     where_parts = [
         "poi.item_status = 'ACTIVE'",
         "poi.employee_id IS NOT NULL",
         "poi.effective_date IS NOT NULL",
-        "po.source_mode = 'MANUAL'",
+        "(po.source_mode = 'MANUAL' OR po.status IN ('REGISTERED', 'SIGNED'))",
         "po.status IN ('DRAFT', 'REGISTERED', 'SIGNED')",
         "NOT EXISTS (SELECT 1 FROM public.employee_events applied WHERE applied.order_item_id = poi.item_id)",
     ]
     params: Dict[str, Any] = {}
+    expanding = []
     if scope_unit_ids is not None:
         normalized = sorted({int(value) for value in scope_unit_ids})
         if not normalized:
             return []
-        where_parts.append("e.org_unit_id IN :scope_unit_ids")
+        where_parts.append(f"(e.org_unit_id IN :scope_unit_ids OR ({target_unit}) IN :scope_unit_ids)")
         params["scope_unit_ids"] = normalized
+        expanding.append(bindparam("scope_unit_ids", expanding=True))
+    if registry_codes is not None:
+        if not registry_codes:
+            return []
+        where_parts.append("poi.item_type_code IN :event_types")
+        params["event_types"] = sorted(registry_codes)
+        expanding.append(bindparam("event_types", expanding=True))
+    if date_from is not None:
+        where_parts.append("poi.effective_date >= :date_from")
+        params["date_from"] = date_from
+    if date_to is not None:
+        where_parts.append("poi.effective_date <= :date_to")
+        params["date_to"] = date_to
+    if org_unit_id is not None:
+        where_parts.append(f"(e.org_unit_id=:org_unit_id OR ({target_unit})=:org_unit_id)")
+        params["org_unit_id"] = int(org_unit_id)
+    if org_group_id is not None:
+        where_parts.append(f"EXISTS (SELECT 1 FROM public.org_units grouped WHERE grouped.unit_id IN (e.org_unit_id,({target_unit})) AND grouped.group_id=:org_group_id)")
+        params["org_group_id"] = int(org_group_id)
+    if position_id is not None:
+        where_parts.append(f"(e.position_id=:position_id OR ({target_position})=:position_id)")
+        params["position_id"] = int(position_id)
     query = text(
         f"""
         SELECT poi.item_id AS order_item_id, poi.item_type_code, poi.effective_date,
+               poi.period_start,poi.period_end,poi.payload AS order_item_payload,
                po.order_id, po.order_number, po.status AS order_status,
                e.employee_id, e.full_name AS employee_name,
-               e.org_unit_id, ou.name AS org_unit_name,
-               e.position_id, pos.name AS position_name, e.employment_rate
+               e.org_unit_id AS from_org_unit_id, ({target_unit}) AS to_org_unit_id,
+               from_ou.name AS from_org_unit_name,to_ou.name AS to_org_unit_name,
+               e.position_id AS from_position_id,({target_position}) AS to_position_id,
+               from_pos.name AS from_position_name,to_pos.name AS to_position_name,
+               e.employment_rate AS from_rate,
+               CASE WHEN poi.item_type_code='TRANSFER' THEN COALESCE(NULLIF(poi.payload->>'to_rate','')::numeric,e.employment_rate)
+                    ELSE e.employment_rate END AS to_rate
         FROM public.personnel_order_items poi
         JOIN public.personnel_orders po ON po.order_id = poi.order_id
         JOIN public.employees e ON e.employee_id = poi.employee_id
-        LEFT JOIN public.org_units ou ON ou.unit_id = e.org_unit_id
-        LEFT JOIN public.positions pos ON pos.position_id = e.position_id
+        LEFT JOIN public.org_units from_ou ON from_ou.unit_id=e.org_unit_id
+        LEFT JOIN public.org_units to_ou ON to_ou.unit_id=({target_unit})
+        LEFT JOIN public.positions from_pos ON from_pos.position_id=e.position_id
+        LEFT JOIN public.positions to_pos ON to_pos.position_id=({target_position})
         WHERE {' AND '.join(where_parts)}
         ORDER BY poi.effective_date DESC, poi.item_id DESC
         """
     )
-    if params:
-        query = query.bindparams(bindparam("scope_unit_ids", expanding=True))
+    if expanding:
+        query = query.bindparams(*expanding)
     with engine.begin() as conn:
         return [dict(row) for row in conn.execute(query, params).mappings().all()]
 
@@ -2695,8 +2742,7 @@ def list_personnel_events(
 
     where_parts: List[str] = ["TRUE"]
     params: Dict[str, Any] = {
-        "limit": int(limit),
-        "offset": int(offset),
+        "window_limit": int(limit) + int(offset),
     }
 
     if registry_codes is not None:
@@ -2761,9 +2807,9 @@ def list_personnel_events(
     include_order_details = include_order_linkage and personnel_orders_available()
     order_linkage_select = ",\n            ev.order_id,\n            ev.order_item_id" if include_order_linkage else ""
     if include_order_details:
-        order_linkage_select += ",\n            po.order_number"
+        order_linkage_select += ",\n            po.order_number,\n            po.status AS order_status,\n            poi.effective_date AS order_item_effective_date,\n            poi.period_start,\n            poi.period_end,\n            poi.payload AS order_item_payload"
     order_linkage_join = (
-        "LEFT JOIN public.personnel_orders po ON po.order_id = ev.order_id"
+        "LEFT JOIN public.personnel_orders po ON po.order_id = ev.order_id\n        LEFT JOIN public.personnel_order_items poi ON poi.item_id=ev.order_item_id"
         if include_order_details
         else ""
     )
@@ -2807,7 +2853,7 @@ def list_personnel_events(
         {order_linkage_join}
         WHERE {where_sql}
         ORDER BY ev.effective_date DESC, ev.event_id DESC
-        LIMIT :limit OFFSET :offset
+        LIMIT :window_limit
         """
     )
 
@@ -2832,7 +2878,11 @@ def list_personnel_events(
         rows = conn.execute(q_list, params).mappings().all()
 
     temporary_rows = (
-        _list_unapplied_personnel_order_items(scope_unit_ids=scope_unit_ids)
+        _list_unapplied_personnel_order_items(
+            scope_unit_ids=scope_unit_ids, registry_codes=registry_codes,
+            date_from=date_from, date_to=date_to, org_group_id=org_group_id,
+            org_unit_id=org_unit_id, position_id=position_id,
+        )
         if include_order_details
         else []
     )
@@ -2884,7 +2934,18 @@ def list_personnel_events(
                 "event_label": get_event_label(event_type),
                 "lifecycle_status": lifecycle_status,
                 "metadata": metadata,
+                "order_item_payload": r.get("order_item_payload") if include_order_details else None,
                 "effective_date": eff.isoformat() if hasattr(eff, "isoformat") else eff,
+                "last_working_day": (
+                    ((eff or r.get("order_item_effective_date")).isoformat()
+                     if hasattr(eff or r.get("order_item_effective_date"), "isoformat")
+                     else str(eff or r.get("order_item_effective_date") or "") or None)
+                    if event_type.upper() == "TERMINATION" else None
+                ),
+                "period_start": (r["period_start"].isoformat() if include_order_details and r.get("period_start") else
+                                 (metadata or {}).get("leave_start") or (metadata or {}).get("period_start")),
+                "period_end": (r["period_end"].isoformat() if include_order_details and r.get("period_end") else
+                               (metadata or {}).get("leave_end") or (metadata or {}).get("period_end")),
                 "from_org_unit_id": (
                     int(r["from_org_unit_id"]) if r.get("from_org_unit_id") is not None else None
                 ),
@@ -2915,6 +2976,10 @@ def list_personnel_events(
                     else None
                 ),
                 "order_number": r.get("order_number") if include_order_details else None,
+                "order_status": r.get("order_status") if include_order_details else None,
+                "application_status": (
+                    "APPLIED" if lifecycle_status == "APPROVED" else "NOT_APPLIED"
+                ) if include_order_linkage and r.get("order_item_id") is not None else None,
                 "comment": r.get("comment"),
             }
         if (
@@ -2943,6 +3008,7 @@ def list_personnel_events(
                 "employee_id": int(r["employee_id"]),
                 "employee_name": str(r.get("employee_name") or ""),
                 "event_type": event_type,
+                "order_item_type_code": item_type_code,
                 "event_class": get_event_class(event_type),
                 "event_label": (
                     get_event_label(event_type)
@@ -2951,17 +3017,22 @@ def list_personnel_events(
                 ),
                 "lifecycle_status": "PENDING_APPLY",
                 "metadata": None,
+                "order_item_payload": r.get("order_item_payload"),
                 "effective_date": r["effective_date"].isoformat(),
-                "from_org_unit_id": r.get("org_unit_id"),
-                "from_org_unit_name": r.get("org_unit_name"),
-                "to_org_unit_id": r.get("org_unit_id"),
-                "to_org_unit_name": r.get("org_unit_name"),
-                "from_position_id": r.get("position_id"),
-                "from_position_name": r.get("position_name"),
-                "to_position_id": r.get("position_id"),
-                "to_position_name": r.get("position_name"),
-                "from_rate": _event_rate(r.get("employment_rate")),
-                "to_rate": _event_rate(r.get("employment_rate")),
+                "last_working_day": r["effective_date"].isoformat() if item_type_code == "TERMINATION" else None,
+                "application_status": "NOT_APPLIED",
+                "period_start": r["period_start"].isoformat() if r.get("period_start") else None,
+                "period_end": r["period_end"].isoformat() if r.get("period_end") else None,
+                "from_org_unit_id": r.get("from_org_unit_id"),
+                "from_org_unit_name": r.get("from_org_unit_name"),
+                "to_org_unit_id": r.get("to_org_unit_id"),
+                "to_org_unit_name": r.get("to_org_unit_name"),
+                "from_position_id": r.get("from_position_id"),
+                "from_position_name": r.get("from_position_name"),
+                "to_position_id": r.get("to_position_id"),
+                "to_position_name": r.get("to_position_name"),
+                "from_rate": _event_rate(r.get("from_rate")),
+                "to_rate": _event_rate(r.get("to_rate")),
                 "order_ref": None,
                 "order_id": int(r["order_id"]),
                 "order_number": r.get("order_number"),
@@ -2969,5 +3040,12 @@ def list_personnel_events(
             }
         )
 
-    items.sort(key=lambda item: (str(item.get("effective_date") or ""), str(item.get("event_id") or "")), reverse=True)
-    return {"items": items, "total": total + len(temporary_rows)}
+    items.sort(
+        key=lambda item: (
+            str(item.get("effective_date") or ""),
+            1 if item.get("is_temporary") else 0,
+            int(item["order_item_id"] if item.get("is_temporary") else item["event_id"]),
+        ),
+        reverse=True,
+    )
+    return {"items": items[int(offset):int(offset) + int(limit)], "total": total + len(temporary_rows)}

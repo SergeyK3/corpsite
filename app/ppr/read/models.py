@@ -58,6 +58,8 @@ class PprEventSummaryEntry:
     occurred_at: datetime
     section_code: str | None = None
     domain_code: str | None = None
+    actor_id: str | None = None
+    reason: str | None = None
 
     @classmethod
     def from_record(cls, record: PprEventRecord) -> PprEventSummaryEntry:
@@ -70,6 +72,8 @@ class PprEventSummaryEntry:
             occurred_at=record.occurred_at,
             section_code=record.section_code,
             domain_code=record.domain_code,
+            actor_id=record.actor_id,
+            reason=str(record.payload.get("reason") or record.payload.get("comment") or "") or None,
         )
 
 
