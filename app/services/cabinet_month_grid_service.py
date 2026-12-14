@@ -12,6 +12,12 @@ from sqlalchemy import text
 from app.db.engine import engine
 from app.services.hr_event_registry import get_event_label
 from app.services.cabinet_shift_math import full_shift_totals, month_fragment
+from app.services.pilot_timesheet_exclusions import excluded_for_month, saved_excluded_cells
+from app.services.schedule_absence_codes import normalize_absence_input
+from app.services.schedule_confirmed_absences import event_absence_code
+from app.services.schedule_absence_visibility import (
+    filtered_display_rows, nonworking_weekend_days, planned_shift_days,
+)
 
 
 def _month(value: str) -> tuple[date, date]:
@@ -24,6 +30,10 @@ def _month(value: str) -> tuple[date, date]:
 
 def _binding(conn, user: dict[str, Any]) -> tuple[int, str, int]:
     uid, eid, pid, unit = (user.get(key) for key in ("user_id", "employee_id", "position_id", "unit_id"))
+    if not all((uid, eid, pid, unit)) and user.get("role_id") == 2 and uid:
+        if conn.execute(text("SELECT current_database()")).scalar_one() == "corpsite_hire_accept_20261120_test":
+            name = conn.execute(text("SELECT name FROM public.org_units WHERE unit_id=30")).scalar_one()
+            return 30, str(name), int(uid)
     if not all((uid, eid, pid, unit)):
         raise HTTPException(403, "Нет доступа к графику и табелю отделения.")
     rows = conn.execute(text("""
@@ -62,7 +72,138 @@ def _roster(conn, unit: int, first: date, last: date) -> list[dict[str, Any]]:
         )
         ORDER BY e.full_name, e.employee_id
     """), {"unit_id": unit, "month_start": first, "month_end": last}).mappings().all()
-    return [{"employee_id": int(row["employee_id"]), "employee_name": row["full_name"]} for row in rows]
+    excluded = excluded_for_month(conn, unit, first)
+    return [{"employee_id": int(row["employee_id"]), "employee_name": row["full_name"]}
+            for row in rows if int(row["employee_id"]) not in excluded]
+
+
+_POSITION_GROUPS = ("Врачи", "Медсёстры", "Санитары и младший персонал")
+_POSITION_GROUPS_KK = ("Дәрігерлер", "Мейіргерлер", "Кіші персонал")
+
+
+def _timesheet_position_rank(position_id: int | None, name: str, job_code: str) -> tuple[int, int]:
+    title = name.casefold().strip()
+    code = job_code.upper().strip()
+    if position_id == 18 or title == "заведующий отделением":
+        return 0, 0
+    if position_id == 175 or title == "онколог-хирург":
+        return 0, 1
+    if code in {"PHYSICIAN", "CLINICAL_DEPARTMENT_HEAD", "DEPARTMENT_HEAD_UNSPECIFIED"} \
+            or title.startswith(("врач", "доктор")):
+        return 0, 1
+    if position_id == 78 or code == "SENIOR_NURSE":
+        return 1, 0
+    if position_id == 151 or code == "PROCEDURE_NURSE":
+        return 1, 1
+    if position_id == 144 or code == "DRESSING_NURSE":
+        return 1, 2
+    if position_id == 146 or code == "WARD_NURSE":
+        return 1, 3
+    if "NURSE" in code or "медсест" in title or "мейіргер" in title:
+        return 1, 4
+    if position_id == 36 or code == "SISTER_HOUSEKEEPER":
+        return 2, 0
+    if position_id == 162 or title == "санитарка процедурной":
+        return 2, 1
+    if position_id == 163 or title == "санитарка перевязочной":
+        return 2, 2
+    if position_id == 155 or title in {"санитарка постовая", "санитарка палатная"}:
+        return 2, 3
+    if position_id == 27 or code == "BUFFET_WORKER":
+        return 2, 4
+    if position_id == 156 or title == "санитар-уборщица":
+        return 2, 5
+    return 2, 6
+
+
+_KAZAKH_SORT = str.maketrans({"ә": "а", "ғ": "г", "қ": "к", "ң": "н", "ө": "о",
+                              "ұ": "у", "ү": "у", "һ": "х", "і": "и"})
+
+
+def _alphabetical(value: str) -> str:
+    return value.casefold().translate(_KAZAKH_SORT)
+
+
+def position_group_info(position_id: int | None, name: str, job_code: str = "") -> tuple[int, int, str, str]:
+    """One position grouping rule for both grids and both Excel exports."""
+    group, rank = _timesheet_position_rank(position_id, name, job_code)
+    return group, rank, _POSITION_GROUPS[group], _POSITION_GROUPS_KK[group]
+
+
+def grouped_employee_rows(rows: list[dict[str, Any]], *, name_key: str,
+                          position_key: str, source_order_key: str,
+                          employee_key: str = "employee_id") -> list[dict[str, Any]]:
+    """Sort employee blocks; keep every employee's source rows adjacent and ordered."""
+    anchors: dict[tuple, dict[str, Any]] = {}
+    for row in rows:
+        identity = ("id", row[employee_key]) if row.get(employee_key) is not None else ("name", row[name_key])
+        anchor = anchors.get(identity)
+        if anchor is None or row[source_order_key] < anchor[source_order_key]:
+            anchors[identity] = row
+
+    def key(row: dict[str, Any]) -> tuple:
+        identity = ("id", row[employee_key]) if row.get(employee_key) is not None else ("name", row[name_key])
+        anchor = anchors[identity]
+        group, rank, _, _ = position_group_info(anchor.get("position_id"),
+                                                 str(anchor.get(position_key) or ""),
+                                                 str(anchor.get("job_code") or ""))
+        position_part = "" if group == 0 else _alphabetical(str(anchor.get(position_key) or ""))
+        return (group, rank, position_part, _alphabetical(str(anchor[name_key])),
+                str(identity), row[source_order_key])
+
+    ordered = sorted(rows, key=key)
+    for row in ordered:
+        identity = ("id", row[employee_key]) if row.get(employee_key) is not None else ("name", row[name_key])
+        anchor = anchors[identity]
+        _, _, row["position_group"], row["position_group_kk"] = position_group_info(
+            anchor.get("position_id"), str(anchor.get(position_key) or ""),
+            str(anchor.get("job_code") or ""))
+    return ordered
+
+
+def _timesheet_ordered_employees(conn, roster: list[dict[str, Any]], unit: int,
+                                 first: date, last: date) -> list[dict[str, Any]]:
+    if not roster:
+        return []
+    ids = [row["employee_id"] for row in roster]
+    positions = conn.execute(text("""
+        SELECT e.employee_id,pa.assignment_id,COALESCE(pa.position_id,e.position_id) AS position_id,
+               COALESCE(pd.name,card_pd.name,'') AS position_name,
+               COALESCE(pd.job_code,card_pd.job_code,'') AS job_code
+        FROM public.employees e
+        LEFT JOIN public.position_directory card_pd ON card_pd.position_id=e.position_id
+        LEFT JOIN public.person_assignments pa ON pa.person_id=e.person_id
+          AND pa.org_unit_id=:unit AND pa.start_date<=:last
+          AND (pa.end_date IS NULL OR pa.end_date>=:first)
+        LEFT JOIN public.position_directory pd ON pd.position_id=pa.position_id
+        WHERE e.employee_id=ANY(CAST(:ids AS bigint[]))
+        ORDER BY e.employee_id,
+          CASE WHEN pa.lifecycle_status='active' AND pa.active_flag IS TRUE THEN 0 ELSE 1 END,
+          pa.is_primary DESC NULLS LAST,pa.start_date DESC NULLS LAST,
+          pa.assignment_id DESC NULLS LAST
+    """), {"ids": ids, "unit": unit, "first": first, "last": last}).mappings().all()
+    selected = {}
+    for row in positions:
+        selected.setdefault(int(row["employee_id"]), row)
+    enriched = []
+    for employee in roster:
+        position = selected.get(employee["employee_id"])
+        position_id = int(position["position_id"]) if position and position["position_id"] is not None else None
+        position_name = str(position["position_name"] or "") if position else ""
+        job_code = str(position["job_code"] or "") if position else ""
+        group_rank, position_rank, group_name, group_name_kk = position_group_info(position_id, position_name, job_code)
+        enriched.append({**employee, "assignment_id": int(position["assignment_id"])
+                         if position and position["assignment_id"] is not None else None,
+                         "position_id": position_id, "position_name": position_name,
+                         "position_group": group_name,
+                         "position_group_kk": group_name_kk,
+                         "_order": (group_rank, position_rank,
+                                    "" if group_rank == 0 else _alphabetical(position_name),
+                                    _alphabetical(employee["employee_name"]), employee["employee_id"])})
+    enriched.sort(key=lambda row: row["_order"])
+    for employee in enriched:
+        del employee["_order"]
+    return enriched
 
 
 def _grid_row(conn, unit: int, first: date, kind: str, lock: bool = False):
@@ -136,21 +277,126 @@ def get_month_grid(user: dict[str, Any], *, kind: str, month: str) -> dict[str, 
         grid = _grid_row(conn, unit, first, kind)
         cells = _cells(conn, int(grid["grid_id"]) if grid else None)
         employees = _roster(conn, unit, first, last)
+        if kind == "timesheet":
+            employees = _timesheet_ordered_employees(conn, employees, unit, first, last)
+        excluded_saved_cells = saved_excluded_cells(conn, unit, first)
         production_calendar = _production_calendar(conn, first.year)
+        scheduled_shifts = planned_shift_days(conn, unit, month) if kind == "timesheet" else set()
+        pilot_assignments = []
+        pilot_cells = {}
+        if kind == "timesheet":
+            from app.services.test_surg1_sep2026_secondary_timesheet import (
+                enabled as secondary_enabled, assignments as secondary_assignments,
+                cells as secondary_cells,
+            )
+            if secondary_enabled(conn, unit, first):
+                pilot_assignments = secondary_assignments(conn)
+                pilot_cells = secondary_cells(conn, int(grid["grid_id"]) if grid else None)
     calendar_year = int(grid["calendar_year"]) if grid and grid["calendar_year"] is not None else None
     included_holidays = sorted(
         row["date"] for row in production_calendar["holidays"]
         if row.get("included") == 1 and row.get("date", "").startswith(f"{first.year}-")
     ) if production_calendar else []
-    return {"kind": kind, "month": month, "unit_id": unit, "unit_name": name,
+    working_weekend_dates = sorted(
+        row["date"] for row in production_calendar["holidays"]
+        if row.get("date", "").startswith(f"{first.year}-") and
+        (row.get("working_day") is True or row.get("day_type") == "working")
+    ) if production_calendar else []
+    days = [first.replace(day=day).isoformat() for day in range(1, last.day + 1)]
+    weekend_days = nonworking_weekend_days(days, working_weekend_dates) if kind == "timesheet" else set()
+    result = {"kind": kind, "month": month, "unit_id": unit, "unit_name": name,
             "revision": int(grid["revision"]) if grid else 0,
             "calendar_year": calendar_year,
             "available_calendar_year": first.year if production_calendar else None,
             "included_holidays": included_holidays,
+            "working_weekend_dates": working_weekend_dates,
             "calendar_message": None if production_calendar else
                 f"Производственный календарь за {first.year} год не создан. Создайте его в кабинете системного администратора.",
-            "days": [first.replace(day=day).isoformat() for day in range(1, last.day + 1)],
-            "employees": employees, "cells": list(cells.values())}
+            "days": days,
+            "employees": employees, "cells": list(cells.values()),
+            "excluded_saved_cells": excluded_saved_cells}
+    if kind == "timesheet":
+        from app.services.cabinet_august_reference_view_service import with_august_reference_rows
+        display_rows = with_august_reference_rows(user, month, unit, employees, kind="timesheet")
+        result["display_rows"] = display_rows if display_rows is not None else employees
+        if pilot_assignments:
+            from app.services.cabinet_august_reference_view_service import order_schedule_display_rows
+            from app.services.cabinet_timesheet_totals_service import _manual_source
+            source_rows, _ = _manual_source(result)
+            source_by_assignment = {int(row["assignment_id"]): number
+                                    for number, row in source_rows.items()
+                                    if row.get("assignment_id") is not None}
+            base_rows = [{**row, "block": row.get("block", "Основной"),
+                          "source_row": source_by_assignment.get(int(row["assignment_id"]))
+                          if row.get("assignment_id") is not None else row.get("source_row")}
+                         for row in result["display_rows"]]
+            extra_rows = []
+            for assignment in pilot_assignments:
+                _, _, group, group_kk = position_group_info(
+                    int(assignment["position_id"]), assignment["position_name"],
+                    assignment["job_code"] or "")
+                extra_rows.append({
+                    "employee_id": int(assignment["employee_id"]),
+                    "employee_name": assignment["employee_name"],
+                    "assignment_id": int(assignment["assignment_id"]),
+                    "position_id": int(assignment["position_id"]),
+                    "position_name": assignment["position_name"],
+                    "position_group": group, "position_group_kk": group_kk,
+                    "rate_raw": str(assignment["rate"]),
+                    "source_row": assignment["source_row"],
+                    "is_secondary_timesheet": True, "is_reference": False,
+                    "block": "Основной",
+                })
+            result["display_rows"] = order_schedule_display_rows(base_rows + extra_rows)
+        result["assignment_cells"] = list(pilot_cells.values())
+        # Saved absences represent the full absence period, including nonworking dates.
+        result["suppressed_absence_keys"] = []
+        from app.services.cabinet_timesheet_totals_service import enrich_timesheet_grid
+        enrich_timesheet_grid(result)
+    return result
+
+
+def get_timesheet_approval(user: dict[str, Any], *, month: str) -> dict[str, Any]:
+    first, _ = _month(month)
+    with engine.connect() as conn:
+        unit, name, _ = _binding(conn, user)
+        grid = _grid_row(conn, unit, first, "timesheet")
+        if grid is None:
+            return {"month": month, "unit_id": unit, "unit_name": name,
+                    "status": "draft", "versions": []}
+        rows = conn.execute(text("""
+            SELECT v.version_id,v.version_number,v.status,v.grid_revision,v.sent_at,
+                   COALESCE(e.full_name,u.login,'') AS sender_name
+            FROM public.timesheet_versions v
+            LEFT JOIN public.users u ON u.user_id=v.sent_by
+            LEFT JOIN public.employees e ON e.employee_id=u.employee_id
+            WHERE v.grid_id=:grid_id
+            ORDER BY v.version_number DESC
+        """), {"grid_id": int(grid["grid_id"])}).mappings().all()
+        versions = [{"version_id": int(row["version_id"]),
+                     "version_number": int(row["version_number"]),
+                     "status": row["status"], "grid_revision": int(row["grid_revision"]),
+                     "sent_at": row["sent_at"], "sender_name": row["sender_name"],
+                     "reviews": []} for row in rows]
+        if versions:
+            by_id = {version["version_id"]: version for version in versions}
+            tasks = conn.execute(text("""
+                SELECT t.task_id,t.version_id,t.reviewer_role,t.status,t.opened_at,
+                       t.decided_at,t.reason,COALESCE(e.full_name,u.login,'') AS reviewer_name
+                FROM public.timesheet_review_tasks t
+                LEFT JOIN public.users u ON u.user_id=t.reviewer_user_id
+                LEFT JOIN public.employees e ON e.employee_id=u.employee_id
+                WHERE t.version_id=ANY(CAST(:ids AS bigint[]))
+                ORDER BY t.version_id,t.task_id
+            """), {"ids": list(by_id)}).mappings().all()
+            for row in tasks:
+                by_id[int(row["version_id"])]["reviews"].append({
+                    "task_id": int(row["task_id"]), "reviewer_role": row["reviewer_role"],
+                    "reviewer_name": row["reviewer_name"], "status": row["status"],
+                    "opened_at": row["opened_at"], "decided_at": row["decided_at"],
+                    "reason": row["reason"]})
+    return {"month": month, "unit_id": unit, "unit_name": name,
+            "status": versions[0]["status"] if versions else "draft", "versions": versions}
 
 
 def save_manual_cell(user: dict[str, Any], *, kind: str, month: str, employee_id: int,
@@ -164,8 +410,8 @@ def save_manual_cell(user: dict[str, Any], *, kind: str, month: str, employee_id
     if not first <= work_date <= last:
         raise HTTPException(422, "Дата вне выбранного месяца.")
     shift = (shift_code or "").strip() or None
-    absence = (absence_code or "").strip().upper() or None
-    allowed_absence = {"О", "ОТ", "Б", "А", "К", "ДО", "Н", "ПР"}
+    absence = normalize_absence_input(absence_code)
+    allowed_absence = {"О", "ОТ", "Б", "А", "К", "ДО", "Д", "Ә", "Ә/Р", "ОБС", "Н", "ПР"}
     if shift_start_at is not None or shift_end_at is not None:
         if kind != "schedule" or shift_start_at is None or shift_end_at is None \
                 or shift_start_at.tzinfo is not None or shift_end_at.tzinfo is not None \
@@ -198,6 +444,19 @@ def save_manual_cell(user: dict[str, Any], *, kind: str, month: str, employee_id
                   "shift_code": shift, "hours": hours, "night_hours": night_hours,
                   "absence_code": absence, "shift_start_at": shift_start_at,
                   "shift_end_at": shift_end_at, "actor": actor}
+        prior = conn.execute(text("""
+            SELECT shift_code,hours,night_hours,absence_code,shift_start_at,shift_end_at,source_event_id
+            FROM public.cabinet_grid_cells
+            WHERE grid_id=:grid_id AND employee_id=:employee_id AND work_date=:work_date
+        """), params).mappings().first()
+        values = {key: params[key] for key in ("shift_code", "hours", "night_hours", "absence_code",
+                                               "shift_start_at", "shift_end_at")}
+        if prior is None and all(value is None for value in values.values()):
+            return {"revision": expected_revision}
+        if prior is not None and prior["source_event_id"] is None and all(
+            prior[key] == value for key, value in values.items()
+        ):
+            return {"revision": expected_revision}
         if shift is None and hours is None and absence is None:
             conn.execute(text("""
                 DELETE FROM public.cabinet_grid_cells
@@ -221,6 +480,13 @@ def save_manual_cell(user: dict[str, Any], *, kind: str, month: str, employee_id
             UPDATE public.cabinet_month_grids SET revision=revision+1,updated_by=:actor,updated_at=now()
             WHERE grid_id=:grid_id
         """), {"grid_id": grid_id, "actor": actor})
+        if kind == "schedule":
+            conn.execute(text("""
+                UPDATE public.cabinet_schedule_day_approvals
+                SET approved=false,grid_revision=:revision,updated_by=:actor,updated_at=now()
+                WHERE grid_id=:grid_id AND work_date=:work_date AND approved=true
+            """), {"grid_id": grid_id, "work_date": work_date,
+                   "revision": expected_revision + 1, "actor": actor})
         revision = expected_revision + 1
     return {"revision": revision}
 
@@ -230,6 +496,7 @@ def _selected_events(conn, unit: int, first: date, last: date, event_ids: list[i
         raise HTTPException(422, "Выберите от 1 до 50 разных событий.")
     rows = conn.execute(text("""
         SELECT ev.event_id,ev.employee_id,e.full_name AS employee_name,ev.event_type,
+          ev.metadata->>'absence_code' AS metadata_code,
           ev.effective_date,poi.item_type_code,
           COALESCE(poi.period_start,NULLIF(ev.metadata->>'leave_start','')::date,
                    NULLIF(ev.metadata->>'period_start','')::date) AS period_start,
@@ -271,35 +538,42 @@ def _preview_tx(conn, unit: int, first: date, last: date, event_ids: list[int], 
             SELECT event_id FROM public.cabinet_grid_applied_events WHERE grid_id=:grid_id
         """), {"grid_id": grid_id}).scalars().all())
     events = []
+    excluded = excluded_for_month(conn, unit, first)
     for row in _selected_events(conn, unit, first, last, event_ids):
         event_id, employee_id = int(row["event_id"]), int(row["employee_id"])
         kind = str(row["event_type"])
+        absence_code = event_absence_code(kind, row["metadata_code"])
         changes = []
         note = "Событие учтено без автоматического изменения фактических часов."
-        if kind == "ANNUAL_LEAVE" and row["period_start"] is not None:
+        if absence_code and row["period_start"] is not None and row["period_end"] is not None:
             start = max(first, row["period_start"])
             end = min(last, row["period_end"] or last)
             day = start
             while day <= end:
                 before = cells.get((employee_id, day))
-                unchanged = bool(before and before["hours"] == 0 and before["absence_code"] == "ОТ")
+                unchanged = bool(before and before["hours"] == 0 and before["absence_code"] == absence_code)
                 occupied = bool(before and (before["hours"] is not None or before["absence_code"] or before["shift_code"]))
                 changes.append({"key": f"{event_id}:{employee_id}:{day.isoformat()}",
                                 "employee_id": employee_id, "date": day.isoformat(),
-                                "before": before, "after": {"hours": 0, "absence_code": "ОТ"},
+                                "before": before, "after": {"hours": 0, "absence_code": absence_code},
                                 "conflict": occupied and not unchanged,
                                 "unchanged": unchanged})
                 day += timedelta(days=1)
-            note = "Трудовой отпуск: проставить ОТ и 0 часов только за дни выбранного месяца."
+            note = "Подтверждённый период отсутствия: проставить код и 0 рабочих часов за все его даты в выбранном месяце."
         elif kind in {"RATE_CHANGE", "TRANSFER"}:
             note = "Изменение ставки или перевод не определяет фактически отработанные часы."
+        is_excluded = employee_id in excluded
+        if is_excluded:
+            changes = []
+            note = "Исключён из пилотного табеля: " + excluded[employee_id]
         events.append({"event_id": event_id, "employee_id": employee_id,
                        "employee_name": row["employee_name"], "event_type": kind,
                        "event_label": get_event_label(kind),
                        "effective_date": row["effective_date"].isoformat(),
                        "period_start": row["period_start"].isoformat() if row["period_start"] else None,
                        "period_end": row["period_end"].isoformat() if row["period_end"] else None,
-                       "already_applied": event_id in applied, "note": note, "changes": changes})
+                       "already_applied": event_id in applied, "note": note,
+                       "excluded": is_excluded, "changes": changes})
     return events
 
 
@@ -309,8 +583,10 @@ def preview_timesheet_events(user: dict[str, Any], *, month: str, event_ids: lis
         unit, name, _ = _binding(conn, user)
         grid = _grid_row(conn, unit, first, "timesheet")
         events = _preview_tx(conn, unit, first, last, event_ids, grid)
+        excluded_saved_cells = saved_excluded_cells(conn, unit, first)
     return {"month": month, "unit_id": unit, "unit_name": name,
-            "revision": int(grid["revision"]) if grid else 0, "events": events}
+            "revision": int(grid["revision"]) if grid else 0, "events": events,
+            "excluded_saved_cells": excluded_saved_cells}
 
 
 def apply_timesheet_events(user: dict[str, Any], *, month: str, event_ids: list[int],
@@ -327,8 +603,11 @@ def apply_timesheet_events(user: dict[str, Any], *, month: str, event_ids: list[
         events = _preview_tx(conn, unit, first, last, event_ids, grid)
         grid_id = int(grid["grid_id"])
         written = kept = 0
-        applied_ids, prior_ids = [], []
+        applied_ids, prior_ids, excluded_ids = [], [], []
         for event in events:
+            if event["excluded"]:
+                excluded_ids.append(event["event_id"])
+                continue
             if event["already_applied"]:
                 prior_ids.append(event["event_id"])
                 continue
@@ -344,15 +623,15 @@ def apply_timesheet_events(user: dict[str, Any], *, month: str, event_ids: list[
                 conn.execute(text("""
                     INSERT INTO public.cabinet_grid_cells
                       (grid_id,employee_id,work_date,hours,absence_code,entry_source,source_event_id,updated_by)
-                    VALUES (:grid_id,:employee_id,:work_date,0,'ОТ','HR_EVENT',:event_id,:actor)
+                    VALUES (:grid_id,:employee_id,:work_date,0,:absence_code,'HR_EVENT',:event_id,:actor)
                     ON CONFLICT (grid_id,employee_id,work_date) DO UPDATE SET
-                      shift_code=NULL,hours=0,night_hours=NULL,absence_code='ОТ',
+                      shift_code=NULL,hours=0,night_hours=NULL,absence_code=EXCLUDED.absence_code,
                       shift_start_at=NULL,shift_end_at=NULL,entry_source='HR_EVENT',
                       source_event_id=EXCLUDED.source_event_id,
                       updated_by=EXCLUDED.updated_by,updated_at=now()
                 """), {"grid_id": grid_id, "employee_id": change["employee_id"],
                         "work_date": date.fromisoformat(change["date"]),
-                        "event_id": event["event_id"], "actor": actor})
+                        "event_id": event["event_id"], "absence_code": change["after"]["absence_code"], "actor": actor})
                 written += 1
             conn.execute(text("""
                 INSERT INTO public.cabinet_grid_applied_events(grid_id,event_id,choices,applied_by)
@@ -370,13 +649,79 @@ def apply_timesheet_events(user: dict[str, Any], *, month: str, event_ids: list[
             """), {"grid_id": grid_id, "actor": actor})
             revision += 1
     return {"revision": revision, "applied_event_ids": applied_ids,
-            "already_applied_event_ids": prior_ids, "written_cells": written,
+            "already_applied_event_ids": prior_ids,
+            "excluded_event_ids": excluded_ids, "written_cells": written,
             "kept_cells": kept}
 
 
 def _schedule_preview_tx(conn, unit: int, first: date, previous_grid, schedule_grid, timesheet_grid):
+    from app.services.test_surg1_sep2026_secondary_timesheet import (
+        enabled as secondary_enabled, assignments as secondary_assignments,
+        cells as secondary_cells,
+    )
+    pilot = secondary_enabled(conn, unit, first)
+    pilot_assignments = secondary_assignments(conn) if pilot else []
+    pilot_ids = {int(row["assignment_id"]) for row in pilot_assignments}
     previous_cells = _cells(conn, int(previous_grid["grid_id"]) if previous_grid else None)
     schedule_cells = _cells(conn, int(schedule_grid["grid_id"]) if schedule_grid else None)
+    removed_assignments: set[int] = set()
+    if schedule_grid and conn.execute(text("SELECT current_database()")).scalar_one() == "corpsite_hire_accept_20261120_test":
+        removed_rows = conn.execute(text("""
+            SELECT r.assignment_id,r.employee_id,COALESCE(pa.is_primary,true) AS is_primary
+            FROM public.cabinet_schedule_roster_rows r
+            LEFT JOIN public.person_assignments pa ON pa.assignment_id=r.assignment_id
+            WHERE r.grid_id=:grid AND r.removed=true
+        """), {"grid": int(schedule_grid["grid_id"])}).mappings().all()
+        removed_assignments = {int(row["assignment_id"]) for row in removed_rows
+                               if row["assignment_id"] is not None}
+        removed_primary_employees = {int(row["employee_id"]) for row in removed_rows
+                                     if row["is_primary"] and row["employee_id"] is not None}
+        schedule_cells = {key: value for key, value in schedule_cells.items()
+                          if key[0] not in removed_primary_employees}
+    # Assignment-specific cells override the employee/day legacy projection.
+    # Multiple actual assignments are combined only at the timesheet boundary.
+    for target, grid in ((previous_cells, previous_grid), (schedule_cells, schedule_grid)):
+        if not grid:
+            continue
+        assignment_rows = conn.execute(text("""
+            SELECT c.assignment_id,c.employee_id,c.work_date,c.shift_code,c.hours,c.night_hours,c.absence_code,
+                   c.shift_start_at,c.shift_end_at,pa.is_primary
+            FROM public.cabinet_schedule_assignment_cells c
+            JOIN public.person_assignments pa ON pa.assignment_id=c.assignment_id
+            WHERE c.grid_id=:grid
+            ORDER BY c.employee_id,c.work_date,pa.is_primary DESC,c.assignment_id
+        """), {"grid": int(grid["grid_id"])}).mappings().all()
+        for row in assignment_rows:
+            if int(row["assignment_id"]) in pilot_ids:
+                continue
+            if grid is schedule_grid and int(row["assignment_id"]) in removed_assignments:
+                continue
+            key = (int(row["employee_id"]), row["work_date"])
+            if key not in target or (target[key].get("_assignment_source") is not True and row["is_primary"]):
+                target[key] = {"employee_id": key[0], "date": key[1].isoformat(),
+                               "shift_code": row["shift_code"],
+                               "hours": float(row["hours"]) if row["hours"] is not None else None,
+                               "night_hours": float(row["night_hours"]) if row["night_hours"] is not None else None,
+                               "absence_code": row["absence_code"],
+                               "shift_start_at": row["shift_start_at"].isoformat(timespec="minutes") if row["shift_start_at"] else None,
+                               "shift_end_at": row["shift_end_at"].isoformat(timespec="minutes") if row["shift_end_at"] else None,
+                               "_assignment_source": True}
+                continue
+            prior = target[key]
+            prior["_assignment_source"] = True
+            if prior["hours"] is not None and row["hours"] is not None and not any(
+                (prior["shift_code"], row["shift_code"], prior["absence_code"], row["absence_code"],
+                 prior["shift_start_at"], row["shift_start_at"])):
+                total = round(prior["hours"] + float(row["hours"]), 2)
+                night = (round(float(prior["night_hours"]) + float(row["night_hours"]), 2)
+                         if prior["night_hours"] is not None and row["night_hours"] is not None else None)
+                if total > 24 or (night is not None and night > total):
+                    raise HTTPException(422, "Сумма часов назначений за день превышает 24.")
+                prior["hours"], prior["night_hours"] = total, night
+            elif prior["absence_code"] and prior["absence_code"] == row["absence_code"]:
+                pass  # Same absence in two assignments is one employee absence.
+            else:
+                raise HTTPException(422, "Несовместимые клетки нескольких назначений на одну дату.")
     timesheet_cells = _cells(conn, int(timesheet_grid["grid_id"]) if timesheet_grid else None)
     _, last = _month(first.strftime("%Y-%m"))
     names = {row["employee_id"]: row["employee_name"] for row in
@@ -427,6 +772,36 @@ def _schedule_preview_tx(conn, unit: int, first: date, previous_grid, schedule_g
                         "date": work_date.isoformat(), "before": before, "after": after,
                         "source_times": planned["source_times"],
                         "conflict": occupied and not unchanged, "unchanged": unchanged})
+    if pilot and schedule_grid:
+        existing = secondary_cells(conn, int(timesheet_grid["grid_id"]) if timesheet_grid else None)
+        by_id = {int(row["assignment_id"]): row for row in pilot_assignments}
+        rows = conn.execute(text("""
+            SELECT assignment_id,employee_id,work_date,shift_code,hours,night_hours,absence_code
+            FROM public.cabinet_schedule_assignment_cells
+            WHERE grid_id=:grid AND assignment_id=ANY(:ids)
+            ORDER BY assignment_id,work_date
+        """), {"grid": int(schedule_grid["grid_id"]), "ids": list(pilot_ids) or [-1]}).mappings().all()
+        for row in rows:
+            aid, work_date = int(row["assignment_id"]), row["work_date"]
+            if not first <= work_date <= last:
+                continue
+            assignment = by_id[aid]
+            before = existing.get((aid, work_date))
+            after = {key: float(row[key]) if row[key] is not None else None
+                     for key in ("hours", "night_hours")}
+            after.update({key: row[key] for key in ("shift_code", "absence_code")})
+            unchanged = bool(before and all(before[key] == after[key] for key in after))
+            occupied = bool(before and any(before[key] is not None for key in after))
+            changes.append({
+                "key": f"a:{aid}:{work_date.isoformat()}", "assignment_id": aid,
+                "employee_id": int(row["employee_id"]),
+                "employee_name": assignment["employee_name"],
+                "position_name": assignment["position_name"],
+                "rate": float(assignment["rate"]),
+                "date": work_date.isoformat(), "before": before, "after": after,
+                "source_times": None, "conflict": occupied and not unchanged,
+                "unchanged": unchanged,
+            })
     return changes
 
 
@@ -439,11 +814,39 @@ def preview_schedule_transfer(user: dict[str, Any], *, month: str) -> dict[str, 
         schedule_grid = _grid_row(conn, unit, first, "schedule")
         timesheet_grid = _grid_row(conn, unit, first, "timesheet")
         changes = _schedule_preview_tx(conn, unit, first, previous_grid, schedule_grid, timesheet_grid)
+        approved = {row["work_date"].isoformat() for row in conn.execute(text("""
+            SELECT work_date FROM public.cabinet_schedule_day_approvals
+            WHERE grid_id=:grid AND approved=true
+        """), {"grid": int(schedule_grid["grid_id"])}).mappings()} if schedule_grid else set()
+        changes = [change for change in changes if change["date"] in approved]
+        excluded_saved_cells = saved_excluded_cells(conn, unit, first)
+        roster_conflicts = []
+        if schedule_grid and timesheet_grid and conn.execute(text("SELECT current_database()")).scalar_one() == "corpsite_hire_accept_20261120_test":
+            rows = conn.execute(text("""
+                SELECT DISTINCT r.employee_id,e.full_name AS employee_name,c.work_date,
+                       c.hours,c.absence_code
+                FROM public.cabinet_schedule_roster_rows r
+                JOIN public.employees e ON e.employee_id=r.employee_id
+                JOIN public.cabinet_grid_cells c ON c.employee_id=r.employee_id
+                  AND c.grid_id=:timesheet
+                WHERE r.grid_id=:schedule AND r.removed=true
+                ORDER BY e.full_name,c.work_date
+            """), {"schedule": int(schedule_grid["grid_id"]),
+                   "timesheet": int(timesheet_grid["grid_id"])}).mappings().all()
+            planned_keys = {change["key"] for change in changes}
+            roster_conflicts = [{"employee_id": int(row["employee_id"]),
+                                 "employee_name": row["employee_name"],
+                                 "date": row["work_date"].isoformat(),
+                                 "hours": float(row["hours"]) if row["hours"] is not None else None,
+                                 "absence_code": row["absence_code"]}
+                                for row in rows if f"{row['employee_id']}:{row['work_date'].isoformat()}" not in planned_keys]
     return {"month": month, "unit_id": unit, "unit_name": name,
             "schedule_revision": int(schedule_grid["revision"]) if schedule_grid else 0,
             "previous_schedule_revision": int(previous_grid["revision"]) if previous_grid else 0,
             "timesheet_revision": int(timesheet_grid["revision"]) if timesheet_grid else 0,
-            "changes": changes}
+            "changes": changes, "approved_dates": sorted(approved),
+            "excluded_saved_cells": excluded_saved_cells,
+            "roster_conflicts": roster_conflicts}
 
 
 def apply_schedule_transfer(user: dict[str, Any], *, month: str, selected_keys: list[str],
@@ -467,6 +870,11 @@ def apply_schedule_transfer(user: dict[str, Any], *, month: str, selected_keys: 
                 or int(timesheet_grid["revision"]) != timesheet_revision:
             raise HTTPException(409, "График или табель изменился. Откройте предварительный просмотр заново.")
         changes = _schedule_preview_tx(conn, unit, first, previous_grid, schedule_grid, timesheet_grid)
+        approved = {row["work_date"].isoformat() for row in conn.execute(text("""
+            SELECT work_date FROM public.cabinet_schedule_day_approvals
+            WHERE grid_id=:grid AND approved=true
+        """), {"grid": int(schedule_grid["grid_id"])}).mappings()} if schedule_grid else set()
+        changes = [change for change in changes if change["date"] in approved]
         by_key = {row["key"]: row for row in changes}
         if not set(selected_keys).issubset(by_key):
             raise HTTPException(422, "Выбрана смена вне текущего графика.")
@@ -482,6 +890,24 @@ def apply_schedule_transfer(user: dict[str, Any], *, month: str, selected_keys: 
                 kept += 1
                 continue
             after = row["after"]
+            if row.get("assignment_id") is not None:
+                conn.execute(text("""
+                    INSERT INTO public.cabinet_timesheet_assignment_cells
+                      (grid_id,assignment_id,employee_id,work_date,shift_code,hours,
+                       night_hours,absence_code,updated_by)
+                    VALUES (:grid,:assignment,:employee,:day,:shift,:hours,:night,:absence,:actor)
+                    ON CONFLICT (grid_id,assignment_id,work_date) DO UPDATE SET
+                      shift_code=EXCLUDED.shift_code,hours=EXCLUDED.hours,
+                      night_hours=EXCLUDED.night_hours,absence_code=EXCLUDED.absence_code,
+                      updated_by=EXCLUDED.updated_by,updated_at=now()
+                """), {"grid": int(timesheet_grid["grid_id"]),
+                       "assignment": row["assignment_id"],
+                       "employee": row["employee_id"], "day": date.fromisoformat(row["date"]),
+                       "shift": after["shift_code"], "hours": after["hours"],
+                       "night": after["night_hours"], "absence": after["absence_code"],
+                       "actor": actor})
+                written += 1
+                continue
             conn.execute(text("""
                 INSERT INTO public.cabinet_grid_cells
                   (grid_id,employee_id,work_date,shift_code,hours,night_hours,absence_code,entry_source,updated_by)

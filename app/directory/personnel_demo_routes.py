@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
@@ -21,22 +22,41 @@ from app.directory.rbac import (
 )
 from app.services.directory_service import list_personnel_events as svc_list_personnel_events
 from app.services.cabinet_personnel_summary_service import build_cabinet_personnel_summary
-from app.services.personnel_applications_feed_service import list_personnel_applications, cabinet_linked_order, cabinet_applications_access
-from app.services.cabinet_month_grid_service import (
-    apply_schedule_transfer, apply_timesheet_events, get_month_grid,
-    preview_schedule_transfer, preview_timesheet_events, save_manual_cell,
+from app.services.personnel_applications_feed_service import (
+    list_personnel_applications, cabinet_linked_order, cabinet_applications_access,
 )
 from app.services.timesheet_approval_service import (
-    decide_review, my_review_tasks, preview_submission, review_card,
-    submit_timesheet, timesheet_state,
+    decide_review, my_review_tasks, preview_submission, review_card, submit_timesheet,
 )
-from app.services.timesheet_excel_export_service import XLSX_MIME, export_timesheet_xlsx
+from app.services.cabinet_month_grid_service import (
+    apply_schedule_transfer, apply_timesheet_events, get_month_grid, get_timesheet_approval,
+    preview_schedule_transfer, preview_timesheet_events, save_manual_cell,
+)
+from app.services.cabinet_timesheet_export_service import export_timesheet_xlsx_with_filename
 from app.services.test_surg1_timesheet_reconciliation_service import (
     confirm_night_hours as confirm_surg1_night_hours,
     delete_night_confirmation as delete_surg1_night_confirmation,
     export_reference_csv as export_surg1_reference_csv,
     get_reference_timesheet as get_surg1_reference_timesheet,
     is_available as surg1_reference_available,
+)
+from app.services.test_surg1_aug2026_schedule_service import (
+    get_schedule as get_test_surg1_aug2026_schedule,
+    export_schedule_xlsx as export_test_surg1_aug2026_schedule_xlsx,
+)
+from app.services.test_surg1_aug2026_source_import_service import (
+    preview_source_absences, apply_source_absences,
+)
+from app.services.cabinet_schedule_view_service import (
+    get_schedule_view, export_schedule_view_xlsx,
+)
+from app.services.cabinet_schedule_roster_service import (
+    preview_roster, refresh_roster, preview_add_roster_row, add_roster_row,
+    preview_remove_row, remove_roster_row,
+)
+from app.services.cabinet_schedule_draft_service import (
+    preview_draft, apply_draft, get_day_approvals, set_day_approval, approve_all_days,
+    save_assignment_cell,
 )
 
 from .common import as_http500, call_service
@@ -82,6 +102,66 @@ def cabinet_personnel_applications_availability(
 def cabinet_personnel_order_detail(order_id: int,
                                    user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     return cabinet_linked_order(user, order_id)
+
+
+@router.get("/cabinet-schedule-view")
+def cabinet_schedule_view(
+    month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    return get_schedule_view(user, month)
+
+
+@router.get("/cabinet-schedule-view/export.xlsx")
+def cabinet_schedule_view_export(
+    month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    language: str = Query(default="ru", pattern="^(ru|kk)$"),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Response:
+    return Response(content=export_schedule_view_xlsx(user, month, language),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="cabinet-schedule.xlsx"'})
+
+
+@router.get("/test-surg1-aug2026-schedule")
+def test_surg1_aug2026_schedule(
+    month: str = Query(default="2026-08", pattern=r"^2026-(08|09)$"),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    return get_test_surg1_aug2026_schedule(user, month)
+
+
+@router.get("/test-surg1-aug2026-schedule/source-preview")
+def test_surg1_aug2026_source_preview(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return preview_source_absences(user)
+
+
+class Surg1SourceApplyIn(BaseModel):
+    expected_revision: int = Field(ge=0)
+
+
+@router.post("/test-surg1-aug2026-schedule/source-apply")
+def test_surg1_aug2026_source_apply(body: Surg1SourceApplyIn,
+                                   user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return apply_source_absences(user, body.expected_revision)
+
+
+@router.get("/test-surg1-aug2026-schedule/availability")
+def test_surg1_aug2026_schedule_availability(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, bool]:
+    from app.services.test_surg1_timesheet_reconciliation_service import is_available
+    return {"available": is_available(user)}
+
+
+@router.get("/test-surg1-aug2026-schedule/export.xlsx")
+def test_surg1_aug2026_schedule_export(
+    language: str = Query(default="ru", pattern="^(ru|kk)$"),
+    month: str = Query(default="2026-08", pattern=r"^2026-(08|09)$"),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Response:
+    content = export_test_surg1_aug2026_schedule_xlsx(user, language, month)
+    return Response(content=content,
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="surg1-aug2026-schedule-TEST.xlsx"'})
 
 
 class Surg1NightConfirmationIn(BaseModel):
@@ -181,12 +261,6 @@ class CabinetScheduleApplyIn(CabinetScheduleTransferIn):
     choices: dict[str, str] = Field(default_factory=dict)
 
 
-@router.get("/cabinet-grids/{kind}")
-def get_cabinet_grid(kind: str, month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
-                     user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
-    return get_month_grid(user, kind=kind, month=month)
-
-
 class TimesheetSendIn(BaseModel):
     month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     expected_revision: int = Field(ge=0)
@@ -197,23 +271,156 @@ class TimesheetDecisionIn(BaseModel):
     reason: str | None = None
 
 
-@router.get("/cabinet-timesheet/export")
-def get_cabinet_timesheet_excel(
+class CabinetScheduleDraftIn(BaseModel):
+    month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    unit_id: int | None = None
+
+
+class CabinetScheduleDraftApplyIn(CabinetScheduleDraftIn):
+    expected_revision: int = Field(ge=0)
+    previous_revision: int = Field(ge=0)
+
+
+class CabinetScheduleDayApprovalIn(CabinetScheduleDraftIn):
+    work_date: date
+    approved: bool
+    expected_revision: int = Field(ge=0)
+
+
+class CabinetScheduleApproveAllIn(CabinetScheduleDraftIn):
+    expected_revision: int = Field(ge=0)
+    expected_pending_count: int = Field(ge=0, le=31)
+    approved: bool = True
+
+
+class CabinetScheduleAssignmentCellIn(CabinetScheduleDraftIn):
+    assignment_id: int = Field(ge=1)
+    work_date: date
+    expected_revision: int = Field(ge=0)
+    shift_code: str | None = None
+    hours: Decimal | None = None
+    night_hours: Decimal | None = None
+    absence_code: str | None = None
+    shift_start_at: datetime | None = None
+    shift_end_at: datetime | None = None
+
+
+class CabinetScheduleRosterMutationIn(BaseModel):
+    month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    expected_revision: int = Field(ge=0)
+
+
+class CabinetScheduleRosterAddIn(CabinetScheduleRosterMutationIn):
+    employee_id: int | None = Field(default=None, ge=1)
+    assignment_id: int | None = Field(default=None, ge=1)
+    position_id: int | None = Field(default=None, ge=1)
+    rate: Decimal | None = Field(default=None, gt=0, le=2)
+    start_date: date | None = None
+    draft_name: str | None = Field(default=None, max_length=200)
+
+
+class CabinetScheduleRosterRemoveIn(CabinetScheduleRosterMutationIn):
+    row_key: str = Field(min_length=3, max_length=80)
+
+
+@router.get("/cabinet-schedule/roster-preview")
+def cabinet_schedule_roster_preview(
     month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
-    language: str = Query(default="ru", pattern=r"^(ru|kk)$"),
     user: Dict[str, Any] = Depends(get_current_user),
-) -> Response:
-    content, filename = export_timesheet_xlsx(user, month, language)
-    return Response(content=content, media_type=XLSX_MIME, headers={
-        "Content-Disposition": f'attachment; filename="{filename}"',
-        "Cache-Control": "private, no-store",
-    })
+) -> Dict[str, Any]:
+    return preview_roster(user, month)
+
+
+@router.post("/cabinet-schedule/roster-refresh")
+def cabinet_schedule_roster_refresh(body: CabinetScheduleRosterMutationIn,
+                                    user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return refresh_roster(user, body.month, body.expected_revision)
+
+
+@router.post("/cabinet-schedule/roster-add")
+def cabinet_schedule_roster_add(body: CabinetScheduleRosterAddIn,
+                                user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return add_roster_row(user, body.month, body.expected_revision, body.employee_id,
+                          body.assignment_id, body.position_id, body.rate, body.start_date,
+                          body.draft_name)
+
+
+@router.post("/cabinet-schedule/roster-add-preview")
+def cabinet_schedule_roster_add_preview(body: CabinetScheduleRosterAddIn,
+                                        user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return preview_add_roster_row(user, body.month, body.employee_id,
+                                  body.assignment_id, body.position_id, body.rate,
+                                  body.start_date, body.draft_name)
+
+
+@router.get("/cabinet-schedule/roster-remove-preview")
+def cabinet_schedule_roster_remove_preview(
+    month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    row_key: str = Query(min_length=3, max_length=80),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    return preview_remove_row(user, month, row_key)
+
+
+@router.post("/cabinet-schedule/roster-remove")
+def cabinet_schedule_roster_remove(body: CabinetScheduleRosterRemoveIn,
+                                   user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return remove_roster_row(user, body.month, body.row_key, body.expected_revision)
+
+
+@router.post("/cabinet-schedule/draft-preview")
+def cabinet_schedule_draft_preview(body: CabinetScheduleDraftIn,
+                                   user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return preview_draft(user, body.month, body.unit_id)
+
+
+@router.post("/cabinet-schedule/draft-apply")
+def cabinet_schedule_draft_apply(body: CabinetScheduleDraftApplyIn,
+                                 user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return apply_draft(user, body.month, body.expected_revision, body.previous_revision, body.unit_id)
+
+
+@router.get("/cabinet-schedule/day-approvals")
+def cabinet_schedule_day_approvals(month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+                                   unit_id: int | None = None,
+                                   user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return get_day_approvals(user, month, unit_id)
+
+
+@router.put("/cabinet-schedule/day-approval")
+def cabinet_schedule_set_day_approval(body: CabinetScheduleDayApprovalIn,
+                                      user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return set_day_approval(user, body.month, body.work_date, body.approved,
+                            body.expected_revision, body.unit_id)
+
+
+@router.post("/cabinet-schedule/approve-all-days")
+def cabinet_schedule_approve_all_days(body: CabinetScheduleApproveAllIn,
+                                      user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return approve_all_days(user, body.month, body.expected_revision,
+                            body.expected_pending_count, body.unit_id, body.approved)
+
+
+@router.put("/cabinet-schedule/assignment-cell")
+def cabinet_schedule_save_assignment_cell(body: CabinetScheduleAssignmentCellIn,
+                                          user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return save_assignment_cell(user, body.month, body.assignment_id, body.work_date,
+                                body.expected_revision, hours=body.hours, night_hours=body.night_hours,
+                                shift_code=body.shift_code, absence_code=body.absence_code,
+                                shift_start_at=body.shift_start_at, shift_end_at=body.shift_end_at,
+                                requested_unit=body.unit_id)
+
+
+@router.get("/cabinet-grids/{kind}")
+def get_cabinet_grid(kind: str, month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+                     user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return get_month_grid(user, kind=kind, month=month)
 
 
 @router.get("/cabinet-timesheet/approval")
-def get_timesheet_approval(month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
-                           user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
-    return timesheet_state(user, month)
+def cabinet_timesheet_approval(month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+                               user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    return get_timesheet_approval(user, month=month)
 
 
 @router.get("/cabinet-timesheet/approval/preview")
@@ -243,6 +450,17 @@ def get_timesheet_review_card(task_id: int,
 def post_timesheet_review_decision(task_id: int, body: TimesheetDecisionIn,
                                    user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     return decide_review(user, task_id, body.decision, body.reason)
+
+
+@router.get("/cabinet-timesheet/export")
+def cabinet_timesheet_export(month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+                             language: str = Query(default="ru", pattern="^(ru|kk)$"),
+                             user: Dict[str, Any] = Depends(get_current_user)) -> Response:
+    content, filename = export_timesheet_xlsx_with_filename(user, month, language)
+    return Response(content=content,
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="timesheet-{month}.xlsx"; filename*=UTF-8\'\'{quote(filename)}'})
 
 
 @router.put("/cabinet-grids/{kind}/cell")

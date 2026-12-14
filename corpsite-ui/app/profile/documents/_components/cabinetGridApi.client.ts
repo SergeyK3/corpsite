@@ -6,6 +6,7 @@ import { resolveApiUrl } from "@/lib/apiBase";
 export type GridKind = "schedule" | "timesheet";
 export type GridCell = {
   employee_id: number;
+  assignment_id?: number | null;
   date: string;
   shift_code: string | null;
   hours: number | null;
@@ -16,6 +17,21 @@ export type GridCell = {
   source: "MANUAL" | "HR_EVENT";
   source_event_id: number | null;
 };
+export type SavedExcludedCell = { grid_id: number; kind: GridKind; employee_id: number; date: string; source: string; reason: string };
+export type GridDisplayRow = {
+  employee_id: number | null; employee_name: string; assignment_id?: number | null;
+  position_name?: string | null; position_group?: string; position_group_kk?: string;
+  source_row?: number | null; row_number?: number | null; block?: string;
+  row_key?: string; start_date?: string | null; end_date?: string | null;
+  is_draft?: boolean;
+  is_reference?: boolean; repeat_display_only?: boolean;
+  is_secondary_timesheet?: boolean;
+  days_display?: Array<string | number | null>; rate_raw?: string | null;
+  display_number?: number | null; short_name?: string; name_source?: string;
+  personnel_number?: string | null; rate_display?: number | string | null;
+  totals_display?: Record<string, number | null>;
+  basis_index?: string | null; status?: string; note?: string | null;
+};
 export type MonthGrid = {
   kind: GridKind;
   month: string;
@@ -25,10 +41,18 @@ export type MonthGrid = {
   calendar_year: number | null;
   available_calendar_year: number | null;
   included_holidays: string[];
+  working_weekend_dates: string[];
   calendar_message: string | null;
   days: string[];
-  employees: Array<{ employee_id: number; employee_name: string }>;
+  employees: Array<{ employee_id: number; employee_name: string; position_name?: string;
+    position_group?: string; position_group_kk?: string; assignment_id?: number | null }>;
+  display_rows?: GridDisplayRow[];
   cells: GridCell[];
+  assignment_cells?: GridCell[];
+  suppressed_absence_keys?: string[];
+  excluded_saved_cells: SavedExcludedCell[];
+  day_approvals?: Array<{ date: string; approved: boolean; grid_revision: number | null }>;
+  roster_edit_available?: boolean;
 };
 
 export function gridErrorMessage(reason: unknown): string {
@@ -61,6 +85,7 @@ export type PreviewEvent = {
   period_start: string | null;
   period_end: string | null;
   already_applied: boolean;
+  excluded: boolean;
   note: string;
   changes: PreviewChange[];
 };
@@ -70,11 +95,13 @@ export type TimesheetPreview = {
   unit_name: string;
   revision: number;
   events: PreviewEvent[];
+  excluded_saved_cells: SavedExcludedCell[];
 };
 export type TimesheetApplyResult = {
   revision: number;
   applied_event_ids: number[];
   already_applied_event_ids: number[];
+  excluded_event_ids: number[];
   written_cells: number;
   kept_cells: number;
 };
@@ -83,6 +110,9 @@ export type ScheduleTransferChange = {
   key: string;
   employee_id: number;
   employee_name: string;
+  assignment_id?: number;
+  position_name?: string;
+  rate?: number;
   date: string;
   before: GridCell | null;
   after: { shift_code: string | null; hours: number | null; night_hours: number | null; absence_code: string | null };
@@ -98,6 +128,10 @@ export type ScheduleTransferPreview = {
   previous_schedule_revision: number;
   timesheet_revision: number;
   changes: ScheduleTransferChange[];
+  approved_dates: string[];
+  excluded_saved_cells: SavedExcludedCell[];
+  roster_conflicts?: Array<{ employee_id: number; employee_name: string; date: string;
+    hours: number | null; absence_code: string | null }>;
 };
 export type ScheduleTransferResult = {
   revision: number;
@@ -176,8 +210,13 @@ export async function downloadTimesheetExcel(month: string, language: "ru" | "kk
     const error = await readJsonSafe(response);
     throw toApiError(response.status, error, { method: "GET", url: path });
   }
-  const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1]
-    ?? `timesheet-${month}.xlsx`;
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  let filename = disposition.match(/filename="([^"]+)"/)?.[1] ?? `timesheet-${month}.xlsx`;
+  if (encoded) {
+    try { filename = decodeURIComponent(encoded.replace(/^"|"$/g, "")); }
+    catch { /* Use the ASCII filename if the server header is malformed. */ }
+  }
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");
   link.href = url;

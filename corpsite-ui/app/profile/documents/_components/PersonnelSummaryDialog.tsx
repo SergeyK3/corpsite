@@ -76,10 +76,11 @@ export default function PersonnelSummaryDialog({ month, unitId, onClose, onAppli
             className="rounded bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">Применить выбранное к табелю</button></>}
         {preview && <section aria-label="Предварительный просмотр изменений" className="space-y-3 rounded border-2 border-blue-400 p-4">
           <h3 className="text-lg font-bold">Предварительный просмотр изменений</h3>
+          {preview.excluded_saved_cells.length > 0 && <section aria-label="Сохранённые строки исключённых сотрудников" className="rounded border border-amber-400 bg-amber-50 p-3 text-amber-950"><p className="font-semibold">Старые ячейки сохранятся, новые события к ним не применяются:</p><ul className="list-disc pl-5">{preview.excluded_saved_cells.map((cell) => <li key={`${cell.grid_id}:${cell.employee_id}:${cell.date}`}>ID {cell.employee_id} · {cell.kind === "schedule" ? "график" : "табель"} · {dateText(cell.date)} · {cell.reason}</li>)}</ul></section>}
           <p>Табель будет изменён только за {month}. Для заполненных вручную ячеек выберите действие.</p>
           {preview.events.map((event) => <div key={event.event_id} className="rounded border p-3">
             <p className="font-semibold">{event.employee_name} · {event.event_label} · {dateText(event.effective_date)}</p>
-            {event.already_applied ? <p>Это событие уже применено; повторных записей не будет.</p> :
+            {event.excluded ? <p>{event.note}</p> : event.already_applied ? <p>Это событие уже применено; повторных записей не будет.</p> :
               event.changes.length === 0 ? <p>{event.note || "Это событие не меняет фактические часы и отсутствия."}</p> :
               <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>
                 <th className="p-2">Сотрудник</th><th className="p-2">Дата</th><th className="p-2">До</th>
