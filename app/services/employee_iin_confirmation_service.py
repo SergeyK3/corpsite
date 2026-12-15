@@ -41,23 +41,47 @@ def confirm_employee_iin_tx(
         raise EmployeeIinConfirmationError("ORG_SCOPE_DENIED", "Сотрудник вне доступного подразделения.", 403)
     if employee["is_active"] is not True or employee["operational_status"] != "active":
         raise EmployeeIinConfirmationError("EMPLOYEE_INACTIVE", "Подтверждение доступно только действующему сотруднику.")
-    if employee["person_id"] is not None:
-        raise EmployeeIinConfirmationError("PERSON_ALREADY_LINKED", "Личная карточка уже связана с сотрудником.")
+    person_id = employee["person_id"]
+    person = None
+    if person_id is not None:
+        person = conn.execute(text("""
+            SELECT person_id, iin, person_status, merged_into_person_id
+            FROM public.persons WHERE person_id=:person_id FOR UPDATE
+        """), {"person_id": person_id}).mappings().one_or_none()
+        if person is None or person["person_status"] != "active" or person["merged_into_person_id"] is not None:
+            raise EmployeeIinConfirmationError("PERSON_LINK_INVALID", "Связанная личная карточка недоступна для подтверждения ИИН.")
+        if person["iin"] is not None and person["iin"] != iin:
+            raise EmployeeIinConfirmationError("PERSON_IIN_CONFLICT", "В личной карточке уже указан другой ИИН.")
 
     # The same Person resolver used by the active personal-card workflow must
     # approve a new card before an Employee can claim the identifier.
     try:
         lock_and_recheck_iin_tx(conn, iin=iin)
-        resolution = resolve_person_create_or_link_exact_iin_tx(
-            conn, iin=iin, target_employee_id=employee_id,
-        )
-        if resolution.decision != "P0_CREATE":
-            raise EmployeeIinConfirmationError(
-                "PERSON_IIN_EXISTS", "Для этого ИИН уже существует личная карточка. Требуется сверка личности."
+        if person is not None:
+            state = lock_and_recheck_iin_tx(conn, iin=iin)
+            if set(state.person_ids) - {int(person_id)}:
+                raise EmployeeIinConfirmationError("PERSON_IIN_EXISTS", "Для этого ИИН уже существует другая личная карточка.")
+            if set(state.active_identity_employee_ids) - {int(employee_id)}:
+                raise EmployeeIinConfirmationError("IIN_EMPLOYEE_CONFLICT", "ИИН уже закреплён за другим сотрудником.")
+        else:
+            resolution = resolve_person_create_or_link_exact_iin_tx(
+                conn, iin=iin, target_employee_id=employee_id,
             )
+            if resolution.decision != "P0_CREATE":
+                raise EmployeeIinConfirmationError(
+                    "PERSON_IIN_EXISTS", "Для этого ИИН уже существует личная карточка. Требуется сверка личности."
+                )
         identity_id, inserted = ensure_employee_iin_identity_tx(
             conn, employee_id=employee_id, iin=iin, created_by=actor_user_id
         )
+        person_updated = False
+        if person is not None and person["iin"] is None:
+            person_updated = conn.execute(text("""
+                UPDATE public.persons SET iin=:iin, updated_at=now()
+                WHERE person_id=:person_id AND iin IS NULL
+            """), {"iin": iin, "person_id": person_id}).rowcount == 1
+            if not person_updated:
+                raise EmployeeIinConfirmationError("PERSON_IIN_CONFLICT", "Личная карточка изменилась. Повторите проверку.")
     except IinWriterProtocolError as exc:
         messages = {
             "IIN_INVALID": ("Укажите подтверждённый ИИН из 12 цифр.", 422),
@@ -67,14 +91,17 @@ def confirm_employee_iin_tx(
         message, status = messages.get(exc.code, ("Не удалось подтвердить ИИН.", 409))
         raise EmployeeIinConfirmationError(exc.code, message, status) from None
 
-    if inserted:
+    if inserted or person_updated:
         conn.execute(text("""
             INSERT INTO public.audit_log(actor_user_id, entity, entity_id, action, after_data)
-            VALUES (:actor, 'employee_identities', :identity_id, 'employee_iin_confirmed',
+            VALUES (:actor, :entity, :entity_id, 'employee_iin_confirmed',
                     CAST(:after_data AS jsonb))
         """), {
             "actor": actor_user_id,
-            "identity_id": identity_id,
-            "after_data": json.dumps({"employee_id": employee_id, "identity_type": "IIN", "source": "hr_dossier"}),
+            "entity": "persons" if person is not None else "employee_identities",
+            "entity_id": int(person_id) if person is not None else identity_id,
+            "after_data": json.dumps({"employee_id": employee_id, "person_id": person_id,
+                                      "identity_type": "IIN", "source": "hr_dossier"}),
         })
-    return {"employee_id": employee_id, "confirmed": True, "already_confirmed": not inserted}
+    return {"employee_id": employee_id, "confirmed": True,
+            "already_confirmed": not inserted and not person_updated}

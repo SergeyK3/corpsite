@@ -84,3 +84,58 @@ def test_unlinked_person_iin_conflict_preserves_records_and_free_iin_succeeds():
             assert conn.execute(text("SELECT count(*) FROM public.persons WHERE iin=:iin"), {"iin": free_iin}).scalar_one() == 0
         finally:
             transaction.rollback()
+
+
+def test_linked_person_iin_confirm_conflict_and_replay():
+    """Synthetic records and a rollback keep TEST and other databases unchanged."""
+    with engine.connect() as conn:
+        transaction = conn.begin()
+        try:
+            actor = int(conn.execute(text("SELECT user_id FROM public.users ORDER BY user_id LIMIT 1")).scalar_one())
+            chosen: set[str] = set()
+            for _ in range(2):
+                chosen.add(_unused_iin(conn, chosen))
+            taken_iin, free_iin = sorted(chosen)
+            suffix = uuid4().hex[:12]
+            linked_person_id = int(conn.execute(text("""
+                INSERT INTO public.persons(full_name, match_key, person_status, source)
+                VALUES (:name, :key, 'active', 'manual') RETURNING person_id
+            """), {"name": f"Linked Person {suffix}", "key": f"linked-iin:{suffix}"}).scalar_one())
+            employee_id = int(conn.execute(text("""
+                INSERT INTO public.employees(full_name, person_id, is_active, operational_status)
+                VALUES (:name, :person_id, TRUE, 'active') RETURNING employee_id
+            """), {"name": f"Linked Person {suffix}", "person_id": linked_person_id}).scalar_one())
+            other_person_id = int(conn.execute(text("""
+                INSERT INTO public.persons(full_name, match_key, person_status, source, iin)
+                VALUES (:name, :key, 'active', 'manual', :iin) RETURNING person_id
+            """), {"name": f"Other Person {suffix}", "key": f"other-iin:{suffix}", "iin": taken_iin}).scalar_one())
+            before = _state(conn, employee_id, linked_person_id)
+            with pytest.raises(EmployeeIinConfirmationError) as failure:
+                confirm_employee_iin_tx(conn, employee_id=employee_id, iin=taken_iin, actor_user_id=actor)
+            assert failure.value.code == "PERSON_IIN_EXISTS"
+            assert _state(conn, employee_id, linked_person_id) == before
+            assert conn.execute(text("SELECT iin FROM public.persons WHERE person_id=:id"), {"id": other_person_id}).scalar_one() == taken_iin
+
+            result = confirm_employee_iin_tx(conn, employee_id=employee_id, iin=free_iin, actor_user_id=actor)
+            assert result == {"employee_id": employee_id, "confirmed": True, "already_confirmed": False}
+            after = _state(conn, employee_id, linked_person_id)
+            assert after[0]["person_id"] == linked_person_id
+            assert after[2]["iin"] == free_iin
+            assert [item["identity_value"] for item in after[1]] == [free_iin]
+            audits = conn.execute(text("""
+                SELECT entity, entity_id, after_data FROM public.audit_log
+                WHERE actor_user_id=:actor AND entity='persons' AND entity_id=:person_id
+                  AND action='employee_iin_confirmed'
+            """), {"actor": actor, "person_id": linked_person_id}).mappings().all()
+            assert len(audits) == 1
+            assert free_iin not in str(audits[0]["after_data"])
+
+            replay = confirm_employee_iin_tx(conn, employee_id=employee_id, iin=free_iin, actor_user_id=actor)
+            assert replay["already_confirmed"] is True
+            assert _state(conn, employee_id, linked_person_id) == after
+            assert conn.execute(text("""
+                SELECT count(*) FROM public.audit_log
+                WHERE entity='persons' AND entity_id=:id AND action='employee_iin_confirmed'
+            """), {"id": linked_person_id}).scalar_one() == 1
+        finally:
+            transaction.rollback()

@@ -51,6 +51,7 @@ import type { PprEmploymentBiographyRoute, PprMilitaryServiceRoute } from "../_l
 import { PprCardSection, ReviewCardSectionContext } from "./PprCardSection";
 import { PprCardSectionNav } from "./PprCardSectionNav";
 import PprCardGeneralSection from "./PprCardGeneralSection";
+import LinkedEmployeeIinConfirmation from "./LinkedEmployeeIinConfirmation";
 import PprGeneralQuickEdit, { type GeneralEditField } from "./PprGeneralQuickEdit";
 import PprCardContactsSection from "./PprCardContactsSection";
 import PprCardEducationSection from "./PprCardEducationSection";
@@ -680,6 +681,10 @@ export default function PprPersonalCardPageClient({
                 <MigrationStatusBlock cell={migrationCells.general} />
                 <PprCardGeneralSection ppr={selfMode ? { ...ppr, general: { ...ppr.general, iin: selfAssignment?.iin ?? ppr.general.iin } } : ppr}
                   onEdit={canEditGeneral ? setGeneralEditField : undefined} />
+                {!selfMode && resolvedPersonId != null && !ppr.general.iin &&
+                  (currentUser?.has_hr_enrollment_manager === true || currentUser?.is_privileged === true) &&
+                  Number(resolvedEmployeeId) > 0 ?
+                  <LinkedEmployeeIinConfirmation employeeId={Number(resolvedEmployeeId)} onSaved={() => void loadCard()} /> : null}
                 {canEditGeneral && resolvedPersonId != null ? <PprGeneralQuickEdit personId={resolvedPersonId}
                   general={ppr.general} editing={generalEditField} onClose={closeGeneralEdit}
                   onSaved={() => { void loadCard(); }} /> : null}
