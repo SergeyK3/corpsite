@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { apiFetchJson } from "@/lib/api";
+import type { AdminSystemStaffFilters } from "../../_components/AdminSystemStaffFilterBar";
 
 type Classification = "CONFIRMED_TECHNICAL" | "LEGACY_TECHNICAL_CANDIDATE";
 type Employee = { employee_id: number; order_snapshot?: { employee_name?: string; payload?: Record<string, unknown> }; current_personnel_data?: { status?: string; department?: string | null; position?: string | null } };
@@ -13,14 +14,15 @@ type ListResponse = { items: Order[]; page: number; page_size: number; total: nu
 const endpoint = "/directory/technical-personnel-order-cleanup";
 const label = (order: Order) => order.classification === "CONFIRMED_TECHNICAL" ? "Техническая запись" : "Техническая запись прежнего формата";
 
-export default function TechnicalPersonnelOrdersPanel() {
+const EMPTY_STAFF_FILTERS: AdminSystemStaffFilters = {};
+export default function TechnicalPersonnelOrdersPanel({ staffFilters = EMPTY_STAFF_FILTERS }: { staffFilters?: AdminSystemStaffFilters }) {
   const [query, setQuery] = useState(""); const [field, setField] = useState("q"); const [items, setItems] = useState<Order[]>([]); const [page, setPage] = useState(1); const [pageSize, setPageSize] = useState(25); const [total, setTotal] = useState(0);
   const [selectedIds, setSelectedIds] = useState<number[]>([]); const [preview, setPreview] = useState<Preview | null>(null); const [batch, setBatch] = useState<BatchPreview | null>(null); const [selected, setSelected] = useState<Order | null>(null); const [mode, setMode] = useState<"delete" | "confirm">("delete"); const [reason, setReason] = useState(""); const [confirmation, setConfirmation] = useState(""); const [message, setMessage] = useState("");
   const showError = (error: unknown) => setMessage(error instanceof Error ? error.message : "Не удалось выполнить операцию.");
-  async function load(nextPage = page) { setMessage(""); setSelectedIds([]); try { const params = new URLSearchParams({ page: String(nextPage), page_size: String(pageSize) }); if (query.trim()) params.set(field, query.trim()); const response = await apiFetchJson(`${endpoint}/search?${params}`) as ListResponse; setItems(Array.isArray(response.items) ? response.items : []); setPage(response.page || nextPage); setTotal(response.total || 0); } catch (error) { showError(error); } }
+  async function load(nextPage = page) { setMessage(""); setSelectedIds([]); try { const params = new URLSearchParams({ page: String(nextPage), page_size: String(pageSize) }); if (query.trim()) params.set(field, query.trim()); Object.entries(staffFilters).forEach(([key, value]) => { if (value) params.set(key, String(value)); }); const response = await apiFetchJson(`${endpoint}/search?${params}`) as ListResponse; setItems(Array.isArray(response.items) ? response.items : []); setPage(response.page || nextPage); setTotal(response.total || 0); } catch (error) { showError(error); } }
   useEffect(() => { void load(1); // initial listing never asks for dependency previews
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageSize]);
+  }, [pageSize, staffFilters]);
   async function inspect(order: Order, nextMode: "delete" | "confirm") { setMessage(""); setBatch(null); try { setSelected(order); setMode(nextMode); setPreview(await apiFetchJson(`${endpoint}/${order.order_id}/${nextMode === "confirm" ? "provenance-preview" : "preview"}`) as Preview); } catch (error) { showError(error); } }
   async function execute() { if (!selected || !reason.trim() || confirmation !== preview?.confirmation_phrase) { setMessage("Укажите причину и точную фразу подтверждения."); return; } try { const action = mode === "confirm" ? "confirm-provenance" : "execute"; const result = await apiFetchJson(`${endpoint}/${selected.order_id}/${action}`, { method: "POST", body: JSON.stringify({ reason, confirmation_phrase: confirmation }) }) as { status: string }; setMessage(`${mode === "confirm" ? "Происхождение подтверждено" : "Удаление завершено"}: ${result.status}`); await load(1); } catch (error) { showError(error); } }
   async function batchPreview() { if (!selectedIds.length || selectedIds.length > 25) { setMessage("Для batch-preview выберите от 1 до 25 приказов."); return; } setMessage(""); try { setPreview(null); setBatch(await apiFetchJson(`${endpoint}/batch-preview`, { method: "POST", body: JSON.stringify({ order_ids: selectedIds }) }) as BatchPreview); } catch (error) { showError(error); } }

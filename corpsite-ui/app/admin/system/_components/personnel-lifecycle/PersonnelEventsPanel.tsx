@@ -2,6 +2,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import type { AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 import {
   fetchPersonnelEvent,
@@ -16,7 +17,8 @@ import PersonnelEventDrawer from "./PersonnelEventDrawer";
 
 const PAGE_SIZE = 100;
 
-export default function PersonnelEventsPanel() {
+const EMPTY_STAFF_FILTERS: AdminSystemStaffFilters = {};
+export default function PersonnelEventsPanel({ staffFilters = EMPTY_STAFF_FILTERS }: { staffFilters?: AdminSystemStaffFilters }) {
   const [items, setItems] = useState<PersonnelEventSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -40,6 +42,7 @@ export default function PersonnelEventsPanel() {
     setError(null);
     try {
       const res = await fetchPersonnelEvents({
+        ...staffFilters,
         snapshot_id: filters.snapshot_id ? Number(filters.snapshot_id) : undefined,
         event_type: filters.event_type || undefined,
         status: filters.status || undefined,
@@ -59,7 +62,7 @@ export default function PersonnelEventsPanel() {
     } finally {
       setLoading(false);
     }
-  }, [filters, offset]);
+  }, [filters, offset, staffFilters]);
 
   useEffect(() => {
     void load();

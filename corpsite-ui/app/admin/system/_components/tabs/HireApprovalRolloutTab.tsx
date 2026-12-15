@@ -2,6 +2,8 @@
 
 import * as React from "react";
 import { apiFetchJson } from "@/lib/api";
+import { getOrgUnitsTree, type TreeNode } from "@/app/directory/org-units/_lib/api.client";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 type Mode = "paper" | "electronic";
 type Unit = { unit_id: number; unit_name: string; mode: Mode; unfinished_count: number; retained_prior_mode_count: number };
@@ -11,6 +13,8 @@ const label = (mode: Mode) => mode === "electronic" ? "Электронное с
 
 export default function HireApprovalRolloutTab() {
   const [items, setItems] = React.useState<Unit[]>([]);
+  const [staffFilters, setStaffFilters] = React.useState<AdminSystemStaffFilters>({});
+  const [groupUnitIds, setGroupUnitIds] = React.useState<Set<number> | null>(null);
   const [audit, setAudit] = React.useState<Audit[]>([]);
   const [reason, setReason] = React.useState("");
   const [selected, setSelected] = React.useState<number | null>(null);
@@ -21,6 +25,27 @@ export default function HireApprovalRolloutTab() {
     setItems(data.items); setAudit(data.audit);
   }, []);
   React.useEffect(() => { void refresh().catch(e => setError(String(e))); }, [refresh]);
+  React.useEffect(() => {
+    if (!staffFilters.org_group_id) { setGroupUnitIds(null); return; }
+    let live = true;
+    void getOrgUnitsTree({ org_group_id: staffFilters.org_group_id })
+      .then(tree => {
+        const ids = new Set<number>();
+        const visit = (nodes: TreeNode[]) => nodes.forEach(node => {
+          ids.add(Number(node.unit_id ?? node.id));
+          visit(node.children ?? []);
+        });
+        visit(tree.items ?? []);
+        if (live) setGroupUnitIds(ids);
+      })
+      .catch(() => { if (live) setGroupUnitIds(new Set()); });
+    return () => { live = false; };
+  }, [staffFilters.org_group_id]);
+  const displayed = items.filter(unit =>
+    (!staffFilters.org_group_id || groupUnitIds?.has(unit.unit_id)) &&
+    (!staffFilters.org_unit_id || unit.unit_id === staffFilters.org_unit_id)
+  );
+  const displayedNames = new Set(displayed.map(unit => unit.unit_name));
 
   async function change(unit: Unit, mode: Mode) {
     if (unit.mode === mode) return;
@@ -36,12 +61,13 @@ export default function HireApprovalRolloutTab() {
   }
 
   return <section className="space-y-4 text-sm">
+    <AdminSystemStaffFilterBar capabilities={{ group: true, unit: true, position: false, fio: false, reason: "Список содержит отделения без сотрудников: должность и ФИО неприменимы." }} onApply={setStaffFilters} />
     <h2 className="text-lg font-semibold">Внедрение электронного согласования</h2>
     <p>Настройка действует только для приёма на работу. Новые заявления сохраняют режим отделения на момент создания. Заявления без настройки используют бумажное согласование.</p>
     {error && <p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
     <div className="overflow-x-auto"><table className="w-full border-collapse text-left">
       <thead><tr className="border-b"><th className="p-2">Отделение</th><th className="p-2">Режим приёма</th><th className="p-2">Незавершённые заявления</th><th className="p-2">С прежним порядком</th><th className="p-2">Изменение</th></tr></thead>
-      <tbody>{items.map(unit => <tr key={unit.unit_id} className="border-b align-top">
+      <tbody>{displayed.map(unit => <tr key={unit.unit_id} className="border-b align-top">
         <td className="p-2">{unit.unit_name}</td><td className="p-2">{label(unit.mode)}</td>
         <td className="p-2">{unit.unfinished_count}</td><td className="p-2">{unit.retained_prior_mode_count}</td>
         <td className="p-2"><button type="button" className="underline" onClick={() => setSelected(unit.unit_id)}>Изменить</button>
@@ -54,7 +80,7 @@ export default function HireApprovalRolloutTab() {
       </tr>)}</tbody>
     </table></div>
     <details><summary className="cursor-pointer font-medium">История изменений режима</summary>
-      <ul className="mt-2 space-y-2">{audit.map(row => <li key={row.audit_id} className="border-b pb-2">
+      <ul className="mt-2 space-y-2">{audit.filter(row => displayedNames.has(row.unit_name)).map(row => <li key={row.audit_id} className="border-b pb-2">
         {row.unit_name}: {label(row.old_mode)} → {label(row.new_mode)} · {row.changed_by_name} · {new Date(row.changed_at).toLocaleString("ru-RU", {timeZone: "Asia/Qyzylorda"})} · {row.reason}
         {row.application_id && ` · заявление №${row.application_id}`}
       </li>)}</ul>

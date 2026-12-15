@@ -61,6 +61,7 @@ import {
 } from "../../_lib/visibilityTabLogic";
 import ErrorBanner, { InfoBanner, SuccessBanner } from "../shared/ErrorBanner";
 import TargetSearchField from "../shared/TargetSearchField";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 const SCOPE_TYPES = ["ORGANIZATION", "DEPARTMENT", "DEPARTMENT_GROUP"] as const;
 
@@ -101,6 +102,7 @@ function AssignmentTargetCell({
 
 export default function VisibilityTab() {
   const [allItems, setAllItems] = useState<PersonnelVisibilityAssignment[]>([]);
+  const [staffFilters, setStaffFilters] = useState<AdminSystemStaffFilters>({});
   const [total, setTotal] = useState(0);
   const [showRevoked, setShowRevoked] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -210,6 +212,7 @@ export default function VisibilityTab() {
       const res = await fetchPersonnelVisibilityAssignments({
         active_only: false,
         limit: 200,
+        ...staffFilters,
       });
       setAllItems(res.items);
       setTotal(res.total);
@@ -218,7 +221,7 @@ export default function VisibilityTab() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [staffFilters]);
 
   useEffect(() => {
     void load();
@@ -503,6 +506,7 @@ export default function VisibilityTab() {
 
   return (
     <div className="min-w-0 space-y-6">
+      <AdminSystemStaffFilterBar capabilities={{ group: true, unit: true, position: true, fio: true }} onApply={setStaffFilters} />
       <InfoBanner message="Видимость персонала (ADR-042 E1) открывает правый сайдбар и справочник без выдачи admin-функций. Роль отвечает за действия; visibility scope — за просмотр." />
 
       {error ? <ErrorBanner message={error} /> : null}

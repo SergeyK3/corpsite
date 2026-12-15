@@ -21,6 +21,7 @@ import {
 } from "../../_lib/adminSystemApi.client";
 import { formatDateTime } from "../../_lib/adminSystemLabels";
 import ErrorBanner, { SuccessBanner } from "../shared/ErrorBanner";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 function userStatusLabel(u: AdminUser): string {
   const parts: string[] = [];
@@ -63,6 +64,8 @@ export default function UsersTab() {
   const [roleOptions, setRoleOptions] = useState<PlatformRoleOption[]>([]);
   const [roleId, setRoleId] = useState("");
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const [listedUsers, setListedUsers] = useState<AdminUser[]>([]);
+  const [staffFilters, setStaffFilters] = useState<AdminSystemStaffFilters>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -83,13 +86,24 @@ export default function UsersTab() {
         if (page.length < 500) break;
       }
       setUsers(rows);
+      if (Object.values(staffFilters).some(Boolean)) {
+        const filtered: AdminUser[] = [];
+        for (let offset = 0; ; offset += 500) {
+          const page = await fetchAdminUsers({ limit: 500, offset, ...staffFilters });
+          filtered.push(...page);
+          if (page.length < 500) break;
+        }
+        setListedUsers(filtered);
+      } else {
+        setListedUsers(rows);
+      }
       setUsersLoaded(true);
     } catch (err) {
       setError(mapAdminSystemApiError(err, "Не удалось загрузить пользователей"));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [staffFilters]);
 
   useEffect(() => {
     void load();
@@ -140,15 +154,15 @@ export default function UsersTab() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return users;
-    return users.filter((u) => {
+    if (!q) return listedUsers;
+    return listedUsers.filter((u) => {
       const hay = [u.login, u.full_name, String(u.user_id), u.role_name]
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [users, search]);
+  }, [listedUsers, search]);
 
   async function runAction(
     userId: number,
@@ -221,6 +235,10 @@ export default function UsersTab() {
 
   return (
     <div className="space-y-4">
+      <AdminSystemStaffFilterBar
+        capabilities={{ group: true, unit: true, position: true, fio: true }}
+        onApply={setStaffFilters}
+      />
       <ErrorBanner message={error} />
       <SuccessBanner message={success} />
 

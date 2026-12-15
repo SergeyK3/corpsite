@@ -35,6 +35,7 @@ import {
 } from "@/lib/testPersonnelDeletion";
 import { canSeeTestPersonnelAdmin } from "@/lib/testPersonnelDeletionNav";
 import TestSystemIdentityDeletionPanel from "./TestSystemIdentityDeletionPanel";
+import type { AdminSystemStaffFilters } from "../../_components/AdminSystemStaffFilterBar";
 
 const BUTTON = "rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50";
 const SECONDARY_BUTTON = "rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-900";
@@ -85,13 +86,14 @@ function executionSnapshot(request: TestPersonnelRequest): TestPersonnelExecutio
   };
 }
 
-export default function TestPersonnelDataAdminClient() {
+export default function TestPersonnelDataAdminClient({ staffFilters = {} }: { staffFilters?: AdminSystemStaffFilters }) {
   const me = useCurrentUser();
   const allowed = canSeeTestPersonnelAdmin(me);
   const [mask, setMask] = useState("");
   const [previewMask, setPreviewMask] = useState("");
   const [preview, setPreview] = useState<TestPersonnelTarget[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  useEffect(() => { setSelected(new Set()); }, [staffFilters.fio]);
   const [reasonCode, setReasonCode] = useState<TestPersonnelReasonCode>("LEGACY_SYNTHETIC_TEST_DATA");
   const [requests, setRequests] = useState<TestPersonnelRequest[]>([]);
   const [detail, setDetail] = useState<TestPersonnelRequest | null>(null);
@@ -136,6 +138,9 @@ export default function TestPersonnelDataAdminClient() {
   const chosenTargets = useMemo(
     () => preview.filter((target) => selected.has(targetKey(target)) && !targetIsBlocked(target)),
     [preview, selected],
+  );
+  const displayedPreview = preview.filter(target =>
+    !staffFilters.fio || target.subject.toLocaleLowerCase("ru").includes(staffFilters.fio.toLocaleLowerCase("ru"))
   );
 
   if (!allowed) {
@@ -457,8 +462,8 @@ export default function TestPersonnelDataAdminClient() {
             {previewLoading ? "Поиск…" : "Найти"}
           </button>
         </form>
-        {preview.length ? (
-          <TargetManifest targets={preview} selectable selected={selected} onToggle={toggleTarget} />
+        {displayedPreview.length ? (
+          <TargetManifest targets={displayedPreview} selectable selected={selected} onToggle={toggleTarget} />
         ) : previewLoading ? (
           <p role="status" className="text-sm text-zinc-600">Поиск записей…</p>
         ) : previewComplete ? (

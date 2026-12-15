@@ -3,6 +3,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 import type { MeInfo } from "@/lib/types";
 
@@ -38,6 +39,7 @@ type PersonnelLifecycleClientProps = {
 
 export default function PersonnelLifecycleClient({ me }: PersonnelLifecycleClientProps) {
   const [activeTab, setActiveTab] = useState<MainTab>("overview");
+  const [staffFilters, setStaffFilters] = useState<AdminSystemStaffFilters>({});
   const [refreshToken, setRefreshToken] = useState(0);
 
   const hasHrGovernance = me?.has_hr_governance === true || me?.is_privileged === true;
@@ -61,13 +63,17 @@ export default function PersonnelLifecycleClient({ me }: PersonnelLifecycleClien
           Запуски HR-цикла, события персонала, исключения и effective canonical (ADR-043 Phase C4.2).
         </p>
       </header>
+      <AdminSystemStaffFilterBar key={activeTab} capabilities={activeTab === "events"
+        ? { group: true, unit: true, position: true, fio: true }
+        : { group: false, unit: false, position: false, fio: false, reason: "Этот список содержит запуски или ключи HR-проекции без надёжной связи с карточкой сотрудника." }}
+        onApply={setStaffFilters} />
 
       <nav className="flex flex-wrap gap-2" aria-label="Разделы жизненного цикла персонала">
         {TABS.map((tab) => (
           <button
             key={tab.id}
             type="button"
-            onClick={() => setActiveTab(tab.id)}
+            onClick={() => { setActiveTab(tab.id); setStaffFilters({}); }}
             className={tabButtonClass(activeTab === tab.id)}
             data-testid={`personnel-lifecycle-tab-${tab.id}`}
           >
@@ -89,7 +95,7 @@ export default function PersonnelLifecycleClient({ me }: PersonnelLifecycleClien
           </>
         ) : null}
         {activeTab === "runs" ? <LifecycleRunsTable refreshToken={refreshToken} /> : null}
-        {activeTab === "events" ? <PersonnelEventsPanel /> : null}
+        {activeTab === "events" ? <PersonnelEventsPanel key={JSON.stringify(staffFilters)} staffFilters={staffFilters} /> : null}
         {activeTab === "overrides" ? <OverridesPanel hasHrGovernance={hasHrGovernance} /> : null}
       </div>
     </div>

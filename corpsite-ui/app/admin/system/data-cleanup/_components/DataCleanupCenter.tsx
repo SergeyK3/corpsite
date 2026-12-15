@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import TestPersonnelDataAdminClient from "../../test-personnel-data/_components/TestPersonnelDataAdminClient";
 import TechnicalPersonnelOrdersPanel from "./TechnicalPersonnelOrdersPanel";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../../_components/AdminSystemStaffFilterBar";
 
 type CleanupCategory = "test" | "orders";
 
@@ -23,6 +24,7 @@ function categoryTabClass(active: boolean): string {
 
 export default function DataCleanupCenter() {
   const [category, setCategory] = useState<CleanupCategory>("test");
+  const [staffFilters, setStaffFilters] = useState<AdminSystemStaffFilters>({});
 
   return (
     <div className="space-y-4">
@@ -32,6 +34,10 @@ export default function DataCleanupCenter() {
           Единый центр с изолированными правилами удаления для каждой категории.
         </p>
       </header>
+      <AdminSystemStaffFilterBar key={category} capabilities={category === "orders"
+        ? { group: true, unit: true, position: true, fio: true }
+        : { group: false, unit: false, position: false, fio: true, reason: "Предпросмотр содержит претендентов без кадрового отделения и должности. Поиск по ФИО меняет только список на экране." }}
+        onApply={setStaffFilters} />
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Категории очистки данных">
         {CATEGORIES.map((item) => {
           const active = category === item.id;
@@ -41,7 +47,7 @@ export default function DataCleanupCenter() {
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setCategory(item.id)}
+              onClick={() => { setCategory(item.id); setStaffFilters({}); }}
               className={categoryTabClass(active)}
             >
               {item.label}
@@ -49,7 +55,7 @@ export default function DataCleanupCenter() {
           );
         })}
       </div>
-      {category === "test" ? <TestPersonnelDataAdminClient /> : <TechnicalPersonnelOrdersPanel />}
+      {category === "test" ? <TestPersonnelDataAdminClient staffFilters={staffFilters} /> : <TechnicalPersonnelOrdersPanel staffFilters={staffFilters} />}
     </div>
   );
 }

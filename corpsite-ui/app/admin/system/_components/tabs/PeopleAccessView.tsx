@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { fetchDepartmentGroups } from "@/lib/orgScope";
+import AdminSystemStaffFilterBar from "../AdminSystemStaffFilterBar";
 import { fetchAccessPeople, fetchAccessPerson, mapAdminSystemApiError, type AccessPersonAccount, type AccessPersonDetail, type AccessPersonRight, type AccessPeopleResponse, type AccessSource } from "../../_lib/adminSystemApi.client";
 
 const stamp = (value: string | null | undefined) => value
@@ -124,7 +124,6 @@ function UnlinkedAccounts({ accounts, showRevoked }: { accounts: AccessPersonAcc
 
 export default function PeopleAccessView() {
   const [people, setPeople] = useState<AccessPeopleResponse | null>(null);
-  const [groups, setGroups] = useState<Map<number, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [groupId, setGroupId] = useState("");
@@ -136,13 +135,9 @@ export default function PeopleAccessView() {
     let live = true;
     void fetchAccessPeople().then((data) => { if (live) setPeople(data); })
       .catch((err) => { if (live) setError(mapAdminSystemApiError(err, "Не удалось загрузить сотрудников")); });
-    void fetchDepartmentGroups().then((rows) => { if (live) setGroups(new Map(rows.map((row) => [row.group_id, row.group_name]))); }).catch(() => undefined);
     return () => { live = false; };
   }, []);
   const all = useMemo(() => people?.items ?? [], [people]);
-  const groupOptions = useMemo(() => Array.from(new Set(all.map((row) => row.org_group_id).filter((id): id is number => id != null))).sort((a, b) => a - b), [all]);
-  const units = useMemo(() => Array.from(new Map(all.filter((row) => !groupId || row.org_group_id === Number(groupId)).filter((row) => row.org_unit_id != null).map((row) => [row.org_unit_id, row.org_unit_name || `#${row.org_unit_id}`] as const)).entries()).sort((a, b) => a[1].localeCompare(b[1], "ru")), [all, groupId]);
-  const positions = useMemo(() => Array.from(new Map(all.filter((row) => (!groupId || row.org_group_id === Number(groupId)) && (!unitId || row.org_unit_id === Number(unitId))).filter((row) => row.position_id != null).map((row) => [row.position_id, row.position_name || `#${row.position_id}`] as const)).entries()).sort((a, b) => a[1].localeCompare(b[1], "ru")), [all, groupId, unitId]);
   const filtered = useMemo(() => all.filter((row) => {
     if (groupId && row.org_group_id !== Number(groupId)) return false;
     if (unitId && row.org_unit_id !== Number(unitId)) return false;
@@ -153,12 +148,16 @@ export default function PeopleAccessView() {
   const unlinked = (people?.unlinked_accounts ?? []).filter((account) => !query.trim() || `${account.login || ""} ${account.full_name || ""}`.toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru")));
   return <section className="space-y-4">
     <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-100">Просмотр выдач сотрудникам. Роль ADMIN и другие механизмы могут давать дополнительные допуски; перечень не является полным аудитом всех проверок приложения.</div>
-    <div className="grid gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700 sm:grid-cols-2 lg:grid-cols-5">
-      <label className="text-sm lg:col-span-2">Поиск по ФИО или логину<input value={query} onChange={(event) => { setQuery(event.target.value); setVisibleCount(80); }} className="mt-1 w-full rounded border px-3 py-2 dark:border-zinc-600 dark:bg-zinc-900" placeholder="Начните вводить…" /></label>
-      <label className="text-sm">Группа отделений<select value={groupId} onChange={(event) => { setGroupId(event.target.value); setUnitId(""); setPositionId(""); }} className="mt-1 w-full rounded border px-3 py-2 dark:border-zinc-600 dark:bg-zinc-900"><option value="">Все группы</option>{groupOptions.map((id) => <option key={id} value={id}>{groups.get(id) || `Группа ${id}`}</option>)}</select></label>
-      <label className="text-sm">Отделение<select value={unitId} onChange={(event) => { setUnitId(event.target.value); setPositionId(""); }} className="mt-1 w-full rounded border px-3 py-2 dark:border-zinc-600 dark:bg-zinc-900"><option value="">Все отделения</option>{units.map(([id, name]) => <option key={id} value={id ?? ""}>{name}</option>)}</select></label>
-      <label className="text-sm">Должность<select value={positionId} onChange={(event) => setPositionId(event.target.value)} className="mt-1 w-full rounded border px-3 py-2 dark:border-zinc-600 dark:bg-zinc-900"><option value="">Все должности</option>{positions.map(([id, name]) => <option key={id} value={id ?? ""}>{name}</option>)}</select></label>
-    </div>
+    <AdminSystemStaffFilterBar
+      capabilities={{ group: true, unit: true, position: true, fio: true }}
+      onApply={filters => {
+        setGroupId(filters.org_group_id ? String(filters.org_group_id) : "");
+        setUnitId(filters.org_unit_id ? String(filters.org_unit_id) : "");
+        setPositionId(filters.position_id ? String(filters.position_id) : "");
+        setQuery(filters.fio || "");
+        setVisibleCount(80);
+      }}
+    />
     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showRevoked} onChange={(event) => setShowRevoked(event.target.checked)} />Показать отозванные</label>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     {!people && !error && <p className="text-sm text-zinc-500">Загрузка сотрудников…</p>}
@@ -166,7 +165,7 @@ export default function PeopleAccessView() {
       <h3 className="font-semibold">Сотрудники ({filtered.length})</h3>
       <div className="space-y-2">{filtered.slice(0, visibleCount).map((row) => <EmployeeRow key={row.employee_id} row={row} showRevoked={showRevoked} />)}</div>
       {filtered.length > visibleCount && <button type="button" onClick={() => setVisibleCount((count) => count + 80)} className="rounded border px-3 py-2 text-sm dark:border-zinc-700">Показать ещё</button>}
-      {!groupId && !unitId && !positionId && <UnlinkedAccounts accounts={unlinked} showRevoked={showRevoked} />}
+      {!groupId && !unitId && !positionId && !query && <UnlinkedAccounts accounts={unlinked} showRevoked={showRevoked} />}
     </>}
   </section>;
 }

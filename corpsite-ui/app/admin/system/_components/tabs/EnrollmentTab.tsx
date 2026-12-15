@@ -18,6 +18,7 @@ import {
 } from "../../_lib/adminSystemApi.client";
 import { ENROLLMENT_APPLY_NOTICE, formatDateTime } from "../../_lib/adminSystemLabels";
 import ErrorBanner, { InfoBanner, SuccessBanner } from "../shared/ErrorBanner";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 const STATUSES = ["", "PENDING", "APPROVED", "REJECTED", "ENROLLED", "SUPERSEDED"];
 
@@ -25,6 +26,7 @@ export default function EnrollmentTab() {
   const [items, setItems] = useState<EnrollmentQueueItem[]>([]);
   const [total, setTotal] = useState(0);
   const [statusFilter, setStatusFilter] = useState("");
+  const [staffFilters, setStaffFilters] = useState<AdminSystemStaffFilters>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -42,6 +44,7 @@ export default function EnrollmentTab() {
       const res = await fetchEnrollmentQueue({
         queue_status: statusFilter || undefined,
         limit: 200,
+        ...staffFilters,
       });
       setItems(res.items);
       setTotal(res.total);
@@ -51,7 +54,7 @@ export default function EnrollmentTab() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, staffFilters]);
 
   useEffect(() => {
     void load();
@@ -182,6 +185,7 @@ export default function EnrollmentTab() {
 
   return (
     <div className="space-y-4">
+      <AdminSystemStaffFilterBar capabilities={{ group: true, unit: true, position: true, fio: true }} onApply={setStaffFilters} />
       <InfoBanner message={ENROLLMENT_APPLY_NOTICE} />
       <ErrorBanner message={error} />
       <SuccessBanner message={success} />

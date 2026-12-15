@@ -16,6 +16,7 @@ import {
 } from "../../_lib/userLinkageReviewApi.client";
 import { formatDateTime } from "../../_lib/adminSystemLabels";
 import ErrorBanner from "../shared/ErrorBanner";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 const PAGE_SIZE = 50;
 
@@ -74,6 +75,7 @@ export default function UserLinkageReviewTab() {
   const [summary, setSummary] = useState<UserLinkageReviewSummary>(EMPTY_SUMMARY);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
+  const [staffFilters, setStaffFilters] = useState<AdminSystemStaffFilters>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionBusyUserId, setActionBusyUserId] = useState<number | null>(null);
@@ -96,6 +98,7 @@ export default function UserLinkageReviewTab() {
         strategy: filters.strategy || undefined,
         decision_state: filters.decision_state || undefined,
         search: filters.search || undefined,
+        ...staffFilters,
         limit: PAGE_SIZE,
         offset,
       });
@@ -107,7 +110,7 @@ export default function UserLinkageReviewTab() {
     } finally {
       setLoading(false);
     }
-  }, [filters.classification, filters.decision_state, filters.search, filters.strategy, offset, reloadToken]);
+  }, [filters.classification, filters.decision_state, filters.search, filters.strategy, offset, reloadToken, staffFilters]);
 
   const loadAudit = useCallback(async () => {
     setAuditLoading(true);
@@ -168,6 +171,7 @@ export default function UserLinkageReviewTab() {
 
   return (
     <section className="space-y-4" data-testid="user-linkage-review-tab">
+      <AdminSystemStaffFilterBar capabilities={{ group: true, unit: true, position: true, fio: true }} onApply={next => { setStaffFilters(next); setOffset(0); }} />
       <div
         className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
         data-testid="user-linkage-review-warning"

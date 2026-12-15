@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { apiFetchJson } from "@/lib/api";
+import AdminSystemStaffFilterBar from "../AdminSystemStaffFilterBar";
 
 type DiagnosticTask = {
   id: number;
@@ -42,6 +43,7 @@ export default function MemoDiagnosticsTab() {
   const [form, setForm] = useState<Filters>(empty);
   const [filters, setFilters] = useState<Filters>(empty);
   const [offset, setOffset] = useState(0);
+  const [fio, setFio] = useState("");
   const [page, setPage] = useState<DiagnosticPage | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -54,6 +56,7 @@ export default function MemoDiagnosticsTab() {
         memo_number: filters.number ? Number(filters.number) : undefined,
         sender: filters.sender || undefined,
         recipient: filters.recipient || undefined,
+        fio: fio || undefined,
         limit: PAGE_SIZE,
         offset,
       },
@@ -61,7 +64,7 @@ export default function MemoDiagnosticsTab() {
       .catch(() => { if (live) setError("Не удалось загрузить диагностику записок."); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [filters, offset]);
+  }, [filters, offset, fio]);
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -71,6 +74,7 @@ export default function MemoDiagnosticsTab() {
   }
 
   return <section className="space-y-4" data-testid="memo-diagnostics">
+    <AdminSystemStaffFilterBar capabilities={{ group: false, unit: false, position: false, fio: true, reason: "Записи содержат снимки имён без надёжной связи с отделением и должностью. Поиск охватывает автора, получателя и исполнителей." }} onApply={next => { setFio(next.fio || ""); setOffset(0); }} />
     <div>
       <h2 className="text-xl font-semibold">Диагностика записок</h2>
       <p className="text-sm text-zinc-600 dark:text-zinc-400">Только реквизиты и состояние маршрута. Тексты и файлы здесь не открываются.</p>

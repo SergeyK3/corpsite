@@ -16,9 +16,11 @@ import {
 } from "../../_lib/adminSystemLabels";
 import ErrorBanner from "../shared/ErrorBanner";
 import AuditMetadataPanel from "../shared/AuditMetadataPanel";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 export default function AuditTab() {
   const [items, setItems] = useState<SecurityAuditEvent[]>([]);
+  const [staffFilters, setStaffFilters] = useState<AdminSystemStaffFilters>({});
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +48,7 @@ export default function AuditTab() {
         target_employee_id: filters.target_employee_id ? Number(filters.target_employee_id) : undefined,
         date_from: filters.date_from || undefined,
         date_to: filters.date_to || undefined,
+        ...staffFilters,
         limit: 100,
       });
       setItems(res.items);
@@ -55,7 +58,7 @@ export default function AuditTab() {
     } finally {
       setLoading(false);
     }
-  }, [filters]);
+  }, [filters, staffFilters]);
 
   useEffect(() => {
     void load();
@@ -63,6 +66,7 @@ export default function AuditTab() {
 
   return (
     <div className="space-y-4">
+      <AdminSystemStaffFilterBar capabilities={{ group: true, unit: true, position: true, fio: true }} onApply={setStaffFilters} />
       <ErrorBanner message={error} />
 
       <div className="grid gap-2 rounded-lg border border-zinc-200 p-4 sm:grid-cols-2 lg:grid-cols-3 dark:border-zinc-700">

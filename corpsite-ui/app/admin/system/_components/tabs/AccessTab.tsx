@@ -23,12 +23,14 @@ import ErrorBanner, { InfoBanner, SuccessBanner } from "../shared/ErrorBanner";
 import PersonnelUserTargetSearch from "../shared/PersonnelUserTargetSearch";
 import TargetSearchField from "../shared/TargetSearchField";
 import PeopleAccessView from "./PeopleAccessView";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 const TARGET_TYPES = ["USER", "EMPLOYEE", "PERSON", "ASSIGNMENT", "POSITION", "ORG_UNIT"];
 const SCOPE_TYPES = ["GLOBAL", "ORG_UNIT", "SELF"];
 
 export default function AccessTab() {
   const [view, setView] = useState<"people" | "journal">("people");
+  const [staffFilters, setStaffFilters] = useState<AdminSystemStaffFilters>({});
   const [grants, setGrants] = useState<AccessGrant[]>([]);
   const [roles, setRoles] = useState<AccessRoleRef[]>([]);
   const [guardMode, setGuardMode] = useState<GuardModeInfo | null>(null);
@@ -58,11 +60,11 @@ export default function AccessTab() {
     setLoading(true);
     setError(null);
     try {
-      const active = await fetchAccessGrants({ active_only: true, limit: 200 });
+      const active = await fetchAccessGrants({ active_only: true, limit: 200, ...staffFilters });
       let all = active.items;
       let count = active.total;
       if (showRevoked) {
-        const revoked = await fetchAccessGrants({ active_only: false, limit: 200 });
+        const revoked = await fetchAccessGrants({ active_only: false, limit: 200, ...staffFilters });
         all = revoked.items;
         count = revoked.total;
       }
@@ -73,7 +75,7 @@ export default function AccessTab() {
     } finally {
       setLoading(false);
     }
-  }, [showRevoked]);
+  }, [showRevoked, staffFilters]);
 
   useEffect(() => {
     void loadGrants();
@@ -150,6 +152,7 @@ export default function AccessTab() {
         <button type="button" onClick={() => setView("journal")} aria-current={view === "journal" ? "page" : undefined} className={`rounded-lg px-4 py-2 text-sm ${view === "journal" ? "bg-blue-600 text-white" : "border border-zinc-300 dark:border-zinc-700"}`}>Технический журнал выдач</button>
       </div>
       {view === "people" ? <PeopleAccessView /> : <>
+      <AdminSystemStaffFilterBar capabilities={{ group: true, unit: true, position: true, fio: true }} onApply={setStaffFilters} />
       <InfoBanner message={ENFORCEMENT_NOTICE} />
       {guardMode?.shadow_mode ? (
         <InfoBanner message="Режим проверки прав: shadow." />
