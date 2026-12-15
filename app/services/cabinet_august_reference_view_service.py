@@ -52,9 +52,7 @@ def with_august_reference_rows(user: dict[str, Any], month: str, unit_id: int,
               AND g.kind='schedule' AND r.removed=true AND r.assignment_id IS NOT NULL
         """), {"unit": unit_id}).scalars().all()) if kind == "schedule" else set()
 
-    from app.services.test_surg1_aug2026_schedule_service import SOURCE, get_schedule, _source_rows
-    if not SOURCE.is_file():
-        return None
+    from app.services.test_surg1_aug2026_schedule_service import get_schedule, _source_rows
     from app.services.schedule_absence_codes import absence_kind, normalize_absence_input
 
     pilot = get_schedule(user, month)

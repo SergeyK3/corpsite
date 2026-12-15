@@ -15,19 +15,12 @@ from app.services.cabinet_month_grid_service import (
 from app.services.cabinet_shift_math import full_shift_totals
 from app.services.schedule_absence_codes import normalize_absence_input
 from app.services.schedule_confirmed_absences import confirmed_periods
-from app.services.test_surg1_timesheet_reconciliation_service import _authorize
 
 PILOT_DATASET = "TEST-SURG1-AUG2026-SCHEDULE"
 
 
 def _scope(conn, user: dict[str, Any], requested_unit: int | None = None) -> tuple[int, str, int]:
-    if requested_unit is not None:
-        if requested_unit != 30:
-            raise HTTPException(403, "Пилотный доступ ограничен Хирургией 1 на TEST.")
-        _authorize(conn, user)
-        name = conn.execute(text("SELECT name FROM public.org_units WHERE unit_id=30")).scalar_one()
-        return 30, name, int(user["user_id"])
-    return _binding(conn, user)
+    return _binding(conn, user, requested_unit)
 
 
 def _assignments(conn, unit: int, first: date, last: date) -> list[dict[str, Any]]:
@@ -70,8 +63,8 @@ def _calendar_days(conn, first: date, last: date) -> list[date]:
 
 
 def _previous_sources(conn, unit: int, previous: date,
-                      assignments: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
-    grid = _grid_row(conn, unit, previous.replace(day=1), "schedule")
+                      assignments: list[dict[str, Any]], kind: str = "schedule") -> dict[int, dict[str, Any]]:
+    grid = _grid_row(conn, unit, previous.replace(day=1), kind)
     source = {}
     if grid:
         rows = conn.execute(text("""
@@ -80,14 +73,14 @@ def _previous_sources(conn, unit: int, previous: date,
             WHERE grid_id=:grid AND work_date=:last
         """), {"grid": int(grid["grid_id"]), "last": previous}).mappings().all()
         source.update({int(row["assignment_id"]): dict(row) for row in rows})
-    if unit == 30 and previous == date(2026, 8, 31):
+    if kind == "schedule" and unit == 30 and previous == date(2026, 8, 31):
         rows = conn.execute(text("""
             SELECT assignment_id,hours,absence_code FROM public.test_surg1_aug2026_schedule_cells
             WHERE dataset_key=:dataset AND work_date=:last
         """), {"dataset": PILOT_DATASET, "last": previous}).mappings().all()
         for row in rows:
             source.setdefault(int(row["assignment_id"]), dict(row))
-    if grid:
+    if grid and kind == "schedule":
         legacy = conn.execute(text("""
             SELECT employee_id,hours,absence_code,shift_code,night_hours,
                    shift_start_at,shift_end_at FROM public.cabinet_grid_cells
@@ -103,15 +96,19 @@ def _previous_sources(conn, unit: int, previous: date,
     return source
 
 
-def _preview(conn, unit: int, month: str) -> dict[str, Any]:
+def _preview(conn, unit: int, month: str, kind: str = "schedule") -> dict[str, Any]:
     first, last = _month(month)
     previous = first - timedelta(days=1)
-    current_grid = _grid_row(conn, unit, first, "schedule")
-    previous_grid = _grid_row(conn, unit, previous.replace(day=1), "schedule")
-    assignments = _assignments(conn, unit, first, last)
-    sources = _previous_sources(conn, unit, previous, assignments)
+    current_grid = _grid_row(conn, unit, first, kind)
+    previous_grid = _grid_row(conn, unit, previous.replace(day=1), kind)
+    if kind == "schedule_extra":
+        from app.services.cabinet_extra_schedule_service import extra_assignments
+        assignments = extra_assignments(conn, unit, first, last)
+    else:
+        assignments = _assignments(conn, unit, first, last)
+    sources = _previous_sources(conn, unit, previous, assignments, kind)
     ambiguous_legacy = set()
-    if previous_grid:
+    if previous_grid and kind == "schedule":
         previous_legacy = {int(row["employee_id"]) for row in conn.execute(text("""
             SELECT employee_id FROM public.cabinet_grid_cells
             WHERE grid_id=:grid AND work_date=:last
@@ -124,7 +121,7 @@ def _preview(conn, unit: int, month: str) -> dict[str, Any]:
     working_days = _calendar_days(conn, first, last)
     saved = _assignment_cells(conn, int(current_grid["grid_id"]) if current_grid else None)
     legacy = set()
-    if current_grid:
+    if current_grid and kind == "schedule":
         legacy = {(int(row["employee_id"]), row["work_date"]) for row in conn.execute(text("""
             SELECT employee_id,work_date FROM public.cabinet_grid_cells WHERE grid_id=:grid
         """), {"grid": int(current_grid["grid_id"])}).mappings()}
@@ -132,7 +129,7 @@ def _preview(conn, unit: int, month: str) -> dict[str, Any]:
     skipped = []
     source_rows = []
     period_codes: dict[tuple[int, date], tuple[str, int, date, date] | None] = {}
-    for period in confirmed_periods(conn, unit, first, last):
+    for period in (confirmed_periods(conn, unit, first, last) if kind == "schedule" else []):
         day = max(first, period["start"])
         while day <= min(last, period["end"]):
             key = (period["employee_id"], day)
@@ -227,28 +224,30 @@ def _preview(conn, unit: int, month: str) -> dict[str, Any]:
             "changes": changes, "skipped": skipped, "source_rows": source_rows}
 
 
-def preview_draft(user: dict[str, Any], month: str, requested_unit: int | None = None) -> dict[str, Any]:
+def preview_draft(user: dict[str, Any], month: str, requested_unit: int | None = None,
+                  kind: str = "schedule") -> dict[str, Any]:
     with engine.connect() as conn:
         unit, name, _ = _scope(conn, user, requested_unit)
-        return {**_preview(conn, unit, month), "unit_name": name}
+        return {**_preview(conn, unit, month, kind), "unit_name": name, "kind": kind}
 
 
 def apply_draft(user: dict[str, Any], month: str, expected_revision: int,
-                previous_revision: int, requested_unit: int | None = None) -> dict[str, Any]:
+                previous_revision: int, requested_unit: int | None = None,
+                kind: str = "schedule") -> dict[str, Any]:
     first, _ = _month(month)
     previous = (first - timedelta(days=1)).replace(day=1)
     with engine.begin() as conn:
         unit, _, actor = _scope(conn, user, requested_unit)
-        prior = _grid_row(conn, unit, previous, "schedule", lock=True)
+        prior = _grid_row(conn, unit, previous, kind, lock=True)
         if (int(prior["revision"]) if prior else 0) != previous_revision:
             raise HTTPException(409, "Исходный график изменился. Обновите предпросмотр.")
-        current = _grid_row(conn, unit, first, "schedule", lock=True)
+        current = _grid_row(conn, unit, first, kind, lock=True)
         if (int(current["revision"]) if current else 0) != expected_revision:
             raise HTTPException(409, "График изменился. Обновите предпросмотр.")
-        preview = _preview(conn, unit, month)
+        preview = _preview(conn, unit, month, kind)
         if not preview["changes"]:
             return {"revision": expected_revision, "written_cells": 0}
-        grid = _ensure_grid(conn, unit, first, "schedule", actor)
+        grid = _ensure_grid(conn, unit, first, kind, actor)
         written = 0
         for change in preview["changes"]:
             result = conn.execute(text("""
@@ -269,24 +268,16 @@ def apply_draft(user: dict[str, Any], month: str, expected_revision: int,
 
 
 def get_day_approvals(user: dict[str, Any], month: str,
-                      requested_unit: int | None = None) -> dict[str, Any]:
+                      requested_unit: int | None = None, kind: str = "schedule") -> dict[str, Any]:
     first, last = _month(month)
     with engine.connect() as conn:
         unit, name, _ = _scope(conn, user, requested_unit)
-        grid = _grid_row(conn, unit, first, "schedule")
-        rows = conn.execute(text("""
-            SELECT work_date,approved,grid_revision,updated_at
-            FROM public.cabinet_schedule_day_approvals WHERE grid_id=:grid
-        """), {"grid": int(grid["grid_id"])}).mappings().all() if grid else []
-    by_date = {row["work_date"]: row for row in rows}
+        grid = _grid_row(conn, unit, first, kind)
+        from app.services.cabinet_day_mode_service import day_modes
+        days = day_modes(conn, int(grid["grid_id"]) if grid else None, first, last)
     return {"month": month, "unit_id": unit, "unit_name": name,
             "revision": int(grid["revision"]) if grid else 0,
-            "days": [{"date": (first + timedelta(days=offset)).isoformat(),
-                      "approved": bool(by_date[first + timedelta(days=offset)]["approved"])
-                      if first + timedelta(days=offset) in by_date else False,
-                      "grid_revision": int(by_date[first + timedelta(days=offset)]["grid_revision"])
-                      if first + timedelta(days=offset) in by_date else None}
-                     for offset in range((last - first).days + 1)]}
+            "days": days}
 
 
 def set_day_approval(user: dict[str, Any], month: str, work_date: date,
@@ -301,21 +292,21 @@ def set_day_approval(user: dict[str, Any], month: str, work_date: date,
         if int(grid["revision"]) != expected_revision:
             raise HTTPException(409, "График изменился. Обновите страницу.")
         current = conn.execute(text("""
-            SELECT approved FROM public.cabinet_schedule_day_approvals
+            SELECT mode FROM public.cabinet_schedule_day_approvals
             WHERE grid_id=:grid AND work_date=:day FOR UPDATE
         """), {"grid": int(grid["grid_id"]), "day": work_date}).scalar_one_or_none()
-        if bool(current) == approved:
+        if (int(current) if current is not None else 0) == int(approved):
             return {"revision": expected_revision, "approved": approved}
         next_revision = expected_revision + 1
         conn.execute(text("""
             INSERT INTO public.cabinet_schedule_day_approvals
-              (grid_id,work_date,approved,grid_revision,updated_by)
-            VALUES (:grid,:day,:approved,:revision,:actor)
+              (grid_id,work_date,approved,mode,grid_revision,updated_by)
+            VALUES (:grid,:day,:approved,:mode,:revision,:actor)
             ON CONFLICT (grid_id,work_date) DO UPDATE SET
-              approved=EXCLUDED.approved,grid_revision=EXCLUDED.grid_revision,
+              approved=EXCLUDED.approved,mode=EXCLUDED.mode,grid_revision=EXCLUDED.grid_revision,
               updated_by=EXCLUDED.updated_by,updated_at=now()
         """), {"grid": int(grid["grid_id"]), "day": work_date,
-               "approved": approved, "revision": next_revision, "actor": actor})
+               "approved": approved, "mode": int(approved), "revision": next_revision, "actor": actor})
         conn.execute(text("""
             UPDATE public.cabinet_month_grids SET revision=:revision,updated_by=:actor,updated_at=now()
             WHERE grid_id=:grid
@@ -326,11 +317,11 @@ def set_day_approval(user: dict[str, Any], month: str, work_date: date,
 def approve_all_days(user: dict[str, Any], month: str, expected_revision: int,
                      expected_pending_count: int,
                      requested_unit: int | None = None,
-                     approved: bool = True) -> dict[str, Any]:
+                     approved: bool = True, kind: str = "schedule") -> dict[str, Any]:
     first, last = _month(month)
     with engine.begin() as conn:
         unit, name, actor = _scope(conn, user, requested_unit)
-        grid = _ensure_grid(conn, unit, first, "schedule", actor)
+        grid = _ensure_grid(conn, unit, first, kind, actor)
         grid_id = int(grid["grid_id"])
         revision = conn.execute(text("""
             SELECT revision FROM public.cabinet_month_grids
@@ -352,15 +343,16 @@ def approve_all_days(user: dict[str, Any], month: str, expected_revision: int,
         next_revision = expected_revision + 1
         conn.execute(text("""
             INSERT INTO public.cabinet_schedule_day_approvals
-              (grid_id,work_date,approved,grid_revision,updated_by)
-            SELECT :grid, day::date, :approved, :revision, :actor
+              (grid_id,work_date,approved,mode,grid_revision,updated_by)
+            SELECT :grid, day::date, :approved, :mode, :revision, :actor
             FROM generate_series(CAST(:first AS date),CAST(:last AS date),interval '1 day') AS day
             ON CONFLICT (grid_id,work_date) DO UPDATE SET
-              approved=EXCLUDED.approved,grid_revision=EXCLUDED.grid_revision,
+              approved=EXCLUDED.approved,mode=EXCLUDED.mode,grid_revision=EXCLUDED.grid_revision,
               updated_by=EXCLUDED.updated_by,updated_at=now()
             WHERE public.cabinet_schedule_day_approvals.approved IS DISTINCT FROM EXCLUDED.approved
         """), {"grid": grid_id, "first": first, "last": last,
-               "revision": next_revision, "actor": actor, "approved": approved})
+               "revision": next_revision, "actor": actor, "approved": approved,
+               "mode": int(approved)})
         conn.execute(text("""
             UPDATE public.cabinet_month_grids
             SET revision=:revision,updated_by=:actor,updated_at=now()
@@ -375,7 +367,8 @@ def save_assignment_cell(user: dict[str, Any], month: str, assignment_id: int,
                          hours: Decimal | None, night_hours: Decimal | None,
                          shift_code: str | None, absence_code: str | None,
                          shift_start_at: datetime | None, shift_end_at: datetime | None,
-                         requested_unit: int | None = None) -> dict[str, Any]:
+                         requested_unit: int | None = None,
+                         kind: str = "schedule") -> dict[str, Any]:
     first, last = _month(month)
     if not first <= work_date <= last:
         raise HTTPException(422, "Дата вне месяца.")
@@ -394,12 +387,17 @@ def save_assignment_cell(user: dict[str, Any], month: str, assignment_id: int,
         raise HTTPException(422, "Укажите часы, код смены или код отсутствия.")
     with engine.begin() as conn:
         unit, _, actor = _scope(conn, user, requested_unit)
-        matches = [row for row in _assignments(conn, unit, work_date, work_date)
+        if kind == "schedule_extra":
+            from app.services.cabinet_extra_schedule_service import extra_assignments
+            eligible = extra_assignments(conn, unit, work_date, work_date)
+        else:
+            eligible = _assignments(conn, unit, work_date, work_date)
+        matches = [row for row in eligible
                    if int(row["assignment_id"]) == assignment_id]
         if len(matches) != 1:
             raise HTTPException(403, "Назначение не действует в отделении на эту дату.")
         eid = int(matches[0]["employee_id"])
-        grid = _ensure_grid(conn, unit, first, "schedule", actor)
+        grid = _ensure_grid(conn, unit, first, kind, actor)
         if int(grid["revision"]) != expected_revision:
             raise HTTPException(409, "График изменился. Обновите страницу.")
         prior = _assignment_cells(conn, int(grid["grid_id"])).get((assignment_id, work_date))
@@ -432,7 +430,7 @@ def save_assignment_cell(user: dict[str, Any], month: str, assignment_id: int,
             """), params)
         next_revision = expected_revision + 1
         result = conn.execute(text("""
-            UPDATE public.cabinet_schedule_day_approvals SET approved=false,
+            UPDATE public.cabinet_schedule_day_approvals SET approved=false,mode=0,
               grid_revision=:revision,updated_by=:actor,updated_at=now()
             WHERE grid_id=:grid AND work_date=:day AND approved=true
         """), {"grid": int(grid["grid_id"]), "day": work_date,

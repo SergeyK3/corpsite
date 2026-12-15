@@ -6,8 +6,9 @@ import type { ScheduleViewEmployee } from "./scheduleGridViewApi.client";
 import { SCHEDULE_TOTALS, SCHEDULE_SHORT, SCHEDULE_EXPLANATIONS, SCHEDULE_HEADERS, type ScheduleLanguage } from "./scheduleLayout";
 import CalendarDayHeader, { CalendarDayLegend } from "./CalendarDayHeader";
 import { displayAbsenceCode } from "./absenceCodes";
+import DayModeControl from "./DayModeControl";
 
-export default function ScheduleGridTable({ grid, drafts, setDrafts, currentValue, save, busy, language, onToggleDay }: {
+export default function ScheduleGridTable({ grid, drafts, setDrafts, currentValue, save, busy, language, onSetDayMode }: {
   grid: MonthGrid;
   drafts: Record<string, string>;
   setDrafts: Dispatch<SetStateAction<Record<string, string>>>;
@@ -15,7 +16,7 @@ export default function ScheduleGridTable({ grid, drafts, setDrafts, currentValu
   save: (employeeId: number, day: string, assignmentId?: number | null) => Promise<void>;
   busy: boolean;
   language: ScheduleLanguage;
-  onToggleDay: (day: string, approved: boolean) => Promise<void>;
+  onSetDayMode: (day: string, mode: 0 | 1 | 2) => Promise<void>;
 }) {
   const employees = (grid.display_rows ?? grid.employees) as ScheduleViewEmployee[];
   return <div className="space-y-2"><CalendarDayLegend language={language} />
@@ -44,10 +45,10 @@ export default function ScheduleGridTable({ grid, drafts, setDrafts, currentValu
           data-source-row={employee.source_row ?? undefined} data-reference={employee.is_reference ? "true" : undefined}
           className="border-t">
         <td className="border-r p-2">{employee.row_number}</td>
-        <th scope="row" className="min-w-48 border-r bg-white p-2 text-left font-medium dark:bg-zinc-900">
-          {employee.employee_name}
+        <th scope="row" title={employee.employee_name} className="min-w-48 border-r bg-white p-2 text-left font-medium dark:bg-zinc-900">
+          {employee.short_name ?? employee.employee_name}
         </th>
-        <td className="border-r p-2">{employee.position_name ?? ""}</td>
+        <td className="border-r p-2">{(language === "kk" && employee.position_name_kk) || employee.position_name || ""}</td>
         <td className="border-r p-2">{employee.rate_raw ?? ""}</td>
         {grid.days.map((day) => {
           const key = `a:${employee.assignment_id ?? employee.employee_id}:${day}`;
@@ -77,12 +78,10 @@ export default function ScheduleGridTable({ grid, drafts, setDrafts, currentValu
       </tr></Fragment>)}</tbody>
       <tfoot><tr className="border-t bg-blue-950 font-semibold text-white">
         <td colSpan={4} className="p-2">{language === "ru" ? "День утверждён" : "Күн бекітілді"}</td>
-        {grid.days.map((day) => { const approved = grid.day_approvals?.find((item) => item.date === day)?.approved ?? false;
-          return <td key={day} className="p-1 text-center"><button type="button" disabled={busy}
-            aria-label={`${language === "ru" ? "День утверждён" : "Күн бекітілді"} ${day}`}
-            aria-pressed={approved} onClick={() => void onToggleDay(day, !approved)}
-            className={`w-7 rounded ${approved ? "bg-green-500 text-black" : "bg-zinc-600 text-white"}`}>{approved ? 1 : 0}</button></td>; })}
-        <td colSpan={11} className="p-2">{language === "ru" ? "0 — черновик; 1 — утверждено для всего подразделения" : "0 — жоба; 1 — барлық бөлімше үшін бекітілген"}</td>
+        {grid.days.map((day) => { const mode = grid.day_approvals?.find((item) => item.date === day)?.mode ?? 0;
+          return <td key={day} className="p-1 text-center"><DayModeControl day={day} mode={mode}
+            disabled={busy} language={language} onSelect={(value) => onSetDayMode(day, value)} /></td>; })}
+        <td colSpan={11} className="p-2">0 — открыт; 1 — утвердить текущий день; 2 — скопировать предыдущий рабочий день и утвердить</td>
       </tr></tfoot>
     </table>
   </div></div>;

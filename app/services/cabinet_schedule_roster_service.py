@@ -50,7 +50,8 @@ def _overrides(conn, grid_id: int | None) -> list[dict[str, Any]]:
     rows = conn.execute(text("""
         SELECT r.row_key,r.employee_id,COALESCE(e.full_name,r.draft_name) AS employee_name,
                r.draft_name,r.assignment_id,
-               r.position_id,COALESCE(r.position_name,pd.name,'') AS position_name,
+                r.position_id,COALESCE(r.position_name,pd.name,'') AS position_name,
+                pd.job_code,
                r.rate,r.start_date,r.end_date,r.is_draft,r.removed
         FROM public.cabinet_schedule_roster_rows r
         LEFT JOIN public.employees e ON e.employee_id=r.employee_id
@@ -104,7 +105,7 @@ def _reset_approvals(conn, grid_id: int, days: list[date], revision: int, actor:
         return []
     rows = conn.execute(text("""
         UPDATE public.cabinet_schedule_day_approvals
-        SET approved=false,grid_revision=:revision,updated_by=:actor,updated_at=now()
+        SET approved=false,mode=0,grid_revision=:revision,updated_by=:actor,updated_at=now()
         WHERE grid_id=:grid AND work_date=ANY(CAST(:days AS date[])) AND approved=true
         RETURNING work_date
     """), {"grid": grid_id, "days": days, "revision": revision, "actor": actor}).scalars().all()

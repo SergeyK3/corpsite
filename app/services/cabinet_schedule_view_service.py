@@ -10,11 +10,13 @@ from openpyxl import Workbook
 from sqlalchemy import text
 
 from app.db.engine import engine
-from app.services.cabinet_month_grid_service import get_month_grid, grouped_employee_rows
+from app.services.cabinet_month_grid_service import _grid_row, get_month_grid, grouped_employee_rows
 from app.services.cabinet_august_reference_view_service import order_schedule_display_rows, with_august_reference_rows
 from app.services.cabinet_schedule_draft_service import _assignment_cells, _calendar_days, _previous_sources, get_day_approvals
 from app.services.cabinet_schedule_roster_service import _overrides, TEST_DATABASE
 from app.services.pilot_timesheet_exclusions import excluded_for_month
+from app.services.cabinet_timesheet_totals_service import _short_name
+from app.services.cabinet_position_titles import confirmed_kazakh_titles
 from app.services.schedule_grid_layout import (
     TOTAL_KEYS, append_schedule_header, append_schedule_group_header, append_schedule_legend, append_schedule_row,
     calculate_totals, style_schedule_sheet,
@@ -33,8 +35,34 @@ def _display_cell(cell: dict[str, Any] | None) -> str | float | None:
     return cell.get("absence_code") or cell.get("shift_code")
 
 
-def get_schedule_view(user: dict[str, Any], month: str) -> dict[str, Any]:
-    grid = get_month_grid(user, kind="schedule", month=month)
+def _add_short_names(rows: list[dict[str, Any]]) -> None:
+    """Use the timesheet's card-first shortening for schedule rows."""
+    ids = sorted({int(row["employee_id"]) for row in rows if row.get("employee_id") is not None})
+    cards = {}
+    if ids:
+        with engine.connect() as conn:
+            cards = {int(card["employee_id"]): card for card in conn.execute(text("""
+                SELECT e.employee_id,p.last_name,p.first_name,p.middle_name
+                FROM public.employees e LEFT JOIN public.persons p ON p.person_id=e.person_id
+                WHERE e.employee_id = ANY(:ids)
+            """), {"ids": ids}).mappings()}
+    for row in rows:
+        card = cards.get(int(row["employee_id"])) if row.get("employee_id") is not None else None
+        row["short_name"] = _short_name(card.get("last_name") if card else None,
+                                        card.get("first_name") if card else None,
+                                        card.get("middle_name") if card else None,
+                                        row["employee_name"])
+
+
+def get_schedule_view(user: dict[str, Any], month: str, kind: str = "schedule",
+                      requested_unit: int | None = None) -> dict[str, Any]:
+    if kind not in ("schedule", "schedule_extra"):
+        raise ValueError("Unsupported schedule kind")
+    grid = get_month_grid(user, kind=kind, month=month, requested_unit=requested_unit)
+    with engine.connect() as conn:
+        test_center_main = (kind == "schedule" and month == "2026-08" and
+                            grid["unit_id"] == 100 and
+                            conn.execute(text("SELECT current_database()")).scalar_one() == TEST_DATABASE)
     first = date.fromisoformat(month + "-01")
     last = date.fromisoformat(grid["days"][-1])
     ids = [int(item["employee_id"]) for item in grid["employees"]]
@@ -48,9 +76,11 @@ def get_schedule_view(user: dict[str, Any], month: str) -> dict[str, Any]:
             records = conn.execute(text("""
                 SELECT e.employee_id,e.position_id AS card_position_id,e.employment_rate,
                        card_pos.name AS card_position_name,
+                       card_pos.job_code AS card_job_code,
                        pa.assignment_id,pa.position_id AS assignment_position_id,pa.rate,pa.is_primary,
                        pa.start_date AS assignment_start_date,pa.end_date AS assignment_end_date,
-                       pd.name AS assignment_position_name
+                       pd.name AS assignment_position_name,
+                       pd.job_code AS assignment_job_code
                 FROM public.employees e
                 LEFT JOIN public.position_directory card_pos ON card_pos.position_id=e.position_id
                 LEFT JOIN public.person_assignments pa ON pa.person_id=e.person_id
@@ -62,14 +92,18 @@ def get_schedule_view(user: dict[str, Any], month: str) -> dict[str, Any]:
             """), {"unit_id": grid["unit_id"], "first": first, "last": last, "ids": ids}).mappings().all()
             grid_row = conn.execute(text("""
                 SELECT grid_id FROM public.cabinet_month_grids
-                WHERE org_unit_id=:unit AND month_start=:month AND kind='schedule'
-            """), {"unit": grid["unit_id"], "month": first}).mappings().first()
+                WHERE org_unit_id=:unit AND month_start=:month AND kind=:kind
+            """), {"unit": grid["unit_id"], "month": first, "kind": kind}).mappings().first()
             saved = _assignment_cells(conn, int(grid_row["grid_id"]) if grid_row else None)
             working_days = _calendar_days(conn, first, last) if grid.get("available_calendar_year") else []
             baselines = _previous_sources(conn, grid["unit_id"], first - timedelta(days=1),
                                           [dict(record) for record in records if record["assignment_id"] is not None])
         for record in records:
             assignments[int(record["employee_id"])].append(dict(record))
+    if kind == "schedule_extra":
+        with engine.connect() as conn:
+            grid_row = _grid_row(conn, grid["unit_id"], first, kind)
+            saved = _assignment_cells(conn, int(grid_row["grid_id"]) if grid_row else None)
     legacy_cells = {(int(item["employee_id"]), item["date"]): item for item in grid["cells"]}
     holiday_set = set(grid.get("included_holidays") or []) if grid.get("available_calendar_year") else None
     employees = []
@@ -79,12 +113,15 @@ def get_schedule_view(user: dict[str, Any], month: str) -> dict[str, Any]:
         records = assignments.get(eid, [])
         active = [record for record in records if record["assignment_id"] is not None]
         active.sort(key=lambda record: (not bool(record.get("is_primary")), int(record["assignment_id"])))
+        if test_center_main:
+            active = [record for record in active if record.get("is_primary")]
         for record in active or [records[0] if records else {}]:
             aid = int(record["assignment_id"]) if record.get("assignment_id") else None
             item = dict(employee)
             item.update({"row_number": len(employees) + 1, "assignment_id": aid,
                          "position_id": int(record["assignment_position_id"]) if aid else record.get("card_position_id"),
                          "position_name": record["assignment_position_name"] if aid else record.get("card_position_name"),
+                          "job_code": record["assignment_job_code"] if aid else record.get("card_job_code"),
                          "rate_raw": str(record["rate"]) if aid and record.get("rate") is not None else None,
                          "basis_index": None, "row_key": f"a:{aid}" if aid else f"e:{eid}",
                          "start_date": record.get("assignment_start_date").isoformat() if record.get("assignment_start_date") else None,
@@ -136,6 +173,13 @@ def get_schedule_view(user: dict[str, Any], month: str) -> dict[str, Any]:
         row_cells = []
         for day_text in grid["days"]:
             fresh = saved.get((aid, date.fromisoformat(day_text))) if aid else None
+            if fresh and aid:
+                displayed_cells.append({"employee_id": eid, "assignment_id": aid, "date": day_text,
+                                        "shift_code": fresh["shift_code"], "absence_code": fresh["absence_code"],
+                                        "hours": float(fresh["hours"]) if fresh["hours"] is not None else None,
+                                        "night_hours": float(fresh["night_hours"]) if fresh["night_hours"] is not None else None,
+                                        "shift_start_at": fresh["shift_start_at"].isoformat() if fresh["shift_start_at"] else None,
+                                        "shift_end_at": fresh["shift_end_at"].isoformat() if fresh["shift_end_at"] else None})
             row_cells.append({"hours": float(fresh["hours"]) if fresh["hours"] is not None else None,
                               "night_hours": float(fresh["night_hours"]) if fresh["night_hours"] is not None else None,
                               "absence_code": fresh["absence_code"], "shift_code": fresh["shift_code"],
@@ -146,6 +190,7 @@ def get_schedule_view(user: dict[str, Any], month: str) -> dict[str, Any]:
             "employee_id": eid, "employee_name": override["employee_name"],
             "assignment_id": aid, "row_key": override["row_key"],
             "position_id": override["position_id"], "position_name": override["position_name"],
+            "job_code": override["job_code"],
             "rate_raw": str(override["rate"]) if override["rate"] is not None else None,
             "start_date": override["start_date"].isoformat() if override["start_date"] else None,
             "end_date": override["end_date"].isoformat() if override["end_date"] else None,
@@ -163,25 +208,39 @@ def get_schedule_view(user: dict[str, Any], month: str) -> dict[str, Any]:
                                       position_key="position_name", source_order_key="row_number")
     for index, employee in enumerate(employees, 1):
         employee["row_number"] = index
-    approval = get_day_approvals(user, month)
-    display_rows = with_august_reference_rows(user, month, grid["unit_id"], employees, kind="schedule")
+    approval = get_day_approvals(user, month, requested_unit=requested_unit, kind=kind)
+    display_rows = (with_august_reference_rows(user, month, grid["unit_id"], employees, kind="schedule")
+                    if kind == "schedule" else None)
     visible_rows = order_schedule_display_rows(display_rows if display_rows is not None else employees)
+    titles_kk = confirmed_kazakh_titles({int(row["position_id"]) for row in visible_rows
+                                         if row.get("position_id") is not None})
+    for row in visible_rows:
+        position_id = row.get("position_id")
+        row["position_name_kk"] = titles_kk.get(int(position_id)) if position_id is not None else None
+    _add_short_names(visible_rows)
     return {**grid, "employees": employees, "cells": displayed_cells,
             "display_rows": visible_rows,
             "suppressed_absence_keys": [],
             "day_approvals": approval["days"],
-            "roster_edit_available": roster_edit_available}
+            "roster_edit_available": roster_edit_available,
+            "exists": grid_row is not None}
 
 
-def export_schedule_view_xlsx(user: dict[str, Any], month: str, language: str = "ru") -> bytes:
-    view = get_schedule_view(user, month)
+def export_schedule_view_xlsx(user: dict[str, Any], month: str, language: str = "ru",
+                              kind: str = "schedule", requested_unit: int | None = None) -> bytes:
+    view = get_schedule_view(user, month, kind=kind, requested_unit=requested_unit)
     if language not in ("ru", "kk"):
         raise ValueError("Unsupported schedule language")
+    titles_kk = (confirmed_kazakh_titles({int(row["position_id"]) for row in view["display_rows"]
+                   if row.get("position_id") is not None}) if language == "kk" else {})
+
+    def title_for(row: dict[str, Any]) -> str:
+        return titles_kk.get(int(row["position_id"]), row["position_name"]) if row.get("position_id") is not None else row["position_name"]
     wb = Workbook()
     sheet = wb.active
     sheet.title = f"График {month}" if language == "ru" else f"Кесте {month}"
-    sheet.append([f"{view['unit_name']} — график за {month}" if language == "ru" else
-                  f"{view['unit_name']} — {month} айының жұмыс кестесі"])
+    sheet.append([f"{view['unit_name']} — {'дополнительный график' if kind == 'schedule_extra' else 'график'} за {month}" if language == "ru" else
+                  f"{view['unit_name']} — {month} айының {'қосымша ' if kind == 'schedule_extra' else ''}жұмыс кестесі"])
     append_schedule_header(sheet, len(view["days"]), language)
     previous_group = None
     previous_block = "Основной"
@@ -196,8 +255,8 @@ def export_schedule_view_xlsx(user: dict[str, Any], month: str, language: str = 
             append_schedule_group_header(sheet, group, len(view["days"]))
             previous_group = group
         append_schedule_row(sheet, {
-            "row_number": employee["row_number"], "employee_name": employee["employee_name"],
-            "position_name": employee["position_name"], "rate_raw": employee["rate_raw"],
+            "row_number": employee["row_number"], "employee_name": employee["short_name"],
+            "position_name": title_for(employee), "rate_raw": employee["rate_raw"],
             "days": employee["days_display"], "totals": employee["totals"],
             "basis_index": employee["basis_index"], "status": employee["status"],
             "note": employee["note"], "employee_id": employee["employee_id"],
@@ -210,8 +269,8 @@ def export_schedule_view_xlsx(user: dict[str, Any], month: str, language: str = 
                  ["№ жол", "Қызметкер", "Қызметкер ID", "Тағайындау ID", "Лауазым ID",
                   "Лауазым", "Мөлшерлеме / үлес", "Мәртебе", "Ескертпе", "Кесте нұсқасы", "Күнтізбе жылы"])
     for employee in view["display_rows"]:
-        check.append([employee["row_number"], employee["employee_name"], employee["employee_id"],
-                      employee["assignment_id"], employee["position_id"], employee["position_name"],
+        check.append([employee["row_number"], employee["short_name"], employee["employee_id"],
+                       employee["assignment_id"], employee["position_id"], title_for(employee),
                       employee["rate_raw"], employee["status"], employee["note"],
                       view["revision"], view.get("calendar_year")])
     check.freeze_panes = "C2"
