@@ -45,6 +45,7 @@ import type { EmployeesFilters } from "../_lib/query";
 
 type Dept = Department;
 type Pos = Position;
+type SearchStatus = { query: string; phase: "loading" | "found" | "empty" | "error"; count?: number };
 
 type Props = {
   pageTitle?: string;
@@ -241,6 +242,7 @@ export default function EmployeesPageClient(props: Props) {
   const [reconciliationExporting, setReconciliationExporting] = React.useState(false);
   const [exportMessage, setExportMessage] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState(qText);
+  const [searchStatus, setSearchStatus] = React.useState<SearchStatus | null>(null);
   const [error, setError] = React.useState<string | null>(
     props.initialError ? String(props.initialError) : null
   );
@@ -467,6 +469,11 @@ export default function EmployeesPageClient(props: Props) {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
+    const submittedQuery = qText.trim();
+    if (isStaffRoute) {
+      setSearchStatus(submittedQuery ? { query: submittedQuery, phase: "loading" } : null);
+      if (submittedQuery) setData({ items: [], total: 0 });
+    }
 
     try {
       const json = await getEmployees({
@@ -477,18 +484,21 @@ export default function EmployeesPageClient(props: Props) {
 
       if (seq !== loadSeqRef.current) return;
 
-      setData({
-        items: Array.isArray(json?.items) ? (json.items as EmployeeDTO[]) : [],
-        total: Number(json?.total ?? 0),
-      });
+      const items = Array.isArray(json?.items) ? (json.items as EmployeeDTO[]) : [];
+      const total = Number(json?.total ?? items.length);
+      setData({ items, total });
+      if (isStaffRoute && submittedQuery) {
+        setSearchStatus({ query: submittedQuery, phase: total > 0 ? "found" : "empty", count: total });
+      }
     } catch (e) {
       if (seq !== loadSeqRef.current) return;
       setError(mapApiErrorToMessage(e));
       setData({ items: [], total: 0 });
+      if (isStaffRoute && submittedQuery) setSearchStatus({ query: submittedQuery, phase: "error" });
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [employeeFilters, limitNum, offsetNum]);
+  }, [employeeFilters, limitNum, offsetNum, qText, isStaffRoute]);
 
   React.useEffect(() => {
     void loadItems();
@@ -505,7 +515,20 @@ export default function EmployeesPageClient(props: Props) {
   }, [deepLinkEmployeeId, isStaffRoute, router]);
 
   function applySearch() {
-    updateUrl({ q: search }, { resetOffset: true });
+    const submittedQuery = search.trim();
+    if (isStaffRoute) {
+      setSearchStatus(submittedQuery ? { query: submittedQuery, phase: "loading" } : null);
+      if (submittedQuery) {
+        setData({ items: [], total: 0 });
+        setLoading(true);
+      }
+    }
+    if (submittedQuery === qText.trim() && offsetNum === 0) {
+      void loadItems();
+    } else {
+      ++loadSeqRef.current;
+      updateUrl({ q: submittedQuery }, { resetOffset: true });
+    }
   }
 
   function handleOpenEmployee(id: string) {
@@ -817,8 +840,20 @@ export default function EmployeesPageClient(props: Props) {
             </div>
           </div>
 
+          {isStaffRoute && searchStatus ? (
+            <p role="status" aria-live="polite" data-testid="staff-search-status" className={`px-4 pt-3 text-sm ${searchStatus.phase === "error" ? "text-red-700 dark:text-red-300" : "text-zinc-700 dark:text-zinc-300"}`}>
+              {searchStatus.phase === "loading"
+                ? `Ищем сотрудников по запросу „${searchStatus.query}“…`
+                : searchStatus.phase === "found"
+                  ? `По запросу „${searchStatus.query}“ найдено сотрудников: ${searchStatus.count}`
+                  : searchStatus.phase === "empty"
+                    ? `По запросу „${searchStatus.query}“ сотрудники не найдены`
+                    : "Не удалось выполнить поиск. Повторите попытку"}
+            </p>
+          ) : null}
+
           <div className="px-4 py-3">
-            {!!error && (
+            {!!error && !(isStaffRoute && searchStatus?.phase === "error") && (
               <div className="mb-3 rounded-xl border border-red-200 dark:border-red-900/55 bg-red-50 dark:bg-red-950/35 px-4 py-3 text-sm text-red-800 dark:text-red-200">
                 {error}
               </div>
