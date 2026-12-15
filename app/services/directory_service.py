@@ -18,6 +18,7 @@ from app.services.hr_event_registry import (
 )
 from app.services.personnel_orders_query_service import personnel_orders_available
 from app.services.personnel_position_ordering import personnel_position_rank_sql
+from app.services.current_primary_assignment_sql import CURRENT_PRIMARY_ASSIGNMENT_LATERAL_SQL
 from app.org_scope.apply import apply_org_scope
 from app.org_scope.types import OrgScopeParams, OrgScopeStrategy
 from app.security.directory_scope import build_dept_scope_cte
@@ -337,6 +338,7 @@ def _employee_select_sql(emp_rel: str, emp_cols: List[str]) -> Tuple[str, Dict[s
         (f"e.{dept_fk} AS e_dept_id" if dept_fk else "NULL AS e_dept_id"),
         (f"e.{pos_fk} AS e_legacy_pos_id" if pos_fk else "NULL AS e_legacy_pos_id"),
         ("e.person_id AS e_person_id" if "person_id" in set(emp_cols) else "NULL AS e_person_id"),
+        ("e.personnel_number AS e_personnel_number" if "personnel_number" in set(emp_cols) else "NULL AS e_personnel_number"),
     ]
 
     join_sql = ""
@@ -388,20 +390,8 @@ def _employee_select_sql(emp_rel: str, emp_cols: List[str]) -> Tuple[str, Dict[s
         )
         if current_position_available:
             join_sql += (
-                " LEFT JOIN LATERAL ("
-                " SELECT pa.assignment_id, pa.position_id, pa.org_unit_id, pa.rate,"
-                " NULLIF(to_jsonb(pa)->>'manual_type_code','')::smallint AS manual_type_code"
-                " FROM (SELECT pa.*, COUNT(*) OVER () AS candidate_count"
-                " FROM public.person_assignments pa"
-                " WHERE pa.person_id = e.person_id"
-                " AND pa.active_flag IS TRUE"
-                " AND pa.is_primary IS TRUE"
-                " AND pa.lifecycle_status = 'active'"
-                " AND pa.start_date <= CURRENT_DATE"
-                " AND (pa.end_date IS NULL OR pa.end_date >= CURRENT_DATE)) pa"
-                " WHERE pa.candidate_count = 1"
-                ") current_pa ON TRUE"
-                f" LEFT JOIN public.{pos_rel} current_p"
+                CURRENT_PRIMARY_ASSIGNMENT_LATERAL_SQL
+                + f" LEFT JOIN public.{pos_rel} current_p"
                 f" ON CAST(current_p.{pos_id_col} AS TEXT) = CAST(current_pa.position_id AS TEXT)"
             )
             effective_position_id_expr = f"CASE WHEN current_pa.assignment_id IS NOT NULL THEN current_p.{pos_id_col} ELSE p.{pos_id_col} END"
@@ -608,6 +598,7 @@ def _normalize_employee_joined(row: Dict[str, Any], emp_rel: str) -> Dict[str, A
     return {
         "id": str(row.get("e_id")) if row.get("e_id") is not None else None,
         "person_id": int(row["e_person_id"]) if row.get("e_person_id") is not None else None,
+        "personnel_number": row.get("e_personnel_number"),
         "has_current_assignment": bool(row.get("has_current_assignment")),
         "current_assignment_id": row.get("current_assignment_id"),
         "manual_type_code": row.get("manual_type_code"),
@@ -1164,7 +1155,8 @@ def get_employee(
             available_assignments = [dict(r) for r in assignment_rows
                 if (scope_unit_ids is None or r["org_unit_id"] in scope_unit_ids)
                 and (effective_scope is None or r["org_unit_id"] == effective_scope)]
-            active_assignment_id = int(primary[0]["assignment_id"]) if len(primary) == 1 else None
+            active_assignment_id = (int(row["current_assignment_id"])
+                if row.get("current_assignment_id") is not None else None)
             additional_assignments = [dict(r) for r in assignment_rows if r["is_primary"] is False
                 and (scope_unit_ids is None or r["org_unit_id"] in scope_unit_ids)
                 and (effective_scope is None or r["org_unit_id"] == effective_scope)]

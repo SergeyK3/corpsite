@@ -200,7 +200,7 @@ export default function EmployeesTable({
 }: Props) {
   const page = Math.floor(offset / limit) + 1;
   const pages = Math.max(1, Math.ceil(Math.max(total, 1) / limit));
-  const colSpan = managementView ? (showAdminDelete ? 8 : 7) : 9;
+  const colSpan = managementView ? (showAdminDelete ? 9 : 8) : 9;
   const canSort = sortable && !!onSortColumn;
 
   const thClass =
@@ -230,11 +230,12 @@ export default function EmployeesTable({
             <tr className="bg-zinc-100 dark:bg-zinc-900 text-left">
               {!managementView ? (
                 <th className={`w-[72px] ${thClass}`}>
-                  Таб. №
+                  ID сотрудника
                 </th>
               ) : null}
               {managementView && showAdminDelete ? <th className={`w-[110px] ${thClass}`}>ID сотрудника</th> : null}
               {headerCell("ФИО", "fio", `min-w-[300px] ${thClass}`)}
+              {managementView ? <th className={`min-w-[140px] ${thClass}`}>Табельный номер</th> : null}
               {!managementView ? null : headerCell("Должность", "position", `min-w-[220px] ${thClass}`)}
               {managementView ? <th className={`min-w-[170px] ${thClass}`}>Тип</th> : null}
               {headerCell(
@@ -295,6 +296,11 @@ export default function EmployeesTable({
                       ) : null}
                     </td>
 
+                    {managementView ? (
+                      <td className="px-3 py-1.5 text-[13px] leading-4 tabular-nums text-zinc-900 dark:text-zinc-50">
+                        {it.personnel_number || "—"}
+                      </td>
+                    ) : null}
                     {managementView ? (
                       <td className="px-3 py-1.5 text-[13px] leading-4 text-zinc-600 dark:text-zinc-400">
                         {getPositionName(it)}

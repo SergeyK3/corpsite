@@ -211,6 +211,13 @@ export async function getEmployee(employeeId: string, includeAssignments = false
   return apiGetJson<EmployeeDetails>(`/directory/employees/${encodeURIComponent(id)}${includeAssignments ? "?include_assignments=true" : ""}`);
 }
 
+export async function fillEmployeePersonnelNumber(employeeId: string, personnelNumber: string): Promise<EmployeeDetails> {
+  return apiPatchJson<EmployeeDetails>(
+    `/directory/employees/${encodeURIComponent(employeeId)}/personnel-number`,
+    { personnel_number: personnelNumber },
+  );
+}
+
 /**
  * Р—Р°РІРµСЂС€РµРЅРёРµ СЂР°Р±РѕС‚С‹ СЃРѕС‚СЂСѓРґРЅРёРєР°
  * Backend: POST /directory/employees/{id}/terminate

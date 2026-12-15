@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional, List, Literal, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -103,6 +103,20 @@ class EmployeeUpdateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     full_name: Optional[str] = Field(default=None, min_length=1, max_length=500)
+
+
+class EmployeePersonnelNumberIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    personnel_number: str = Field(..., min_length=1, max_length=64)
+
+    @field_validator("personnel_number")
+    @classmethod
+    def validate_number(cls, value: str) -> str:
+        number = value.strip()
+        if not number:
+            raise ValueError("Укажите табельный номер.")
+        return number
 
 
 class EmployeeTransferIn(BaseModel):
@@ -685,6 +699,59 @@ def update_employee(
         raise HTTPException(status_code=409, detail="Unable to update employee.")
     except Exception as e:
         raise as_http500(e)
+
+
+@router.patch("/employees/{employee_id}/personnel-number")
+def fill_employee_personnel_number(
+    employee_id: int = Path(..., ge=1),
+    body: EmployeePersonnelNumberIn = ...,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    if not _is_privileged(user):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+
+    try:
+        with engine.begin() as conn:
+            current = conn.execute(
+                text("SELECT employee_id, personnel_number FROM public.employees WHERE employee_id=:employee_id FOR UPDATE"),
+                {"employee_id": employee_id},
+            ).mappings().one_or_none()
+            if current is None:
+                raise HTTPException(status_code=404, detail="Сотрудник не найден.")
+            if current["personnel_number"] and str(current["personnel_number"]).strip():
+                raise HTTPException(status_code=409, detail="Табельный номер уже заполнен. Обновите карточку.")
+            result = conn.execute(
+                text("""
+                    UPDATE public.employees
+                    SET personnel_number=:number, updated_at=now()
+                    WHERE employee_id=:employee_id
+                      AND (personnel_number IS NULL OR btrim(personnel_number)='')
+                    RETURNING employee_id
+                """),
+                {"employee_id": employee_id, "number": body.personnel_number},
+            ).scalar_one_or_none()
+            if result != employee_id:
+                raise HTTPException(status_code=409, detail="Карточка изменилась. Обновите страницу.")
+            conn.execute(
+                text("""
+                    INSERT INTO public.audit_log(actor_user_id, entity, entity_id, action, after_data)
+                    VALUES (:actor, 'employees', :employee_id, 'personnel_number_filled',
+                            jsonb_build_object('field', 'personnel_number'))
+                """),
+                {"actor": int(user["user_id"]), "employee_id": employee_id},
+            )
+        return call_service(
+            svc_get_employee,
+            scope_unit_id=None,
+            scope_unit_ids=None,
+            employee_id=str(employee_id),
+        )
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Не удалось сохранить табельный номер.") from exc
+    except Exception as exc:
+        raise as_http500(exc)
 
 
 @router.post("/employees/{employee_id}/terminate")

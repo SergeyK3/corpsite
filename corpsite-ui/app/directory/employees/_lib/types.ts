@@ -48,6 +48,7 @@ export type EmployeeDTO = {
   document_forms_kk?: Record<string, string | null>;
   id: string | null;
   person_id?: number | null;
+  personnel_number?: string | null;
     active_assignment_id?: number | null;
     assignments?: Array<{assignment_id:number;position_id:number;org_unit_id:number;rate:string|number;is_primary:boolean;employment_type?:string|null;start_date?:string|null;assignment_key?:string|null;position:Partial<Position>;org_unit:{unit_id?:number;name?:string;name_kk?:string;document_genitive_kk?:string}}>;
   additional_assignments?: Array<{ assignment_id: number; position_id: number; org_unit_id: number; rate: string | number; is_primary: boolean; position: Partial<Position>; org_unit: { name?: string; name_kk?: string; document_genitive_kk?: string } }>;

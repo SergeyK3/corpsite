@@ -51,6 +51,7 @@ import type { PprEmploymentBiographyRoute, PprMilitaryServiceRoute } from "../_l
 import { PprCardSection, ReviewCardSectionContext } from "./PprCardSection";
 import { PprCardSectionNav } from "./PprCardSectionNav";
 import PprCardGeneralSection from "./PprCardGeneralSection";
+import EmployeePersonnelNumberField from "./EmployeePersonnelNumberField";
 import LinkedEmployeeIinConfirmation from "./LinkedEmployeeIinConfirmation";
 import PprGeneralQuickEdit, { type GeneralEditField } from "./PprGeneralQuickEdit";
 import PprCardContactsSection from "./PprCardContactsSection";
@@ -681,6 +682,7 @@ export default function PprPersonalCardPageClient({
                 <MigrationStatusBlock cell={migrationCells.general} />
                 <PprCardGeneralSection ppr={selfMode ? { ...ppr, general: { ...ppr.general, iin: selfAssignment?.iin ?? ppr.general.iin } } : ppr}
                   onEdit={canEditGeneral ? setGeneralEditField : undefined} />
+                {!selfMode ? <EmployeePersonnelNumberField employeeId={resolvedEmployeeId} canEdit={currentUser?.is_privileged === true} /> : null}
                 {!selfMode && resolvedPersonId != null && !ppr.general.iin &&
                   (currentUser?.has_hr_enrollment_manager === true || currentUser?.is_privileged === true) &&
                   Number(resolvedEmployeeId) > 0 ?
