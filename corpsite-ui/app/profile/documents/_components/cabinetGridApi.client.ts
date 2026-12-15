@@ -3,7 +3,7 @@
 import { buildHeaders, readJsonSafe, toApiError } from "@/lib/api";
 import { resolveApiUrl } from "@/lib/apiBase";
 
-export type GridKind = "schedule" | "timesheet";
+export type GridKind = "schedule" | "schedule_extra" | "timesheet" | "timesheet_extra";
 export type GridCell = {
   employee_id: number;
   assignment_id?: number | null;
@@ -20,7 +20,8 @@ export type GridCell = {
 export type SavedExcludedCell = { grid_id: number; kind: GridKind; employee_id: number; date: string; source: string; reason: string };
 export type GridDisplayRow = {
   employee_id: number | null; employee_name: string; assignment_id?: number | null;
-  position_name?: string | null; position_group?: string; position_group_kk?: string;
+  position_name?: string | null; position_name_kk?: string | null;
+  position_group?: string; position_group_kk?: string;
   source_row?: number | null; row_number?: number | null; block?: string;
   row_key?: string; start_date?: string | null; end_date?: string | null;
   is_draft?: boolean;
@@ -45,14 +46,17 @@ export type MonthGrid = {
   calendar_message: string | null;
   days: string[];
   employees: Array<{ employee_id: number; employee_name: string; position_name?: string;
+    position_name_kk?: string | null;
     position_group?: string; position_group_kk?: string; assignment_id?: number | null }>;
   display_rows?: GridDisplayRow[];
   cells: GridCell[];
   assignment_cells?: GridCell[];
   suppressed_absence_keys?: string[];
   excluded_saved_cells: SavedExcludedCell[];
-  day_approvals?: Array<{ date: string; approved: boolean; grid_revision: number | null }>;
+  day_approvals?: Array<{ date: string; mode: 0 | 1 | 2; approved: boolean; grid_revision: number | null }>;
   roster_edit_available?: boolean;
+  extra_timesheet_available?: boolean;
+  exists?: boolean;
 };
 
 export function gridErrorMessage(reason: unknown): string {
@@ -119,23 +123,33 @@ export type ScheduleTransferChange = {
   source_times: string | null;
   conflict: boolean;
   unchanged: boolean;
+  source_grid?: "main" | "extra";
+  recipient_grid?: "main" | "extra";
+  source_group?: string;
+  source_conflict?: boolean;
 };
 export type ScheduleTransferPreview = {
   month: string;
   unit_id: number;
   unit_name: string;
   schedule_revision: number;
+  extra_schedule_revision: number;
   previous_schedule_revision: number;
   timesheet_revision: number;
+  extra_timesheet_revision: number;
   changes: ScheduleTransferChange[];
   approved_dates: string[];
+  approved_dates_by_grid?: { main: string[]; extra: string[] };
   excluded_saved_cells: SavedExcludedCell[];
   roster_conflicts?: Array<{ employee_id: number; employee_name: string; date: string;
     hours: number | null; absence_code: string | null }>;
 };
 export type ScheduleTransferResult = {
   revision: number;
+  extra_timesheet_revision: number;
   written_cells: number;
+  written_main: number;
+  written_extra: number;
   kept_cells: number;
   unchanged_cells: number;
 };
@@ -161,6 +175,20 @@ export const putMonthGridCell = (kind: GridKind, body: {
   night_hours?: number | null; shift_start_at?: string | null; shift_end_at?: string | null;
 }) => request<{ revision: number }>(`/directory/cabinet-grids/${kind}/cell`, "PUT", body);
 
+export const putTimesheetAssignmentCell = (body: {
+  month: string; assignment_id: number; employee_id: number; work_date: string;
+  expected_revision: number; shift_code?: string | null; hours?: number | null;
+  night_hours?: number | null; absence_code?: string | null;
+}) => request<{ revision: number; approved_reset: boolean }>(
+  "/directory/cabinet-timesheet/assignment-cell", "PUT", body);
+
+export const putExtraTimesheetCell = (body: {
+  month: string; assignment_id: number; employee_id: number; work_date: string;
+  expected_revision: number; shift_code?: string | null; hours?: number | null;
+  night_hours?: number | null; absence_code?: string | null;
+}) => request<{ revision: number; approved_reset: boolean }>(
+  "/directory/cabinet-timesheet-extra/assignment-cell", "PUT", body);
+
 export const previewTimesheetEvents = (month: string, eventIds: number[]) =>
   request<TimesheetPreview>("/directory/cabinet-timesheet/preview", "POST", { month, event_ids: eventIds });
 
@@ -178,8 +206,10 @@ export const applyScheduleTransfer = (preview: ScheduleTransferPreview, selected
   request<ScheduleTransferResult>("/directory/cabinet-timesheet/schedule-apply", "POST", {
     month: preview.month, selected_keys: selectedKeys,
     schedule_revision: preview.schedule_revision,
+    extra_schedule_revision: preview.extra_schedule_revision,
     previous_schedule_revision: preview.previous_schedule_revision,
     timesheet_revision: preview.timesheet_revision, choices,
+    extra_timesheet_revision: preview.extra_timesheet_revision,
   });
 
 export type TimesheetReviewer = { role: "head" | "hr" | "economist"; user_id: number; name: string };
@@ -187,7 +217,10 @@ export type TimesheetReview = { task_id: number; reviewer_role: string; reviewer
   status: string; opened_at: string | null; decided_at: string | null; reason: string | null };
 export type TimesheetVersion = { version_id: number; version_number: number; status: string;
   grid_revision: number; sent_at: string; sender_name: string; reviews: TimesheetReview[] };
-export type TimesheetApprovalState = { status: string; versions: TimesheetVersion[] };
+export type TimesheetSigners = { head: string | null; executor: string | null;
+  economic_planning: string | null; hr: string | null };
+export type TimesheetApprovalState = { status: string; versions: TimesheetVersion[];
+  signers: TimesheetSigners };
 export type TimesheetSendPreview = { month: string; unit_name: string; version_number: number;
   grid_revision: number; calendar_year: number; totals: { days: number; hours: number; night_hours: number };
   route: TimesheetReviewer[] };
@@ -200,8 +233,10 @@ export const sendTimesheet = (month: string, expectedRevision: number) =>
   request<{ version_id: number; version_number: number; status: string }>(
     "/directory/cabinet-timesheet/approval/send", "POST", { month, expected_revision: expectedRevision });
 
-export async function downloadTimesheetExcel(month: string, language: "ru" | "kk"): Promise<string> {
-  const path = `/directory/cabinet-timesheet/export?month=${encodeURIComponent(month)}&language=${language}`;
+export async function downloadTimesheetExcel(month: string, language: "ru" | "kk",
+                                             kind: "timesheet" | "timesheet_extra" = "timesheet"): Promise<string> {
+  const resource = kind === "timesheet_extra" ? "cabinet-timesheet-extra" : "cabinet-timesheet";
+  const path = `/directory/${resource}/export?month=${encodeURIComponent(month)}&language=${language}`;
   const response = await fetch(resolveApiUrl(path), {
     headers: buildHeaders({ Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
     cache: "no-store",

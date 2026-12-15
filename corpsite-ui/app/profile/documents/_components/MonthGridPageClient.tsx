@@ -1,10 +1,10 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import PositionCabinetSectionShell from "@/components/PositionCabinetSectionShell";
 import { downloadTimesheetExcel, getMonthGrid, getTimesheetApproval, gridErrorMessage, previewTimesheetSubmission,
-  putMonthGridCell, sendTimesheet, type GridKind, type MonthGrid, type GridDisplayRow,
+  putMonthGridCell, putTimesheetAssignmentCell, sendTimesheet, type GridKind, type MonthGrid, type GridDisplayRow,
   type TimesheetApprovalState, type TimesheetSendPreview } from "./cabinetGridApi.client";
 import PersonnelSummaryDialog from "./PersonnelSummaryDialog";
 import ScheduleTransferDialog from "./ScheduleTransferDialog";
@@ -12,14 +12,21 @@ import ScheduleTransferPreviewButton from "./ScheduleTransferPreviewButton";
 import { getTestSurg1ReferenceAvailability } from "../_lib/testSurg1ReferenceApi.client";
 import { displayAbsenceCode, normalizeAbsenceCode, type CodeLanguage } from "./absenceCodes";
 import ScheduleGridTable from "./ScheduleGridTable";
+import AdditionalSchedulePanel from "./AdditionalSchedulePanel";
+import AdditionalTimesheetPanel from "./AdditionalTimesheetPanel";
+import { createExtraSchedule } from "./extraScheduleApi.client";
+import DayCopyDialog from "./DayCopyDialog";
+import DayModeControl from "./DayModeControl";
+import { applyDayCopy, previewDayCopy, setDayMode, type DayCopyPreview } from "./dayModeApi.client";
 import ScheduleRosterControls from "./ScheduleRosterControls";
-import { readDocumentMonth, writeDocumentMonth } from "./documentMonth";
+import { getSavedDocumentMonth, readDocumentMonth, saveDocumentMonth, validDocumentMonth,
+  writeDocumentMonth } from "./documentMonth";
 import CalendarDayHeader, { CalendarDayLegend } from "./CalendarDayHeader";
 import ScheduleDraftSourcePreview from "./ScheduleDraftSourcePreview";
 import { getScheduleGridView, downloadScheduleGridExcel } from "./scheduleGridViewApi.client";
 import ScheduleLanguageSwitch from "./ScheduleLanguageSwitch";
 import { SCHEDULE_TEXT, type ScheduleLanguage } from "./scheduleLayout";
-import { applyScheduleDraft, approveAllScheduleDays, previewScheduleDraft, putScheduleAssignmentCell, setScheduleDayApproval,
+import { applyScheduleDraft, approveAllScheduleDays, previewScheduleDraft, putScheduleAssignmentCell,
   type DraftPreview } from "./scheduleDraftApi.client";
 
 const thisMonth = () => {
@@ -52,8 +59,12 @@ const versionStatusText = (status: string) => status === "returned" ? "Возв�
   status === "parallel_review" ? "Проверка кадровика и экономиста" : "Черновик";
 
 export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
-  const [month, setMonth] = useState(thisMonth);
+  const [month, setMonth] = useState("");
   const [monthReady, setMonthReady] = useState(false);
+  const savedMonth = useRef<string | null>(null);
+  const persistMonth = useRef(false);
+  const unitId = useRef<number | null>(null);
+  const activeMonth = useRef("");
   const [grid, setGrid] = useState<MonthGrid | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -63,22 +74,31 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferMode, setTransferMode] = useState<"preview" | "transfer">("preview");
   const [draftPreview, setDraftPreview] = useState<DraftPreview | null>(null);
+  const [dayCopyPreview, setDayCopyPreview] = useState<DayCopyPreview | null>(null);
   const [referenceAvailable, setReferenceAvailable] = useState(false);
   const [codeLanguage, setCodeLanguage] = useState<CodeLanguage>("ru");
   const [scheduleLanguage, setScheduleLanguage] = useState<ScheduleLanguage>("ru");
+  const [extraRefresh, setExtraRefresh] = useState(0);
+  const [extraExists, setExtraExists] = useState(false);
   const [approval, setApproval] = useState<TimesheetApprovalState | null>(null);
   const [sendPreview, setSendPreview] = useState<TimesheetSendPreview | null>(null);
   const [sendOpen, setSendOpen] = useState(false);
   const approvalLocked = approval?.status === "head_review" || approval?.status === "parallel_review" || approval?.status === "agreed";
 
   useEffect(() => {
-    const selected = readDocumentMonth();
-    if (selected) setMonth(selected);
-    setMonthReady(true);
+    let alive = true;
+    const direct = readDocumentMonth();
+    getSavedDocumentMonth().then((preference) => {
+      if (!alive) return;
+      savedMonth.current = validDocumentMonth(preference.month) ? preference.month : null;
+      unitId.current = preference.unit_id;
+      persistMonth.current = !!direct && direct !== savedMonth.current;
+      activeMonth.current = direct ?? savedMonth.current ?? thisMonth();
+      setMonth(activeMonth.current);
+      setMonthReady(true);
+    }).catch((reason) => { if (alive) setError(gridErrorMessage(reason)); });
+    return () => { alive = false; };
   }, [kind]);
-  useEffect(() => {
-    if (monthReady) writeDocumentMonth(month);
-  }, [month, monthReady]);
 
   useEffect(() => {
     if (kind === "timesheet") getTestSurg1ReferenceAvailability().then(setReferenceAvailable).catch(() => setReferenceAvailable(false));
@@ -90,14 +110,27 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
     if (kind === "timesheet") setApproval(await getTimesheetApproval(month));
   }, [kind, month]);
   useEffect(() => {
+    if (!monthReady || !validDocumentMonth(month)) return;
     let alive = true;
     (kind === "schedule" ? getScheduleGridView(month) : getMonthGrid(kind, month)).then(async (data) => {
       const state = kind === "timesheet" ? await getTimesheetApproval(month) : null;
-      if (alive) { setGrid(data); setApproval(state); setDrafts({}); setError(""); }
+      if (!alive || activeMonth.current !== month) return;
+      if (data.unit_id !== unitId.current) throw new Error("Подразделение не совпадает с настройкой месяца.");
+      if (persistMonth.current) {
+        const preference = await saveDocumentMonth(month);
+        if (preference.unit_id !== data.unit_id || preference.month !== month)
+          throw new Error("Не удалось сохранить выбранный месяц.");
+        savedMonth.current = month;
+      }
+      if (alive && activeMonth.current === month) {
+        persistMonth.current = false;
+        writeDocumentMonth(month);
+        setGrid(data); setApproval(state); setDrafts({}); setError("");
+      }
     })
-      .catch((reason) => { if (alive) { setGrid(null); setError(gridErrorMessage(reason)); } });
+      .catch((reason) => { if (alive && activeMonth.current === month) { setGrid(null); setError(gridErrorMessage(reason)); } });
     return () => { alive = false; };
-  }, [kind, month]);
+  }, [kind, month, monthReady]);
 
   const cells = new Map(grid?.cells.map((cell) => [kind === "schedule"
     ? `a:${cell.assignment_id ?? cell.employee_id}:${cell.date}` : cellKey(cell.employee_id, cell.date), cell]) || []);
@@ -108,7 +141,6 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
     .map((row) => row.assignment_id));
   const scheduleApprovedCount = grid?.day_approvals?.filter((day) => day.approved).length ?? 0;
   const scheduleDayCount = grid?.days.length ?? 0;
-  const scheduleAllApproved = scheduleDayCount > 0 && scheduleApprovedCount === scheduleDayCount;
   const suppressedAbsences = new Set(grid?.suppressed_absence_keys ?? []);
   const currentValue = (employeeId: number, day: string, assignmentId?: number | null) => {
     const assignmentKey = `a:${assignmentId ?? employeeId}:${day}`;
@@ -126,7 +158,8 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
   };
   const save = async (employeeId: number, day: string, assignmentId?: number | null) => {
     if (!grid || busy || approvalLocked) return;
-    const key = kind === "schedule" ? `a:${assignmentId ?? employeeId}:${day}` : cellKey(employeeId, day);
+    const key = kind === "schedule" || secondaryAssignmentIds.has(assignmentId)
+      ? `a:${assignmentId ?? employeeId}:${day}` : cellKey(employeeId, day);
     if (!(key in drafts)) return;
     const raw = drafts[key].trim();
     if (raw === currentValue(employeeId, day, assignmentId)) { setDrafts((previous) => { const next = { ...previous }; delete next[key]; return next; }); return; }
@@ -157,13 +190,18 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
         month, assignment_id: assignmentId, work_date: day, expected_revision: grid.revision,
         shift_code: shiftCode, hours, night_hours: nightHours, absence_code: absenceCode,
         shift_start_at: shiftStartAt, shift_end_at: shiftEndAt,
-      }) : await putMonthGridCell(kind, {
+      }) : kind === "timesheet" && assignmentId && secondaryAssignmentIds.has(assignmentId)
+        ? await putTimesheetAssignmentCell({
+          month, assignment_id: assignmentId, employee_id: employeeId, work_date: day,
+          expected_revision: grid.revision, shift_code: shiftCode, hours,
+          night_hours: nightHours, absence_code: absenceCode,
+        }) : await putMonthGridCell(kind, {
         month, employee_id: employeeId, work_date: day, expected_revision: grid.revision,
         shift_code: shiftCode, hours, night_hours: nightHours, absence_code: absenceCode,
         shift_start_at: shiftStartAt, shift_end_at: shiftEndAt,
       });
       await refresh();
-      setNotice(kind === "schedule" && "approved_reset" in result && result.approved_reset ?
+      setNotice("approved_reset" in result && result.approved_reset ?
         `${day.split("-").reverse().join(".")}: утверждение дня сброшено на 0.` :
         `${kind === "schedule" ? SCHEDULE_TEXT[scheduleLanguage].saved : "Сохранено"}: ${day.split("-").reverse().join(".")}.`);
     } catch (reason) { setError(gridErrorMessage(reason)); }
@@ -187,12 +225,31 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
     } catch (reason) { setError(gridErrorMessage(reason)); }
     finally { setBusy(false); }
   };
-  const toggleScheduleDay = async (day: string, approved: boolean) => {
-    if (!grid) return;
+  const changeDayMode = async (day: string, mode: 0 | 1 | 2) => {
+    if (!grid || busy || approvalLocked) return;
+    if (Object.keys(drafts).length > 0) {
+      setError("Сначала сохраните изменённые ячейки."); return;
+    }
     setBusy(true); setError("");
     try {
-      await setScheduleDayApproval(month, day, approved, grid.revision);
+      if (mode === 2) {
+        setDayCopyPreview(await previewDayCopy(kind, month, day));
+      } else {
+        await setDayMode(kind, month, day, mode, grid.revision);
+        await refresh();
+      }
+    } catch (reason) { setError(gridErrorMessage(reason)); }
+    finally { setBusy(false); }
+  };
+
+  const confirmDayCopy = async () => {
+    if (!dayCopyPreview) return;
+    setBusy(true); setError("");
+    try {
+      const result = await applyDayCopy(dayCopyPreview);
+      setDayCopyPreview(null);
       await refresh();
+      setNotice(`${result.source_date} → ${dayCopyPreview.work_date}: сохранено ячеек ${result.written_cells}, день утверждён как 2.`);
     } catch (reason) { setError(gridErrorMessage(reason)); }
     finally { setBusy(false); }
   };
@@ -237,6 +294,22 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
     finally { setBusy(false); }
   };
 
+  const createOrOpenExtra = async () => {
+    if (busy || !validDocumentMonth(month)) return;
+    if (extraExists) {
+      document.getElementById("additional-schedule")?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+    setBusy(true); setError("");
+    try {
+      await createExtraSchedule(month);
+      setExtraExists(true);
+      setExtraRefresh((value) => value + 1);
+      window.setTimeout(() => document.getElementById("additional-schedule")?.scrollIntoView({ behavior: "smooth" }), 100);
+    } catch (reason) { setError(gridErrorMessage(reason)); }
+    finally { setBusy(false); }
+  };
+
   return <PositionCabinetSectionShell title={kind === "schedule" ? SCHEDULE_TEXT[scheduleLanguage].title : "Табель"}>
     <div className="space-y-4">
       {kind === "timesheet" && <fieldset className="flex flex-wrap gap-3 text-sm" aria-label="Язык кодов табеля">
@@ -246,24 +319,35 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
       </fieldset>}
       <div className="flex flex-wrap items-end gap-4">
         <label className="block text-sm font-medium">{kind === "schedule" ? SCHEDULE_TEXT[scheduleLanguage].month : "Месяц"}
-          <input type="month" aria-label={kind === "schedule" ? SCHEDULE_TEXT[scheduleLanguage].month : "Месяц табеля"} value={month}
-            onChange={(event) => { setMonth(event.target.value); setGrid(null); setNotice(""); }}
+          <input type="month" aria-label={kind === "schedule" ? SCHEDULE_TEXT[scheduleLanguage].month : "Месяц табеля"} value={month} disabled={!monthReady}
+            onChange={(event) => {
+              if (!validDocumentMonth(event.target.value)) return;
+              persistMonth.current = true;
+              activeMonth.current = event.target.value;
+              setExtraExists(false);
+              writeDocumentMonth(event.target.value);
+              setMonth(event.target.value); setGrid(null); setNotice("");
+            }}
             className="mt-1 block rounded border border-zinc-300 bg-white px-3 py-2 dark:bg-zinc-900" />
         </label>
         {grid && <p className="pb-2 text-sm">{kind === "schedule" ? SCHEDULE_TEXT[scheduleLanguage].unit : "Отделение"}: <strong>{grid.unit_name}</strong></p>}
         {kind === "schedule" && grid && <ScheduleLanguageSwitch language={scheduleLanguage} onChange={setScheduleLanguage} />}
       </div>
+      {kind === "schedule" && grid && <h2 className="text-xl font-semibold">Основной график · {month}</h2>}
       {kind === "schedule" && grid && <div className="flex flex-wrap items-start gap-1 text-xs xl:flex-nowrap" data-testid="schedule-actions">
+        {grid.roster_edit_available && <button type="button" disabled={busy} onClick={() => void createOrOpenExtra()}
+          className="min-w-0 max-w-full rounded bg-indigo-700 px-2 py-1.5 text-center font-semibold text-white disabled:opacity-50">{extraExists ? "К доп. графику" : "+ Доп. график"}</button>}
         <button type="button" disabled={busy}
           onClick={() => { void downloadScheduleGridExcel(month, scheduleLanguage).catch((reason) => setError(gridErrorMessage(reason))); }}
           className="min-w-0 max-w-full rounded bg-teal-700 px-1.5 py-1.5 text-center font-semibold leading-tight whitespace-normal text-white disabled:opacity-50">{SCHEDULE_TEXT[scheduleLanguage].download}</button>
         <button type="button" disabled={busy} onClick={() => void showDraftPreview()}
-          className="min-w-0 max-w-full rounded bg-blue-700 px-1.5 py-1.5 text-center font-semibold leading-tight whitespace-normal text-white disabled:opacity-50">{SCHEDULE_TEXT[scheduleLanguage].draft}</button>
-        <button type="button" onClick={() => void setAllDayApprovals(!scheduleAllApproved)}
+          className="min-w-0 max-w-full rounded bg-blue-700 px-1.5 py-1.5 text-center font-semibold leading-tight whitespace-normal text-white disabled:opacity-50">{SCHEDULE_TEXT[scheduleLanguage].draft} · Основной график</button>
+        <button type="button" onClick={() => void setAllDayApprovals(true)}
           disabled={busy || Object.keys(drafts).length > 0}
-          className={`min-w-0 max-w-full rounded px-1.5 py-1.5 text-center font-semibold leading-tight whitespace-normal text-white disabled:opacity-50 ${scheduleAllApproved ? "bg-zinc-700" : "bg-green-700"}`}>
-          {scheduleLanguage === "ru" ? (scheduleAllApproved ? "Снять утверждение" : "Утвердить") :
-            (scheduleAllApproved ? "Бекітуді алып тастау" : "Бекіту")}</button>
+          className="min-w-0 max-w-full rounded bg-green-700 px-1.5 py-1.5 text-center font-semibold leading-tight whitespace-normal text-white disabled:opacity-50">Утвердить все дни · Основной график</button>
+        <button type="button" onClick={() => void setAllDayApprovals(false)}
+          disabled={busy || Object.keys(drafts).length > 0 || scheduleApprovedCount === 0}
+          className="min-w-0 max-w-full rounded bg-zinc-700 px-1.5 py-1.5 text-center font-semibold leading-tight whitespace-normal text-white disabled:opacity-50">Снять утверждение · Основной график</button>
         <span className="shrink-0 text-sm" aria-live="polite" data-testid="schedule-approval-count">
           {scheduleLanguage === "ru" ? `Утверждено: ${scheduleApprovedCount} из ${scheduleDayCount}` :
             `Бекітілді: ${scheduleApprovedCount} / ${scheduleDayCount}`}</span>
@@ -275,7 +359,7 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
         {grid.roster_edit_available && <ScheduleRosterControls grid={grid} onChanged={refresh} />}
       </div>}
       {kind === "schedule" && draftPreview && <section className="space-y-2 rounded border border-blue-400 p-3" aria-label="Предпросмотр заполнения черновика">
-        <h2 className="font-semibold">{SCHEDULE_TEXT[scheduleLanguage].draftPreview}: {draftPreview.changes.length} {scheduleLanguage === "ru" ? "клеток" : "ұяшық"}</h2>
+        <h2 className="font-semibold">{SCHEDULE_TEXT[scheduleLanguage].draftPreview} · Основной график: {draftPreview.changes.length} {scheduleLanguage === "ru" ? "клеток" : "ұяшық"}</h2>
         <p className="text-sm">{SCHEDULE_TEXT[scheduleLanguage].draftSource} {scheduleLanguage === "ru" ? "Рабочих дней" : "Жұмыс күндері"}: {draftPreview.working_days.length}.</p>
         <ScheduleDraftSourcePreview preview={draftPreview} language={scheduleLanguage} />
         {draftPreview.changes.some((change) => change.absence_code) && <div className="max-h-40 overflow-auto rounded border p-2 text-sm" aria-label="Коды подтверждённых периодов">
@@ -334,8 +418,9 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
         <p className="text-sm">Для сверки ноябрьского эталона откройте «Сверка „Хирургии 1“ — ноябрь 2026».</p>}
       {notice && <p role="status" className="text-green-700">{notice}</p>}
       {!grid && !error && <p>{kind === "schedule" ? SCHEDULE_TEXT[scheduleLanguage].loading : "Загрузка сетки…"}</p>}
-      {grid && (kind === "schedule" ? <ScheduleGridTable grid={grid} drafts={drafts} setDrafts={setDrafts}
-        currentValue={currentValue} save={save} busy={busy} language={scheduleLanguage} onToggleDay={toggleScheduleDay} /> : <div className="space-y-2"><CalendarDayLegend language={codeLanguage} /><div className="max-w-full overflow-auto rounded-lg border border-zinc-200 dark:border-zinc-700">
+      {grid && (kind === "schedule" ? <div className="space-y-5" aria-label="Основной график"><ScheduleGridTable grid={grid} drafts={drafts} setDrafts={setDrafts}
+        currentValue={currentValue} save={save} busy={busy} language={scheduleLanguage} onSetDayMode={changeDayMode} />
+        {grid.roster_edit_available && <AdditionalSchedulePanel key={`${month}:${extraRefresh}`} month={month} language={scheduleLanguage} onExistsChange={setExtraExists} />}</div> : <div className="space-y-2"><CalendarDayLegend language={codeLanguage} /><div className="max-w-full overflow-auto rounded-lg border border-zinc-200 dark:border-zinc-700">
         <table className="border-collapse text-sm"><thead><tr className="bg-zinc-100 dark:bg-zinc-800">
           <th scope="col" className="min-w-12 border-r bg-zinc-100 p-2 text-left dark:bg-zinc-800">№</th>
           <th scope="col" className="sticky left-0 z-20 min-w-48 border-r bg-zinc-100 p-2 text-left dark:bg-zinc-800">{codeLanguage === "ru" ? "Сотрудник" : "Қызметкер"}</th>
@@ -347,7 +432,8 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
           {TIMESHEET_TOTAL_LABELS[codeLanguage].map((title) =>
             <th key={title} scope="col" className="min-w-36 max-w-48 whitespace-normal border-r bg-blue-50 px-2 py-2 text-center leading-tight dark:bg-blue-950">{title}</th>)}
           <th scope="col" className="min-w-28 border-r bg-zinc-100 p-2 text-left dark:bg-zinc-800">Статус</th>
-        </tr></thead><tbody>{displayRows.map((employee, index) => <Fragment key={employee.source_row ?? employee.employee_id}>
+        </tr></thead><tbody>{displayRows.map((employee, index) => <Fragment key={employee.is_secondary_timesheet
+          ? `assignment:${employee.assignment_id}` : `employee:${employee.source_row ?? employee.employee_id}`}>
           {index > 0 && displayRows[index - 1].block !== employee.block &&
             <tr data-block="Дополнительный" aria-hidden="true"><td
               colSpan={grid.days.length + 14} className="h-3 border-0 bg-transparent p-0" /></tr>}
@@ -363,7 +449,7 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
           <th scope="row" title={employee.employee_name} className="sticky left-0 z-10 border-r bg-white p-2 text-left font-medium dark:bg-zinc-900">
             {employee.short_name ?? employee.employee_name}
           </th>
-          <td className="min-w-44 border-r p-2">{employee.position_name ?? ""}</td>
+          <td className="min-w-44 border-r p-2">{(codeLanguage === "kk" && employee.position_name_kk) || employee.position_name || ""}</td>
           <td className="min-w-32 border-r p-2">{employee.personnel_number ?? ""}</td>
           <td className="min-w-20 border-r p-2 text-center">{typeof employee.rate_display === "number" ? String(employee.rate_display).replace(".", ",") : employee.rate_display ?? ""}</td>
           {grid.days.map((day, dayIndex) => { const key = employee.is_secondary_timesheet
@@ -373,14 +459,12 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
                 aria-label={`${employee.employee_name}, ${day}, справочная отметка`}>
                 {typeof employee.days_display?.[dayIndex] === "string"
                   ? displayAbsenceCode(String(employee.days_display?.[dayIndex]), codeLanguage)
-                  : employee.days_display?.[dayIndex] ?? ""}</span> : employee.is_secondary_timesheet ?
-                <span className="block min-w-16 px-1 py-1 text-center" aria-label={`${employee.employee_name}, ${day}, ${employee.position_name}`}>
-                  {currentValue(employee.employee_id!, day, employee.assignment_id)}
-                </span> :
-              <input aria-label={`${employee.employee_name}, ${day}`}
-                value={key in drafts ? drafts[key] : currentValue(employee.employee_id!, day)}
+                  : employee.days_display?.[dayIndex] ?? ""}</span> :
+              <input aria-label={`${employee.employee_name}, ${day}${employee.is_secondary_timesheet ? `, ${employee.position_name}` : ""}`}
+                value={key in drafts ? drafts[key] : currentValue(employee.employee_id!, day,
+                  employee.is_secondary_timesheet ? employee.assignment_id : undefined)}
                 onChange={(event) => setDrafts((old) => ({ ...old, [key]: event.target.value }))}
-                onBlur={() => void save(employee.employee_id!, day)}
+                onBlur={() => void save(employee.employee_id!, day, employee.is_secondary_timesheet ? employee.assignment_id : undefined)}
                 onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
                 disabled={busy || approvalLocked} className="w-16 rounded border border-zinc-300 bg-white px-1 py-1 text-center dark:bg-zinc-900" />}
             </td>; })}
@@ -390,13 +474,29 @@ export default function MonthGridPageClient({ kind }: { kind: GridKind }) {
               {employee.totals_display?.[key] ?? ""}</td>)}
           <td className="border-r p-2 font-semibold" title={employee.note ?? undefined}>
             {employee.is_reference ? "Для сверки" : "Учтено"}</td>
-        </tr></Fragment>)}</tbody></table>
-      </div></div>)}
+        </tr></Fragment>)}</tbody><tfoot><tr className="border-t bg-blue-950 font-semibold text-white">
+          <td colSpan={5} className="p-2">День утверждён</td>
+          {grid.days.map((day) => { const mode = grid.day_approvals?.find((item) => item.date === day)?.mode ?? 0;
+            return <td key={day} className="p-1 text-center"><DayModeControl day={day} mode={mode}
+              disabled={busy || approvalLocked} onSelect={(value) => changeDayMode(day, value)} /></td>; })}
+          <td colSpan={9} className="p-2">0 — открыт; 1 — утвердить текущий день; 2 — скопировать предыдущий рабочий день и утвердить</td>
+        </tr></tfoot></table>
+      </div>
+      <section aria-label="Подписи табеля" className="space-y-1 rounded border border-zinc-200 p-3 text-sm dark:border-zinc-700">
+        <p>Бөлім меңгерушісі ____________________ {approval?.signers?.head ?? ""}</p>
+        <p>Орындаушы: ___________________________ {approval?.signers?.executor ?? ""}</p>
+        <p>Экономикалық жоспарлау бөлімі: ________ {approval?.signers?.economic_planning ?? ""}</p>
+        <p>АРБ бөлімі: __________________________ {approval?.signers?.hr ?? ""}</p>
+      </section></div>)}
+      {kind === "timesheet" && grid?.extra_timesheet_available &&
+        <AdditionalTimesheetPanel key={`${month}:${extraRefresh}`} month={month} language={codeLanguage} />}
     </div>
     {summaryOpen && grid && <PersonnelSummaryDialog month={month} unitId={grid.unit_id}
       onClose={() => setSummaryOpen(false)} onApplied={() => { void refresh(); }} />}
     {transferOpen && grid && <ScheduleTransferDialog month={month} unitId={grid.unit_id} language={kind === "schedule" ? scheduleLanguage : "ru"} startConfirm={transferMode === "transfer"}
-      onClose={() => setTransferOpen(false)} onApplied={() => { void refresh(); }} />}
+      onClose={() => setTransferOpen(false)} onApplied={() => { void refresh(); setExtraRefresh((value) => value + 1); }} />}
+    {dayCopyPreview && <DayCopyDialog preview={dayCopyPreview} busy={busy} error={error}
+      onClose={() => setDayCopyPreview(null)} onConfirm={() => void confirmDayCopy()} />}
     {sendOpen && sendPreview && <div role="dialog" aria-modal="true" aria-label="Отправка табеля на согласование"
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4">
       <div className="w-full max-w-xl space-y-4 rounded-xl bg-white p-6 shadow-2xl dark:bg-zinc-900">
