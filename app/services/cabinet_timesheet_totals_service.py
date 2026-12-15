@@ -202,6 +202,8 @@ def _identity(value: Any) -> str:
 
 def _manual_source(data: dict) -> tuple[dict[int, dict], dict]:
     """Use the verified pilot workbook only in its TEST database and month."""
+    if data.get("kind") == "timesheet_extra":
+        return {}, {}
     files = {"2026-08": "hir1_aug2026_manual_totals.json",
              "2026-09": "hir1_sep2026_manual_totals.json"}
     filename = files.get(data["month"])
