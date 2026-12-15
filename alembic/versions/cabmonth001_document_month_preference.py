@@ -1,4 +1,4 @@
-﻿"""Store the last document month per user and department.
+"""Store the last document month per user and department.
 
 Revision ID: cabmonth001
 Revises: timesheet002
@@ -25,4 +25,3 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DROP TABLE public.cabinet_document_month_preferences")
-
