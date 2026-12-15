@@ -187,6 +187,50 @@ export default function EmployeesPageClient(props: Props) {
     Array.isArray(props.initialPositions) ? props.initialPositions : []
   );
 
+  const staffPositionUnit = isStaffRoute ? Number(orgUnitId || departmentId) : 0;
+  const [catalogUnit, setCatalogUnit] = React.useState<number | null>(null);
+  const [staffPositionOptions, setStaffPositionOptions] = React.useState<{
+    key: string;
+    items: Pos[];
+    error?: string;
+  } | null>(null);
+  const showPositionCatalog = staffPositionUnit > 0 && catalogUnit === staffPositionUnit;
+  const positionOptionsKey = showPositionCatalog ? "catalog" : String(staffPositionUnit);
+
+  React.useEffect(() => {
+    if (!isStaffRoute) return;
+    let cancelled = false;
+    async function loadStaffPositionOptions() {
+      try {
+        const items: Pos[] = [];
+        const limit = 1000;
+        for (let offset = 0; ; offset += limit) {
+          const result = await getPositions({
+            limit,
+            offset,
+            selectable_only: false,
+            ...(staffPositionUnit > 0 && !showPositionCatalog
+              ? { org_unit_id: staffPositionUnit, scope: "allowed" as const }
+              : {}),
+          });
+          if (cancelled) return;
+          const page = normalizeItems<{ id?: number; position_id?: number; name?: string }>(result);
+          items.push(...page.map(normalizePosition).filter(position => position.id != null));
+          if (page.length < limit || offset + page.length >= Number(result?.total)) break;
+        }
+        setStaffPositionOptions({ key: positionOptionsKey, items });
+      } catch (error) {
+        if (!cancelled) {
+          setStaffPositionOptions({ key: positionOptionsKey, items: [], error: mapApiErrorToMessage(error) });
+        }
+      }
+    }
+    void loadStaffPositionOptions();
+    return () => {
+      cancelled = true;
+    };
+  }, [isStaffRoute, staffPositionUnit, showPositionCatalog, positionOptionsKey]);
+
   const [data, setData] = React.useState<EmployeesResponse>(
     props.initialEmployees && Array.isArray(props.initialEmployees.items)
       ? props.initialEmployees
@@ -621,8 +665,37 @@ export default function EmployeesPageClient(props: Props) {
   }, [orgGroupId, orgUnitOptions, depList]);
 
   const departmentFilterValue = orgGroupId != null ? orgUnitId : departmentId;
+  const activeStaffPositionOptions =
+    staffPositionOptions?.key === positionOptionsKey ? staffPositionOptions : null;
+  const positionFilterOptions = isStaffRoute ? activeStaffPositionOptions?.items ?? [] : posList;
+  const selectedPositionFallback = positionId && !positionFilterOptions.some(p => String(p.id) === positionId)
+    ? posList.find(p => String(p.id) === positionId)?.name ?? `#${positionId}`
+    : null;
   const isPersonnelRoute = routeBase === "/directory/personnel";
   const showHrImportCardLink = isPersonnelRoute && !readOnly;
+
+  const staffSearchForm = (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        applySearch();
+      }}
+      className="flex flex-1 gap-2"
+    >
+      <input
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder={showStaffAdminDelete ? "Поиск по ФИО или ID сотрудника" : "Поиск по ФИО или табельному номеру"}
+        className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-900 dark:text-zinc-50 outline-none transition placeholder:text-zinc-600 focus:border-zinc-400"
+      />
+      <button
+        type="submit"
+        className="h-9 shrink-0 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-800 dark:text-zinc-200 transition hover:bg-zinc-200 dark:hover:bg-zinc-700"
+      >
+        Найти
+      </button>
+    </form>
+  );
 
   const pageContent = (
     <>
@@ -631,38 +704,21 @@ export default function EmployeesPageClient(props: Props) {
               <OrgScopeFilter
                 basePath={routeBase}
                 className="min-w-[240px]"
-                resetParamsOnChange={["offset", "department_id", "org_unit_id"]}
+                resetParamsOnChange={["offset", "department_id", "org_unit_id", ...(isStaffRoute ? ["position_id"] : [])]}
               />
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  applySearch();
-                }}
-                className="flex flex-1 gap-2"
-              >
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder={showStaffAdminDelete ? "Поиск по ФИО или ID сотрудника" : "Поиск по ФИО или табельному номеру"}
-                  className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-900 dark:text-zinc-50 outline-none transition placeholder:text-zinc-600 focus:border-zinc-400"
-                />
-                <button
-                  type="submit"
-                  className="h-9 shrink-0 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-800 dark:text-zinc-200 transition hover:bg-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  Найти
-                </button>
-              </form>
+              {!isStaffRoute ? staffSearchForm : null}
 
               <select
                 value={departmentFilterValue}
                 onChange={(e) => {
                   const value = e.target.value;
+                  const positionReset = isStaffRoute ? { position_id: "" } : {};
+                  if (isStaffRoute) setCatalogUnit(null);
                   if (orgGroupId != null) {
-                    updateUrl({ org_unit_id: value, department_id: "" }, { resetOffset: true });
+                    updateUrl({ org_unit_id: value, department_id: "", ...positionReset }, { resetOffset: true });
                   } else {
-                    updateUrl({ department_id: value, org_unit_id: "" }, { resetOffset: true });
+                    updateUrl({ department_id: value, org_unit_id: "", ...positionReset }, { resetOffset: true });
                   }
                 }}
                 className="h-9 min-w-[220px] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-900 dark:text-zinc-50 outline-none transition focus:border-zinc-400"
@@ -681,15 +737,36 @@ export default function EmployeesPageClient(props: Props) {
 
               <select
                 value={positionId}
-                onChange={(e) => updateUrl({ position_id: e.target.value }, { resetOffset: true })}
+                aria-label="Должность"
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (value === "other") {
+                    setCatalogUnit(staffPositionUnit);
+                    return;
+                  }
+                  if (value === "unit") setCatalogUnit(null);
+                  updateUrl({ position_id: value === "unit" ? "" : value }, { resetOffset: true });
+                }}
                 className="h-9 min-w-[220px] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-900 dark:text-zinc-50 outline-none transition focus:border-zinc-400"
               >
                 <option value="">Все должности</option>
-                {posList.map((p) => (
+                {selectedPositionFallback && isStaffRoute ? (
+                  <option value={positionId}>{selectedPositionFallback}</option>
+                ) : null}
+                {isStaffRoute && !activeStaffPositionOptions ? <option disabled>Загрузка должностей…</option> : null}
+                {activeStaffPositionOptions?.error && isStaffRoute ? (
+                  <option disabled>Не удалось загрузить должности</option>
+                ) : null}
+                {positionFilterOptions.map((p) => (
                   <option key={p.id} value={String(p.id)} className="bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50">
                     {p.name ?? `#${p.id}`}
                   </option>
                 ))}
+                {isStaffRoute && staffPositionUnit > 0 ? (
+                  <option value={showPositionCatalog ? "unit" : "other"}>
+                    {showPositionCatalog ? "Должности отделения" : "Другое"}
+                  </option>
+                ) : null}
               </select>
 
               <select
@@ -707,6 +784,8 @@ export default function EmployeesPageClient(props: Props) {
                   Не работает
                 </option>
               </select>
+
+              {isStaffRoute ? staffSearchForm : null}
 
               {isStaffRoute ? (
                 <Link

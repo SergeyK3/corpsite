@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import EmployeesPageClient from "./EmployeesPageClient";
 
-const { getEmployees, exportStaffExcel, exportStaffReconciliationExcel, replace } = vi.hoisted(() => ({
-  getEmployees: vi.fn(), exportStaffExcel: vi.fn(), exportStaffReconciliationExcel: vi.fn(), replace: vi.fn(),
+const { getEmployees, exportStaffExcel, exportStaffReconciliationExcel, getPositions, replace } = vi.hoisted(() => ({
+  getEmployees: vi.fn(), exportStaffExcel: vi.fn(), exportStaffReconciliationExcel: vi.fn(), getPositions: vi.fn(), replace: vi.fn(),
 }));
 let params = new URLSearchParams();
 let pathname = "/directory/staff";
@@ -18,7 +18,7 @@ vi.mock("./EmployeeCreateDrawer", () => ({ default: () => null }));
 vi.mock("./ControlListEntryDialog", () => ({ default: () => null }));
 vi.mock("../_lib/api.client", () => ({
   getEmployees, exportStaffExcel, exportStaffReconciliationExcel,
-  getPositions: vi.fn(async () => ({ items: [] })),
+  getPositions,
   getDepartments: vi.fn(async () => ({ items: [] })),
   mapApiErrorToMessage: String,
 }));
@@ -35,6 +35,7 @@ beforeEach(() => {
   exportStaffExcel.mockReset().mockResolvedValue(undefined);
   exportStaffReconciliationExcel.mockReset().mockResolvedValue(undefined);
   replace.mockReset();
+  getPositions.mockReset().mockResolvedValue({ items: [] });
 });
 afterEach(cleanup);
 
@@ -155,4 +156,26 @@ it("prevents duplicate downloads and shows export errors", async () => {
   reject(new Error("Не удалось выгрузить список в Excel."));
   expect(await screen.findByRole("status")).toHaveTextContent("Не удалось выгрузить");
   expect(await screen.findByRole("button", { name: "Выгрузить в Excel" })).toBeEnabled();
+});
+
+
+it("offers department positions and opens the full catalog via Other", async () => {
+  params = new URLSearchParams("org_group_id=1&org_unit_id=47");
+  getPositions.mockImplementation(async (query) => ({
+    items: query.org_unit_id === 47
+      ? [{ position_id: 1, name: "Хирург" }]
+      : [{ position_id: 1, name: "Хирург" }, { position_id: 2, name: "Инженер" }],
+  }));
+  render(<EmployeesPageClient {...props} />);
+  const positions = within(screen.getByRole("combobox", { name: "Должность" }));
+  await positions.findByRole("option", { name: "Хирург" });
+  expect(getPositions).toHaveBeenCalledWith(expect.objectContaining({ org_unit_id: 47, scope: "allowed" }));
+  expect(positions.queryByRole("option", { name: "Инженер" })).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Должность" }), { target: { value: "other" } });
+  await positions.findByRole("option", { name: "Инженер" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Должность" }), { target: { value: "2" } });
+  const next = new URL(replace.mock.calls.at(-1)![0], "http://localhost").searchParams;
+  expect(next.get("org_unit_id")).toBe("47");
+  expect(next.get("position_id")).toBe("2");
 });
