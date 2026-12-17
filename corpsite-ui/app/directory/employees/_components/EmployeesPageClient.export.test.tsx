@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import EmployeesPageClient from "./EmployeesPageClient";
 
-const { getEmployees, exportStaffExcel, replace } = vi.hoisted(() => ({
-  getEmployees: vi.fn(), exportStaffExcel: vi.fn(), replace: vi.fn(),
+const { getEmployees, exportStaffExcel, exportStaffReconciliationExcel, getPositions, replace } = vi.hoisted(() => ({
+  getEmployees: vi.fn(), exportStaffExcel: vi.fn(), exportStaffReconciliationExcel: vi.fn(), getPositions: vi.fn(), replace: vi.fn(),
 }));
 let params = new URLSearchParams();
 let pathname = "/directory/staff";
@@ -17,8 +17,8 @@ vi.mock("./EmployeeDrawer", () => ({ default: () => null }));
 vi.mock("./EmployeeCreateDrawer", () => ({ default: () => null }));
 vi.mock("./ControlListEntryDialog", () => ({ default: () => null }));
 vi.mock("../_lib/api.client", () => ({
-  getEmployees, exportStaffExcel,
-  getPositions: vi.fn(async () => ({ items: [] })),
+  getEmployees, exportStaffExcel, exportStaffReconciliationExcel,
+  getPositions,
   getDepartments: vi.fn(async () => ({ items: [] })),
   mapApiErrorToMessage: String,
 }));
@@ -33,7 +33,9 @@ beforeEach(() => {
   params = new URLSearchParams();
   getEmployees.mockReset().mockResolvedValue({ items: [{ id: "1", fio: "Иванов" }], total: 231 });
   exportStaffExcel.mockReset().mockResolvedValue(undefined);
+  exportStaffReconciliationExcel.mockReset().mockResolvedValue(undefined);
   replace.mockReset();
+  getPositions.mockReset().mockResolvedValue({ items: [] });
 });
 afterEach(cleanup);
 
@@ -41,6 +43,16 @@ it.each(["/directory/staff", "/directory/staff/"])("shows export on the staff ro
   pathname = route;
   render(<EmployeesPageClient {...props} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Выгрузить в Excel" })).toBeEnabled());
+  expect(screen.getByRole("button", { name: "Общий список для сверки (Excel)" })).toBeEnabled();
+});
+
+it("exports the unfiltered reconciliation list even when the roster filter is empty", async () => {
+  params = new URLSearchParams("q=несуществующий&offset=100&limit=1");
+  getEmployees.mockResolvedValue({ items: [], total: 0 });
+  render(<EmployeesPageClient {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Общий список для сверки (Excel)" }));
+  await waitFor(() => expect(exportStaffReconciliationExcel).toHaveBeenCalledExactlyOnceWith());
+  expect(exportStaffExcel).not.toHaveBeenCalled();
 });
 
 it.each(["/directory/employees", "/directory/personnel", "/directory/staffing", "/directory/staff/archive"])("does not add staff export to another route: %s", async (route) => {
@@ -61,7 +73,7 @@ it("uses updated applied filters after navigation without exporting the visible 
   fireEvent.click(screen.getByRole("button", { name: "Выгрузить в Excel" }));
   await waitFor(() => expect(exportStaffExcel).toHaveBeenCalledExactlyOnceWith({
     status: "active", q: "Петров", org_group_id: 2, org_unit_id: "3",
-    department_id: "5", position_id: "4", include_children: true, include_applicants: false,
+    department_id: "5", position_id: "4", include_children: true, include_applicants: false, has_login: false,
   }));
 });
 
@@ -144,4 +156,26 @@ it("prevents duplicate downloads and shows export errors", async () => {
   reject(new Error("Не удалось выгрузить список в Excel."));
   expect(await screen.findByRole("status")).toHaveTextContent("Не удалось выгрузить");
   expect(await screen.findByRole("button", { name: "Выгрузить в Excel" })).toBeEnabled();
+});
+
+
+it("offers department positions and opens the full catalog via Other", async () => {
+  params = new URLSearchParams("org_group_id=1&org_unit_id=47");
+  getPositions.mockImplementation(async (query) => ({
+    items: query.org_unit_id === 47
+      ? [{ position_id: 1, name: "Хирург" }]
+      : [{ position_id: 1, name: "Хирург" }, { position_id: 2, name: "Инженер" }],
+  }));
+  render(<EmployeesPageClient {...props} />);
+  const positions = within(screen.getByRole("combobox", { name: "Должность" }));
+  await positions.findByRole("option", { name: "Хирург" });
+  expect(getPositions).toHaveBeenCalledWith(expect.objectContaining({ org_unit_id: 47, scope: "allowed" }));
+  expect(positions.queryByRole("option", { name: "Инженер" })).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Должность" }), { target: { value: "other" } });
+  await positions.findByRole("option", { name: "Инженер" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Должность" }), { target: { value: "2" } });
+  const next = new URL(replace.mock.calls.at(-1)![0], "http://localhost").searchParams;
+  expect(next.get("org_unit_id")).toBe("47");
+  expect(next.get("position_id")).toBe("2");
 });

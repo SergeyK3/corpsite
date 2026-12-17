@@ -153,6 +153,7 @@ export async function getEmployees(args: {
   org_unit_id?: number | string | null;
   include_children?: boolean;
   include_applicants?: boolean;
+  has_login?: boolean;
   q?: string | null;
   limit?: number | string;
   offset?: number | string;
@@ -167,6 +168,7 @@ export async function getEmployees(args: {
     org_unit_id: args.org_unit_id ?? undefined,
     include_children: args.include_children ? "true" : undefined,
     include_applicants: args.include_applicants ? "true" : undefined,
+    has_login: args.has_login ? "true" : undefined,
     q: args.q ?? undefined,
     limit: args.limit ?? 50,
     offset: args.offset ?? 0,
@@ -182,6 +184,7 @@ export async function exportStaffExcel(args: Parameters<typeof getEmployees>[0])
   const qs = buildQuery({
     ...filters,
     include_children: filters.include_children ? "true" : undefined,
+    has_login: filters.has_login ? "true" : undefined,
   });
   const res = await fetch(`${resolveApiUrl("/directory/employees/export.xlsx")}?${qs}`, {
     headers: apiAuthHeaders(),
@@ -193,6 +196,15 @@ export async function exportStaffExcel(args: Parameters<typeof getEmployees>[0])
   downloadExcelBlob(blob, "Персонал.xlsx");
 }
 
+export async function exportStaffReconciliationExcel(): Promise<void> {
+  const res = await fetch(resolveApiUrl("/directory/employees/reconciliation.xlsx"), {
+    headers: apiAuthHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error("Не удалось выгрузить общий список для сверки.");
+  downloadExcelBlob(await res.blob(), "Общий список для сверки.xlsx");
+}
+
 /**
  * Р”РµС‚Р°Р»Рё СЃРѕС‚СЂСѓРґРЅРёРєР°
  */
@@ -200,6 +212,26 @@ export async function getEmployee(employeeId: string, includeAssignments = false
   const id = String(employeeId).trim();
   if (!id) throw new Error("Employee id is empty");
   return apiGetJson<EmployeeDetails>(`/directory/employees/${encodeURIComponent(id)}${includeAssignments ? "?include_assignments=true" : ""}`);
+}
+
+export type FirstPrimaryAssignmentEligibility = {
+  eligible: boolean;
+  code: string | null;
+};
+
+export async function getFirstPrimaryAssignmentEligibility(employeeId: string): Promise<FirstPrimaryAssignmentEligibility> {
+  const id = String(employeeId).trim();
+  if (!id) throw new Error("Employee id is empty");
+  return apiGetJson<FirstPrimaryAssignmentEligibility>(
+    `/directory/employees/${encodeURIComponent(id)}/first-primary-assignment/eligibility`,
+  );
+}
+
+export async function fillEmployeePersonnelNumber(employeeId: string, personnelNumber: string): Promise<EmployeeDetails> {
+  return apiPatchJson<EmployeeDetails>(
+    `/directory/employees/${encodeURIComponent(employeeId)}/personnel-number`,
+    { personnel_number: personnelNumber },
+  );
 }
 
 /**
@@ -459,6 +491,25 @@ export async function correctEmployee(
   );
 }
 
+/** Correct only the current primary assignment's position, without an order. */
+export async function correctEmployeePosition(
+  employeeId: string,
+  body: {
+    expected_assignment_id: number;
+    expected_position_id: number;
+    position_id: number;
+    reason: string;
+  },
+): Promise<EmployeeCorrectResponse> {
+  const id = String(employeeId).trim();
+  if (!id) throw new Error("Employee id is empty");
+  if (!body.reason.trim()) throw new Error("reason is required");
+  return apiPostJson<EmployeeCorrectResponse>(
+    `/directory/employees/${encodeURIComponent(id)}/correct-position`,
+    { ...body, reason: body.reason.trim() },
+  );
+}
+
 /** Administrative work-status correction; it does not create a personnel order. */
 export async function correctEmployeeStatus(
   employeeId: string,
@@ -471,6 +522,13 @@ export async function correctEmployeeStatus(
     throw new Error("status must be working or not_working");
   }
   const payload: Record<string, unknown> = { status };
+  if (body.expected_assignment_id !== undefined) {
+    payload.expected_assignment_id = body.expected_assignment_id;
+    payload.expected_assignment_rate = body.expected_assignment_rate ?? null;
+  }
+  if (body.employment_rate !== undefined) payload.employment_rate = body.employment_rate;
+  if (body.appointment_order_number !== undefined) payload.appointment_order_number = body.appointment_order_number;
+  if (body.appointment_order_date !== undefined) payload.appointment_order_date = body.appointment_order_date;
   const reason = String(body.reason ?? "").trim();
   const comment = String(body.comment ?? "").trim();
   if (reason) payload.reason = reason;
@@ -540,6 +598,8 @@ export async function createUser(body: UserCreatePayload): Promise<UserDTO> {
     login,
     password,
     is_active: body.is_active !== false,
+      must_change_password: body.must_change_password === true,
+    test_account: body.test_account === true,
   };
 
   if (body.unit_id != null && Number.isFinite(Number(body.unit_id))) {
@@ -581,10 +641,12 @@ export async function getPositions(args?: {
   org_unit_id?: number;
   org_group_id?: number;
   scope?: "used" | "allowed";
+  selectable_only?: boolean;
 }): Promise<any> {
   const qs = buildQuery({
     limit: args?.limit ?? 200,
     offset: args?.offset ?? 0,
+    selectable_only: args?.selectable_only === false ? "false" : "true",
     org_unit_id: args?.org_unit_id,
     org_group_id: args?.org_group_id,
     scope: args?.scope,

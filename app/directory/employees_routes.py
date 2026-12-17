@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 from typing import Any, Dict, Optional, List, Literal, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -14,6 +15,8 @@ from app.auth import get_current_user
 from app.db.engine import engine
 from app.security.directory_scope import is_privileged as _is_privileged
 from app.security.admin_permissions import HR_ENROLLMENT_MANAGER_CODE, has_admin_permission
+from app.security.personnel_admin_guard import evaluate_personnel_admin_access
+from app.services.ppr_query_access_service import include_sensitive_identity_fields
 from app.services.employee_hard_delete_service import (
     BULK_HARD_DELETE_MAX,
 )
@@ -41,6 +44,11 @@ from app.services.manual_assignment_change_service import (
     change_employee_assignment,
 )
 from app.services.assignment_type_service import set_current_assignment_manual_type
+from app.services.current_assignment_position_correction import correct_current_assignment_position
+from app.services.first_primary_assignment_service import (
+    FirstPrimaryAssignmentError, create_first_primary_assignment,
+    first_primary_assignment_eligibility,
+)
 
 from .common import as_http500, call_service
 from .rbac import (
@@ -99,6 +107,20 @@ class EmployeeUpdateIn(BaseModel):
     full_name: Optional[str] = Field(default=None, min_length=1, max_length=500)
 
 
+class EmployeePersonnelNumberIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    personnel_number: str = Field(..., min_length=1, max_length=64)
+
+    @field_validator("personnel_number")
+    @classmethod
+    def validate_number(cls, value: str) -> str:
+        number = value.strip()
+        if not number:
+            raise ValueError("Укажите табельный номер.")
+        return number
+
+
 class EmployeeTransferIn(BaseModel):
     to_org_unit_id: int = Field(..., ge=1)
     to_position_id: Optional[int] = Field(default=None, ge=1)
@@ -119,9 +141,29 @@ class EmployeeAssignmentChangeIn(BaseModel):
     comment: Optional[str] = Field(default=None, max_length=2000)
 
 
+class FirstPrimaryAssignmentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_person_id: int = Field(..., ge=1)
+    org_unit_id: int = Field(..., ge=1)
+    position_id: int = Field(..., ge=1)
+    rate: Decimal = Field(..., gt=0, le=Decimal("1.5"))
+    start_date: date
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
 class EmployeeAssignmentTypeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     manual_type_code: Optional[int] = Field(..., ge=1, le=4)
+
+
+class EmployeePositionCorrectionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_assignment_id: int = Field(..., ge=1)
+    expected_position_id: int = Field(..., ge=1)
+    position_id: int = Field(..., ge=1)
+    reason: str = Field(..., min_length=1, max_length=500)
 
 
 class EmployeeCorrectOrgUnitIn(BaseModel):
@@ -181,6 +223,11 @@ class EmployeeStatusCorrectionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: Literal["working", "not_working"]
+    expected_assignment_id: Optional[int] = Field(default=None, ge=1)
+    expected_assignment_rate: Optional[float] = None
+    employment_rate: Optional[float] = Field(default=None, gt=0, le=1.5)
+    appointment_order_number: Optional[str] = Field(default=None, max_length=200)
+    appointment_order_date: Optional[date] = None
     reason: Optional[str] = Field(default=None, max_length=500)
     comment: Optional[str] = Field(default=None, max_length=2000)
 
@@ -423,6 +470,7 @@ def list_employees(
         default=False,
         description="Include PPR applicants (CANDIDATE without active employee) in roster.",
     ),
+    has_login: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     sort: Optional[str] = Query(default=None),
@@ -449,6 +497,8 @@ def list_employees(
             org_unit_id=org_unit_id,
             include_children=include_children,
             include_applicants=include_applicants,
+            has_login=has_login,
+            include_test_marks=(int(user.get("role_id") or 0) == 2 and not user.get("is_sysadmin_assistant")),
             limit=limit,
             offset=offset,
             sort=sort,
@@ -470,11 +520,12 @@ def export_employees(
     org_group_id: Optional[int] = Query(default=None, ge=1),
     org_unit_id: Optional[int] = Query(default=None, ge=1),
     include_children: bool = Query(default=False),
+    has_login: bool = Query(default=False),
     sort: Optional[str] = Query(default=None),
     order: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Response:
-    from app.services.staff_export import build_staff_workbook
+    from app.services.staff_export import build_staff_workbook, fetch_staff_logins
 
     # Use the roster route itself so visibility, filtering and ordering stay identical.
     items: List[Dict[str, Any]] = []
@@ -483,6 +534,7 @@ def export_employees(
             status=status, q=q, department_id=department_id, position_id=position_id,
             org_group_id=org_group_id, org_unit_id=org_unit_id,
             include_children=include_children, include_applicants=False,
+            has_login=has_login,
             limit=200, offset=len(items), sort=sort, order=order, user=user,
         )
         page = result["items"]
@@ -491,11 +543,43 @@ def export_employees(
             break
     if not items:
         raise HTTPException(status_code=404, detail="Нет записей для выгрузки по текущим фильтрам.")
+    logins_by_employee_id = fetch_staff_logins([int(item["id"]) for item in items])
     return Response(
-        content=build_staff_workbook(items),
+        content=build_staff_workbook(items, logins_by_employee_id),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="staff.xlsx"', "Cache-Control": "no-store"},
     )
+
+
+@router.get("/employees/reconciliation.xlsx")
+def export_staff_reconciliation(
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Response:
+    """Full current-assignment workbook under the same roster visibility scope."""
+    from app.services.staff_reconciliation_export import (
+        build_reconciliation_workbook, fetch_current_assignments,
+    )
+
+    try:
+        scope = compute_scope(int(user["user_id"]), user)
+        require_personnel_visibility_or_403(user, scope)
+        as_of, rows = fetch_current_assignments(
+            engine,
+            scope_unit_id=scope["scope_unit_id"],
+            scope_unit_ids=scope["scope_unit_ids"],
+        )
+        return Response(
+            content=build_reconciliation_workbook(rows, as_of=as_of),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": 'attachment; filename="staff-reconciliation.xlsx"',
+                "Cache-Control": "no-store",
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise as_http500(exc)
 
 
 @router.post("/employees", status_code=201)
@@ -519,7 +603,7 @@ def create_employee(
             """
             SELECT position_id
             FROM public.positions
-            WHERE position_id = :position_id
+            WHERE position_id = :position_id AND record_kind <> 'search_synonym'
             LIMIT 1
             """
         )
@@ -623,6 +707,65 @@ def update_employee(
         raise HTTPException(status_code=409, detail="Unable to update employee.")
     except Exception as e:
         raise as_http500(e)
+
+
+@router.patch("/employees/{employee_id}/personnel-number")
+def fill_employee_personnel_number(
+    employee_id: int = Path(..., ge=1),
+    body: EmployeePersonnelNumberIn = ...,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    if not (_is_privileged(user) or evaluate_personnel_admin_access(user)
+            or has_admin_permission(int(user["user_id"]), HR_ENROLLMENT_MANAGER_CODE)):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+
+    try:
+        scope = compute_scope(int(user["user_id"]), user)
+        call_service(svc_get_employee, scope_unit_id=scope["scope_unit_id"],
+                     scope_unit_ids=scope["scope_unit_ids"], employee_id=str(employee_id))
+        with engine.begin() as conn:
+            current = conn.execute(
+                text("SELECT employee_id, personnel_number FROM public.employees WHERE employee_id=:employee_id FOR UPDATE"),
+                {"employee_id": employee_id},
+            ).mappings().one_or_none()
+            if current is None:
+                raise HTTPException(status_code=404, detail="Сотрудник не найден.")
+            old_number = current["personnel_number"]
+            if old_number == body.personnel_number:
+                raise HTTPException(status_code=409, detail="Укажите другой табельный номер.")
+            result = conn.execute(
+                text("""
+                    UPDATE public.employees
+                    SET personnel_number=:number, updated_at=now()
+                    WHERE employee_id=:employee_id
+                    RETURNING employee_id
+                """),
+                {"employee_id": employee_id, "number": body.personnel_number},
+            ).scalar_one_or_none()
+            if result != employee_id:
+                raise HTTPException(status_code=409, detail="Карточка изменилась. Обновите страницу.")
+            conn.execute(
+                text("""
+                    INSERT INTO public.audit_log(actor_user_id, entity, entity_id, action, before_data, after_data)
+                    VALUES (:actor, 'employees', :employee_id, 'personnel_number_corrected',
+                            jsonb_build_object('personnel_number', :old_number),
+                            jsonb_build_object('personnel_number', :new_number))
+                """),
+                {"actor": int(user["user_id"]), "employee_id": employee_id,
+                 "old_number": old_number, "new_number": body.personnel_number},
+            )
+        return call_service(
+            svc_get_employee,
+            scope_unit_id=None,
+            scope_unit_ids=None,
+            employee_id=str(employee_id),
+        )
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Не удалось сохранить табельный номер.") from exc
+    except Exception as exc:
+        raise as_http500(exc)
 
 
 @router.post("/employees/{employee_id}/terminate")
@@ -732,6 +875,43 @@ def create_personnel_event_route(
         raise HTTPException(status_code=409, detail="Unable to create personnel event.")
     except Exception as e:
         raise as_http500(e)
+
+
+@router.get("/employees/{employee_id}/first-primary-assignment/eligibility")
+def first_primary_assignment_eligibility_route(
+    employee_id: int = Path(..., ge=1),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    actor_user_id = int(user["user_id"])
+    if not (_is_privileged(user) or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)):
+        raise HTTPException(status_code=403, detail="HR enrollment management access required.")
+    try:
+        with engine.connect() as conn:
+            return first_primary_assignment_eligibility(conn, employee_id=employee_id)
+    except FirstPrimaryAssignmentError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from None
+
+
+@router.post("/employees/{employee_id}/first-primary-assignment")
+def first_primary_assignment_route(
+    employee_id: int = Path(..., ge=1),
+    body: FirstPrimaryAssignmentIn = ...,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    actor_user_id = int(user["user_id"])
+    if not (_is_privileged(user) or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)):
+        raise HTTPException(status_code=403, detail="HR enrollment management access required.")
+    try:
+        with engine.begin() as conn:
+            return create_first_primary_assignment(
+                conn, employee_id=employee_id, expected_person_id=body.expected_person_id,
+                org_unit_id=body.org_unit_id, position_id=body.position_id, rate=body.rate,
+                start_date=body.start_date, reason=body.reason, actor_user_id=actor_user_id,
+            )
+    except FirstPrimaryAssignmentError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from None
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="First assignment conflicted with current data.") from exc
 
 
 @router.post("/employees/{employee_id}/assignment-change")
@@ -855,6 +1035,43 @@ def transfer_employee(
         raise as_http500(e)
 
 
+@router.post("/employees/{employee_id}/correct-position")
+def correct_employee_position(
+    employee_id: int = Path(..., ge=1),
+    body: EmployeePositionCorrectionIn = ...,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    actor_user_id = int(user["user_id"])
+    role_code = str(user.get("role_code") or "").strip().upper()
+    if not (
+        _is_privileged(user)
+        or role_code in {"ADMIN", "HR_HEAD"}
+        or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
+    ):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+    try:
+        with engine.begin() as conn:
+            event = correct_current_assignment_position(
+                conn,
+                employee_id=employee_id,
+                expected_assignment_id=body.expected_assignment_id,
+                expected_position_id=body.expected_position_id,
+                position_id=body.position_id,
+                reason=body.reason,
+                actor_user_id=actor_user_id,
+            )
+        item = svc_get_employee(
+            employee_id=str(employee_id), scope_unit_id=None, scope_unit_ids=None,
+        )
+        return {"item": item, "event": event}
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Position correction conflicted with current state.") from exc
+    except Exception as exc:
+        raise as_http500(exc)
+
+
 @router.post("/employees/{employee_id}/correct")
 def correct_employee(
     employee_id: str = Path(..., min_length=1),
@@ -865,7 +1082,7 @@ def correct_employee(
         actor_user_id = int(user["user_id"])
         if not (
             _is_privileged(user)
-            or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
+                or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
         ):
             raise HTTPException(status_code=403, detail="Forbidden.")
 
@@ -945,7 +1162,7 @@ def correct_employee_status(
         allowed = (
             _is_privileged(user)
             or role_code in {"ADMIN", "HR_HEAD"}
-            or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
+                or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
         )
         if not allowed:
             raise HTTPException(status_code=403, detail="Employee status correction access required.")
@@ -957,6 +1174,12 @@ def correct_employee_status(
             employee_id=employee_id,
             status=body.status,
             reason=body.reason,
+            expected_assignment_id=body.expected_assignment_id,
+            expected_assignment_rate=body.expected_assignment_rate,
+            employment_rate=body.employment_rate,
+            appointment_order_number=body.appointment_order_number,
+            appointment_order_date=body.appointment_order_date,
+            appointment_order_provided=bool({"appointment_order_number", "appointment_order_date"} & body.model_fields_set),
             comment=body.comment,
             created_by=actor_user_id,
         )
@@ -1024,7 +1247,7 @@ def list_employee_events(
         actor_user_id = int(user["user_id"])
         if not (
             _is_privileged(user)
-            or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
+                or has_admin_permission(actor_user_id, HR_ENROLLMENT_MANAGER_CODE)
         ):
             raise HTTPException(status_code=403, detail="Forbidden.")
 
@@ -1067,13 +1290,26 @@ def get_employee(
         scope_unit_id: Optional[int] = scope["scope_unit_id"]
         scope_unit_ids: Optional[List[int]] = scope["scope_unit_ids"]
 
-        return call_service(
+        item = call_service(
             svc_get_employee,
             scope_unit_id=scope_unit_id,
             scope_unit_ids=scope_unit_ids,
             employee_id=employee_id,
             **({"include_assignments": True} if include_assignments else {}),
         )
+        with engine.connect() as conn:
+            iin = conn.execute(text("""
+                SELECT COALESCE(
+                    (SELECT p.iin FROM public.persons p WHERE p.person_id=e.person_id),
+                    (SELECT ei.identity_value FROM public.employee_identities ei
+                     WHERE ei.employee_id=e.employee_id AND ei.identity_type='IIN'
+                       AND ei.valid_to IS NULL ORDER BY ei.identity_id DESC LIMIT 1))
+                FROM public.employees e WHERE e.employee_id=:employee_id
+            """), {"employee_id": int(item["id"])}).scalar_one_or_none()
+        if iin and not include_sensitive_identity_fields(user):
+            iin = f"********{str(iin)[-4:]}"
+        item["iin"] = iin
+        return item
 
     except HTTPException:
         raise

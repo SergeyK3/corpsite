@@ -12,6 +12,7 @@ import {
 
 import AccessTab from "./tabs/AccessTab";
 import AssignmentsTab from "./tabs/AssignmentsTab";
+import TimesheetReviewersTab from "./tabs/TimesheetReviewersTab";
 import AuditTab from "./tabs/AuditTab";
 import EnrollmentTab from "./tabs/EnrollmentTab";
 import UserLinkageReviewTab from "./tabs/UserLinkageReviewTab";
@@ -26,6 +27,7 @@ type MainTab =
   | "access"
   | "enrollment"
   | "assignments"
+  | "timesheet-reviewers"
   | "audit"
   | "visibility"
   | "user-linkage-review"
@@ -54,7 +56,7 @@ function tabButtonClass(active: boolean): string {
 export default function SystemAdminClient() {
   const me = useCurrentUser();
   const searchParams = useSearchParams();
-  const [activeTab, setActiveTab] = useState<MainTab>(searchParams.get("section") === "data-cleanup" ? "data-cleanup" : "users");
+  const [activeTab, setActiveTab] = useState<MainTab>(searchParams.get("section") === "data-cleanup" ? "data-cleanup" : searchParams.get("section") === "timesheet-reviewers" ? "timesheet-reviewers" : "users");
 
   return (
     <div className="space-y-4">
@@ -85,6 +87,7 @@ export default function SystemAdminClient() {
         {me?.has_user_access_admin ? <Link href="/admin/system/access-management" className={tabButtonClass(false)}>Управление доступом</Link> : null}
         {canSeeTestPersonnelAdmin(me) ? <button type="button" onClick={() => setActiveTab("data-cleanup")} className={tabButtonClass(activeTab === "data-cleanup")}>Очистка данных</button> : null}
         {me?.is_system_admin ? <button type="button" onClick={() => setActiveTab("quality-control")} className={tabButtonClass(activeTab === "quality-control")} aria-current={activeTab === "quality-control" ? "page" : undefined}>Контроль качества приказов</button> : null}
+        {me?.is_system_admin ? <button type="button" onClick={() => setActiveTab("timesheet-reviewers")} className={tabButtonClass(activeTab === "timesheet-reviewers")} aria-current={activeTab === "timesheet-reviewers" ? "page" : undefined}>Согласование табелей</button> : null}
       </nav>
 
       <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-950">
@@ -93,6 +96,7 @@ export default function SystemAdminClient() {
         {activeTab === "visibility" ? <VisibilityTab /> : null}
         {activeTab === "enrollment" ? <EnrollmentTab /> : null}
         {activeTab === "assignments" ? <AssignmentsTab /> : null}
+        {activeTab === "timesheet-reviewers" && me?.is_system_admin ? <TimesheetReviewersTab /> : null}
         {activeTab === "user-linkage-review" ? <UserLinkageReviewTab /> : null}
         {activeTab === "audit" ? <AuditTab /> : null}
         {activeTab === "quality-control" ? <PersonnelOrderQualityControlPanel /> : null}

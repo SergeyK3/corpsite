@@ -13,6 +13,7 @@ import {
 import ErrorBanner, { SuccessBanner } from "../shared/ErrorBanner";
 import ConfirmDialog from "../shared/ConfirmDialog";
 import FieldDiffList from "../shared/FieldDiffList";
+import AdminSystemStaffFilterBar, { type AdminSystemStaffFilters } from "../AdminSystemStaffFilterBar";
 
 type AppliedSnapshot = {
   employee_id: number;
@@ -27,6 +28,7 @@ type BulkConfirm = {
 
 export default function AssignmentsTab() {
   const [items, setItems] = useState<AssignmentDriftItem[]>([]);
+  const [staffFilters, setStaffFilters] = useState<AdminSystemStaffFilters>({});
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -41,7 +43,7 @@ export default function AssignmentsTab() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchAssignmentDrift({ limit: 200 });
+      const res = await fetchAssignmentDrift({ limit: 200, ...staffFilters });
       setItems(res.items);
       setTotal(res.total);
       setSelected(new Set());
@@ -50,7 +52,7 @@ export default function AssignmentsTab() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [staffFilters]);
 
   useEffect(() => {
     void load();
@@ -170,6 +172,7 @@ export default function AssignmentsTab() {
 
   return (
     <div className="space-y-4">
+      <AdminSystemStaffFilterBar capabilities={{ group: true, unit: true, position: true, fio: true }} onApply={setStaffFilters} />
       <ErrorBanner message={error} />
       <SuccessBanner message={success} />
 

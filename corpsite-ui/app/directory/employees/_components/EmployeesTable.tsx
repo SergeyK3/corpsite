@@ -8,7 +8,6 @@ import { buildEmployeeCardHref, buildPersonalCardHref } from "@/lib/employeeCard
 import {
   HR_DOSSIER_MISSING_EMPLOYEE_ID_TOOLTIP,
   OPEN_HR_DOSSIER_CTA,
-  OPEN_PERSONAL_CARD_CTA,
 } from "@/lib/personnelCardTerminology";
 import EmployeeStatusBadge from "./EmployeeStatusBadge";
 import {
@@ -27,14 +26,16 @@ type Props = {
   onChangePage: (nextOffset: number) => void;
   /** HR import journal: single «Открыть» link to /card. */
   showCard2Button?: boolean;
-  /** Staff «Персонал»: one «Открыть» link straight to PPR personal card. */
+  /** Staff «Персонал»: task and selected Person card actions. */
   directPersonalCardNav?: boolean;
+  returnToHref?: string;
   /** Compact columns: ФИО, должность, отделение, статус, ставки, открыть. */
   managementView?: boolean;
-  /** Sysadmin hard-delete on /directory/staff. */
+  /** Guarded test-data cleanup for SYSADMIN on /directory/staff. */
   showAdminDelete?: boolean;
-  deletingEmployeeId?: string | null;
-  onDeleteEmployee?: (item: EmployeeListItem) => void;
+  showBatchSelect?: boolean;
+  selectedEmployeeIds?: Set<number>;
+  onToggleEmployee?: (employeeId: number, fullName: string) => void;
   onCorrectEmployeeStatus?: (item: EmployeeListItem) => void;
   /** Staff «Персонал»: server-side sort via column headers. */
   sortable?: boolean;
@@ -76,9 +77,6 @@ const actionStatusCorrectionClass =
 const actionDisabledClass =
   "rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-2.5 py-1 text-[12px] leading-4 text-zinc-900 dark:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-50";
 
-const actionDeleteClass =
-  "rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-2.5 py-1 text-[12px] leading-4 text-red-800 dark:text-red-200 transition hover:bg-red-100 dark:hover:bg-red-900/50 disabled:cursor-not-allowed disabled:opacity-50";
-
 function getPersonId(it: any): number | null {
   const raw = it?.person_id ?? it?.personId;
   if (raw == null) return null;
@@ -86,32 +84,17 @@ function getPersonId(it: any): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-function PersonalCardOpenAction({ item }: { item: any }) {
-  const personId = getPersonId(item);
+function StaffTasksAction({ item }: { item: EmployeeListItem }) {
   const employeeId = getEmployeeId(item);
-
-  if (personId != null) {
-    return (
-      <Link
-        href={buildPersonalCardHref({ personId })}
-        title={OPEN_PERSONAL_CARD_CTA}
-        aria-label={OPEN_PERSONAL_CARD_CTA}
-        className={actionLinkClass}
-      >
-        Открыть
-      </Link>
-    );
-  }
-
   if (employeeId) {
     return (
       <Link
-        href={buildEmployeeCardHref(employeeId)}
-        title={OPEN_PERSONAL_CARD_CTA}
-        aria-label={OPEN_PERSONAL_CARD_CTA}
+        href="/tasks"
+        title="Задачи"
+        aria-label="Задачи"
         className={actionLinkClass}
       >
-        Открыть
+        Задачи
       </Link>
     );
   }
@@ -125,10 +108,21 @@ function PersonalCardOpenAction({ item }: { item: any }) {
         aria-label={HR_DOSSIER_MISSING_EMPLOYEE_ID_TOOLTIP}
         className={actionDisabledClass}
       >
-        Открыть
+        Задачи
       </button>
     </span>
   );
+}
+
+function PersonalCardLink({ item, returnToHref }: { item: EmployeeListItem; returnToHref?: string }) {
+  const personId = getPersonId(item);
+  if (personId == null) {
+    return <span className="inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400" title="У сотрудника нет связи с Person. Обратитесь в отдел кадров.">
+      <button type="button" disabled aria-label="Личная карточка недоступна: нет связи с Person" className={actionDisabledClass}>ЛК</button>
+      <span>Нет связи с личной карточкой</span>
+    </span>;
+  }
+  return <Link href={buildPersonalCardHref({ personId }, { returnTo: returnToHref })} title="Личная карточка" aria-label="Личная карточка" className={actionLinkClass}>Личная карточка</Link>;
 }
 
 const sortableHeaderClass =
@@ -188,10 +182,12 @@ export default function EmployeesTable({
   onChangePage,
   showCard2Button = false,
   directPersonalCardNav = false,
+  returnToHref,
   managementView = false,
   showAdminDelete = false,
-  deletingEmployeeId = null,
-  onDeleteEmployee,
+  showBatchSelect = false,
+  selectedEmployeeIds = new Set(),
+  onToggleEmployee,
   onCorrectEmployeeStatus,
   sortable = false,
   sortColumn = null,
@@ -200,7 +196,7 @@ export default function EmployeesTable({
 }: Props) {
   const page = Math.floor(offset / limit) + 1;
   const pages = Math.max(1, Math.ceil(Math.max(total, 1) / limit));
-  const colSpan = managementView ? 7 : 9;
+  const colSpan = managementView ? (showAdminDelete ? 10 : 9) + (showBatchSelect ? 1 : 0) : 10;
   const canSort = sortable && !!onSortColumn;
 
   const thClass =
@@ -230,10 +226,14 @@ export default function EmployeesTable({
             <tr className="bg-zinc-100 dark:bg-zinc-900 text-left">
               {!managementView ? (
                 <th className={`w-[72px] ${thClass}`}>
-                  Таб. №
+                  ID сотрудника
                 </th>
               ) : null}
+              {managementView && showAdminDelete ? <th className={`w-[110px] ${thClass}`}>ID сотрудника</th> : null}
+              {showBatchSelect ? <th className={`w-[44px] ${thClass}`} aria-label="Выбор сотрудников" /> : null}
               {headerCell("ФИО", "fio", `min-w-[300px] ${thClass}`)}
+              <th className={`min-w-[130px] ${thClass}`}>Логин</th>
+              {managementView ? <th className={`min-w-[140px] ${thClass}`}>Табельный номер</th> : null}
               {!managementView ? null : headerCell("Должность", "position", `min-w-[220px] ${thClass}`)}
               {managementView ? <th className={`min-w-[170px] ${thClass}`}>Тип</th> : null}
               {headerCell(
@@ -283,10 +283,33 @@ export default function EmployeesTable({
                         {employeeId || "—"}
                       </td>
                     ) : null}
+                    {managementView && showAdminDelete ? (
+                      <td className="px-3 py-1.5 text-[13px] tabular-nums">{employeeId || "—"}</td>
+                    ) : null}
+                    {showBatchSelect ? <td className="px-3 py-1.5">
+                      {Number.isSafeInteger(Number(employeeId)) && Number(employeeId) > 0 && it.record_kind !== "applicant" ? <input
+                        type="checkbox"
+                        checked={selectedEmployeeIds.has(Number(employeeId))}
+                        onChange={() => onToggleEmployee?.(Number(employeeId), fio)}
+                        aria-label={`Выбрать ${fio}, ID ${employeeId}`}
+                        data-testid={`staff-select-employee-${employeeId}`}
+                      /> : null}
+                    </td> : null}
 
                     <td className="px-3 py-1.5 text-[13px] leading-4 text-zinc-900 dark:text-zinc-50">
                       {fio}
+                      {showAdminDelete && it.is_test_marked === true ? (
+                        <span className="ml-2 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">Тестовая запись</span>
+                      ) : null}
                     </td>
+                    <td className="px-3 py-1.5 text-[13px] leading-4 text-zinc-600 dark:text-zinc-400">
+                      {String(it.login ?? "").trim() || "Нет логина"}
+                    </td>
+                    {managementView ? (
+                      <td className="px-3 py-1.5 text-[13px] leading-4 tabular-nums text-zinc-900 dark:text-zinc-50">
+                        {it.personnel_number || "—"}
+                      </td>
+                    ) : null}
 
                     {managementView ? (
                       <td className="px-3 py-1.5 text-[13px] leading-4 text-zinc-600 dark:text-zinc-400">
@@ -345,7 +368,12 @@ export default function EmployeesTable({
                           </button>
                         ) : null}
                         {directPersonalCardNav ? (
-                          <PersonalCardOpenAction item={it} />
+                          <>
+                            <StaffTasksAction item={it} />
+                            {employeeId ? <button type="button" onClick={() => onOpenEmployee(employeeId)}
+                              className={actionLinkClass}>Открыть</button> : null}
+                            <PersonalCardLink item={it} returnToHref={returnToHref} />
+                          </>
                         ) : null}
                         {managementView && directPersonalCardNav && !!employeeId && onCorrectEmployeeStatus ? (
                           <button
@@ -354,7 +382,7 @@ export default function EmployeesTable({
                             className={actionStatusCorrectionClass}
                             data-testid={`employee-status-correction-open-${employeeId}`}
                           >
-                            Исправить статус
+                            Исправить
                           </button>
                         ) : null}
                         {!directPersonalCardNav && !showCard2Button && !!employeeId ? (
@@ -375,17 +403,6 @@ export default function EmployeesTable({
                           >
                             Открыть
                           </Link>
-                        ) : null}
-                        {showAdminDelete && !!employeeId && onDeleteEmployee ? (
-                          <button
-                            type="button"
-                            aria-label={`Удалить ${fio}`}
-                            className={actionDeleteClass}
-                            disabled={loading || deletingEmployeeId === employeeId}
-                            onClick={() => onDeleteEmployee(it as EmployeeListItem)}
-                          >
-                            {deletingEmployeeId === employeeId ? "…" : "Удалить"}
-                          </button>
                         ) : null}
                       </div>
                     </td>

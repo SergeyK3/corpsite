@@ -34,6 +34,7 @@ type Props = {
   onClose: () => void;
   onSubmit: (values: EmployeeAssignmentCorrectionFormValues) => Promise<void> | void;
   onSaveType?: (manualTypeCode: number | null) => Promise<void> | void;
+  onSavePosition?: (values: { expected_assignment_id: number; expected_position_id: number; position_id: number; reason: string }) => Promise<void> | void;
 };
 
 function todayIsoDate(): string {
@@ -66,10 +67,13 @@ export default function EmployeeAssignmentCorrectionDrawer({
   onClose,
   onSubmit,
   onSaveType,
+  onSavePosition,
 }: Props) {
   const [orgGroupId, setOrgGroupId] = React.useState<number | null>(null);
   const [orgUnitId, setOrgUnitId] = React.useState<number | null>(null);
   const [positionId, setPositionId] = React.useState<number | null>(null);
+  const [positionSearch, setPositionSearch] = React.useState("");
+  const [positionReason, setPositionReason] = React.useState("");
   const [fullName, setFullName] = React.useState("");
   const [employmentRate, setEmploymentRate] = React.useState("1");
   const [dateFrom, setDateFrom] = React.useState("");
@@ -133,6 +137,8 @@ export default function EmployeeAssignmentCorrectionDrawer({
       setOrgGroupId(groupId);
       setOrgUnitId(Number.isFinite(orgUnit) && orgUnit > 0 ? orgUnit : null);
       setPositionId(Number.isFinite(position) && position > 0 ? position : null);
+      setPositionSearch("");
+      setPositionReason("");
       setManualTypeCode(details.manual_type_code ?? null);
       setFullName(currentFullName(details));
       setEmploymentRate(Number.isFinite(rate) && rate > 0 ? String(rate) : "1");
@@ -161,6 +167,12 @@ export default function EmployeeAssignmentCorrectionDrawer({
   if (!open || !details) return null;
 
   const inheritedTypeCode = details.position_type_code ?? details.position?.type_code ?? null;
+  const currentPositionId = Number(details.position?.id ?? 0);
+  const currentAssignmentId = Number(details.current_assignment_id ?? details.active_assignment_id ?? 0);
+  const matchingPositions = positionOptions.filter((option) => {
+    const query = positionSearch.trim().toLocaleLowerCase("ru");
+    return !query || option.label.toLocaleLowerCase("ru").includes(query) || String(option.id).includes(query) || option.id === positionId;
+  });
   const inheritedTypeName = positionTypes.find(item => item.code === inheritedTypeCode)?.name
     ?? (details.type_source === "position" ? details.type_name : null)
     ?? "Не указан";
@@ -195,7 +207,6 @@ export default function EmployeeAssignmentCorrectionDrawer({
             e.preventDefault();
             const rate = Number(employmentRate);
             const currentOrgUnitId = Number(details.org_unit?.unit_id ?? 0);
-            const currentPositionId = Number(details.position?.id ?? 0);
             const currentRate = Number(details.rate ?? 1);
             const detailRecord = details as Record<string, unknown>;
             const currentDateFrom = toInputDate(
@@ -209,7 +220,6 @@ export default function EmployeeAssignmentCorrectionDrawer({
             void onSubmit({
               ...(fullName.trim() !== currentFullName(details) ? { full_name: fullName.trim() } : {}),
               ...(orgUnitId != null && orgUnitId !== currentOrgUnitId ? { org_unit_id: orgUnitId } : {}),
-              ...(positionId !== currentPositionId ? { position_id: positionId } : {}),
               ...(Number.isFinite(rate) && rate > 0 && rate !== currentRate ? { employment_rate: rate } : {}),
               ...(nextDateFrom !== (currentDateFrom || null) ? { date_from: nextDateFrom } : {}),
               ...(nextDateTo !== (currentDateTo || null) ? { date_to: nextDateTo } : {}),
@@ -249,7 +259,6 @@ export default function EmployeeAssignmentCorrectionDrawer({
                   onChange={(groupId) => {
                     setOrgGroupId(groupId);
                     setOrgUnitId(null);
-                    setPositionId(null);
                   }}
                 />
                 <div className="mt-3">
@@ -264,14 +273,29 @@ export default function EmployeeAssignmentCorrectionDrawer({
                     unitsError={orgUnitsError}
                     onChange={(unitId) => {
                       setOrgUnitId(unitId);
-                      setPositionId(null);
                     }}
                   />
                 </div>
               </div>
 
-              <label className="grid gap-1">
-                <span className="text-xs font-medium text-zinc-500">Должность *</span>
+              <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 dark:border-blue-900 dark:bg-blue-950/20">
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Исправить должность текущего назначения</h3>
+                <p className="mt-2 text-xs text-zinc-500">Текущая должность</p>
+                <p className="text-sm font-medium text-zinc-900 dark:text-zinc-50" data-testid="assignment-correction-current-position">
+                  {details.position?.name || "Не указана"}{currentPositionId > 0 ? ` · №${currentPositionId}` : ""}
+                </p>
+                <label className="mt-3 grid gap-1">
+                  <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300">Поиск по всему справочнику должностей</span>
+                  <input
+                    data-testid="assignment-correction-position-search"
+                    value={positionSearch}
+                    onChange={(e) => setPositionSearch(e.target.value)}
+                    placeholder="Название или номер должности"
+                    className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                </label>
+                <label className="mt-3 grid gap-1">
+                <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300">Правильная должность</span>
                 <select
                   data-testid="assignment-correction-position"
                   value={positionId != null ? String(positionId) : ""}
@@ -281,18 +305,41 @@ export default function EmployeeAssignmentCorrectionDrawer({
                       parsed != null && Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null,
                     );
                   }}
-                  disabled={!orgUnitId || positionsLoading}
-                  className="rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-                  required
+                  disabled={positionsLoading || !currentAssignmentId || !onSavePosition}
+                  className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
                 >
                   <option value="">{positionsLoading ? "Загрузка…" : "Выберите должность"}</option>
-                  {positionOptions.map((option) => (
+                  {matchingPositions.map((option) => (
                     <option key={option.id} value={String(option.id)}>
                       {option.label}
                     </option>
                   ))}
                 </select>
-              </label>
+                </label>
+                <label className="mt-3 grid gap-1">
+                  <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300">Причина исправления должности *</span>
+                  <input
+                    data-testid="assignment-correction-position-reason"
+                    value={positionReason}
+                    onChange={(e) => setPositionReason(e.target.value)}
+                    className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                </label>
+                <button
+                  type="button"
+                  data-testid="assignment-correction-position-save"
+                  disabled={saving || !onSavePosition || !currentAssignmentId || !positionId || positionId === currentPositionId || !positionReason.trim()}
+                  onClick={() => {
+                    if (onSavePosition && currentAssignmentId && positionId && currentPositionId && positionReason.trim()) {
+                      void onSavePosition({ expected_assignment_id: currentAssignmentId, expected_position_id: currentPositionId, position_id: positionId, reason: positionReason.trim() });
+                    }
+                  }}
+                  className="mt-3 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {saving ? "Сохранение…" : "Исправить должность"}
+                </button>
+                <p className="mt-2 text-xs text-zinc-500">Изменится только должность этого назначения. Кадровый приказ не создаётся.</p>
+              </div>
 
               <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
                 <label className="grid gap-1">
@@ -423,6 +470,9 @@ export default function EmployeeAssignmentCorrectionDrawer({
           )}
 
           <div className="mt-auto flex justify-end gap-2 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+            {positionId != null && positionId !== currentPositionId ? (
+              <p className="mr-auto self-center text-xs text-zinc-500">Должность сохраняется кнопкой «Исправить должность» выше.</p>
+            ) : null}
             <button
               type="button"
               onClick={onClose}
@@ -433,7 +483,7 @@ export default function EmployeeAssignmentCorrectionDrawer({
             </button>
             <button
               type="submit"
-              disabled={saving || !prefillDone || !fullName.trim()}
+              disabled={saving || !prefillDone || !fullName.trim() || (positionId != null && positionId !== currentPositionId)}
               data-testid="assignment-correction-submit"
               className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
             >

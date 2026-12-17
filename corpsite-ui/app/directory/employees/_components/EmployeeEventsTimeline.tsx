@@ -158,7 +158,7 @@ export default function EmployeeEventsTimeline({ employeeId, refreshToken = 0 }:
       }
 
       try {
-        const rawPositions = await getPositions({ limit: 1000, offset: 0 });
+        const rawPositions = await getPositions({ limit: 1000, offset: 0, selectable_only: false });
         const positionItems = Array.isArray(rawPositions)
           ? rawPositions
           : Array.isArray(rawPositions?.items)

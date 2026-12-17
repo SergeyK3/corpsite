@@ -77,6 +77,7 @@ def _lock_parents(conn, *, position_id: int, org_unit_id: int) -> None:
             SELECT position_id
             FROM public.positions
             WHERE position_id = :position_id
+              AND record_kind <> 'search_synonym'
             FOR UPDATE
             """
         ),

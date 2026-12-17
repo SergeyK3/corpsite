@@ -7,29 +7,33 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import OrgScopeFilter from "@/components/OrgScopeFilter";
-import { buildEmployeeCardHref } from "@/lib/employeeCardNav";
 import { ORG_GROUP_ID_PARAM, readOrgScopeFromSearchParams } from "@/lib/orgScope";
 import EmployeesTable from "./EmployeesTable";
 import EmployeeDrawer from "./EmployeeDrawer";
+import StaffEmployeeViewDrawer from "../../staff/_components/StaffEmployeeViewDrawer";
 import EmployeeCreateDrawer from "./EmployeeCreateDrawer";
 import ControlListEntryDialog from "./ControlListEntryDialog";
 import EmployeeStatusCorrectionDrawer, {
   type EmployeeStatusCorrectionFormValues,
 } from "../../personnel/_components/EmployeeStatusCorrectionDrawer";
+import TestEmployeeCleanupDialog from "../../personnel/_components/TestEmployeeCleanupDialog";
+import TestEmployeeCleanupResultDialog from "../../personnel/_components/TestEmployeeCleanupResultDialog";
+import { type TestEmployeeCleanupResult } from "../../personnel/_lib/personnelLkApi.client";
 import type { EmployeeCreateFormValues } from "./EmployeeCreateForm";
 
 import {
   getEmployees,
+  getEmployee,
   exportStaffExcel,
+  exportStaffReconciliationExcel,
   getPositions,
   getDepartments,
   mapApiErrorToMessage,
   createEmployee,
   correctEmployeeStatus,
-  deleteEmployee,
+  correctEmployeePosition,
 } from "../_lib/api.client";
 import { useCurrentUser } from "@/lib/currentUser";
-import { canHardDeleteEmployee } from "@/lib/employeeHardDelete";
 import { getOrgUnitsTree, type TreeNode } from "../../org-units/_lib/api.client";
 import type {
   EmployeeDTO,
@@ -42,6 +46,7 @@ import type { EmployeesFilters } from "../_lib/query";
 
 type Dept = Department;
 type Pos = Position;
+type SearchStatus = { query: string; phase: "loading" | "found" | "empty" | "error"; count?: number };
 
 type Props = {
   pageTitle?: string;
@@ -169,6 +174,7 @@ export default function EmployeesPageClient(props: Props) {
   const positionId = sp.get("position_id") ?? "";
   const status = sp.get("status") ?? "all";
   const qText = sp.get("q") ?? "";
+  const hasLogin = sp.get("has_login") === "true";
   const orgUnitId = sp.get("org_unit_id") ?? "";
   const limitStr = sp.get("limit") ?? "50";
   const offsetStr = sp.get("offset") ?? "0";
@@ -184,6 +190,50 @@ export default function EmployeesPageClient(props: Props) {
     Array.isArray(props.initialPositions) ? props.initialPositions : []
   );
 
+  const staffPositionUnit = isStaffRoute ? Number(orgUnitId || departmentId) : 0;
+  const [catalogUnit, setCatalogUnit] = React.useState<number | null>(null);
+  const [staffPositionOptions, setStaffPositionOptions] = React.useState<{
+    key: string;
+    items: Pos[];
+    error?: string;
+  } | null>(null);
+  const showPositionCatalog = staffPositionUnit > 0 && catalogUnit === staffPositionUnit;
+  const positionOptionsKey = showPositionCatalog ? "catalog" : String(staffPositionUnit);
+
+  React.useEffect(() => {
+    if (!isStaffRoute) return;
+    let cancelled = false;
+    async function loadStaffPositionOptions() {
+      try {
+        const items: Pos[] = [];
+        const limit = 1000;
+        for (let offset = 0; ; offset += limit) {
+          const result = await getPositions({
+            limit,
+            offset,
+            selectable_only: false,
+            ...(staffPositionUnit > 0 && !showPositionCatalog
+              ? { org_unit_id: staffPositionUnit, scope: "allowed" as const }
+              : {}),
+          });
+          if (cancelled) return;
+          const page = normalizeItems<{ id?: number; position_id?: number; name?: string }>(result);
+          items.push(...page.map(normalizePosition).filter(position => position.id != null));
+          if (page.length < limit || offset + page.length >= Number(result?.total)) break;
+        }
+        setStaffPositionOptions({ key: positionOptionsKey, items });
+      } catch (error) {
+        if (!cancelled) {
+          setStaffPositionOptions({ key: positionOptionsKey, items: [], error: mapApiErrorToMessage(error) });
+        }
+      }
+    }
+    void loadStaffPositionOptions();
+    return () => {
+      cancelled = true;
+    };
+  }, [isStaffRoute, staffPositionUnit, showPositionCatalog, positionOptionsKey]);
+
   const [data, setData] = React.useState<EmployeesResponse>(
     props.initialEmployees && Array.isArray(props.initialEmployees.items)
       ? props.initialEmployees
@@ -191,8 +241,10 @@ export default function EmployeesPageClient(props: Props) {
   );
   const [loading, setLoading] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
+  const [reconciliationExporting, setReconciliationExporting] = React.useState(false);
   const [exportMessage, setExportMessage] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState(qText);
+  const [searchStatus, setSearchStatus] = React.useState<SearchStatus | null>(null);
   const [error, setError] = React.useState<string | null>(
     props.initialError ? String(props.initialError) : null
   );
@@ -211,15 +263,38 @@ export default function EmployeesPageClient(props: Props) {
 
   const [employeeRefreshToken, setEmployeeRefreshToken] = React.useState(0);
   const me = useCurrentUser();
-  const [deletingEmployeeId, setDeletingEmployeeId] = React.useState<string | null>(null);
+  const canManualCreate = !readOnly || (
+    isStaffRoute && me?.is_privileged === true && me?.is_sysadmin_assistant !== true
+  );
+  const [testCleanupDialog, setTestCleanupDialog] = React.useState<{
+    employeeId: number; fullName: string; mode: "delete";
+  } | null>(null);
+  const [cleanupMessage, setCleanupMessage] = React.useState<string | null>(null);
+  const [cleanupResult, setCleanupResult] = React.useState<TestEmployeeCleanupResult | null>(null);
   const [statusCorrectionEmployee, setStatusCorrectionEmployee] = React.useState<EmployeeListItem | null>(null);
+  const [correctionAssignments, setCorrectionAssignments] = React.useState<NonNullable<EmployeeDTO["assignments"]>>([]);
+  const [selectedCorrectionAssignmentId, setSelectedCorrectionAssignmentId] = React.useState<number | null>(null);
+  const [correctionAssignmentsLoading, setCorrectionAssignmentsLoading] = React.useState(false);
+  const [correctionAssignmentsError, setCorrectionAssignmentsError] = React.useState<string | null>(null);
+  const correctionAssignmentLoadRef = React.useRef(0);
+  const selectedCorrectionAssignment = correctionAssignments.find(
+    (assignment) => assignment.assignment_id === selectedCorrectionAssignmentId,
+  );
+  const correctionAssignmentId = correctionAssignments.length > 0
+    ? selectedCorrectionAssignment?.assignment_id ?? null
+    : selectedCorrectionAssignmentId;
+  const correctionRate = selectedCorrectionAssignment
+    ? (selectedCorrectionAssignment.rate == null ? null : Number(String(selectedCorrectionAssignment.rate).replace(",", ".")))
+    : correctionAssignmentId == null || statusCorrectionEmployee?.rate == null
+      ? null : Number(String(statusCorrectionEmployee.rate).replace(",", "."));
   const [statusCorrectionSaving, setStatusCorrectionSaving] = React.useState(false);
   const [statusCorrectionError, setStatusCorrectionError] = React.useState<string | null>(null);
 
-  const showStaffAdminDelete = isStaffRoute && canHardDeleteEmployee(me);
+  const showStaffAdminDelete = isStaffRoute && Number(me?.role_id) === 2 && me?.is_sysadmin_assistant !== true;
   const roleCode = String(me?.role_code ?? "").trim().toUpperCase();
   const canCorrectStaffStatus = isStaffRoute && (
-    me?.has_hr_enrollment_manager === true || roleCode === "ADMIN" || roleCode === "HR_HEAD"
+    me?.has_hr_enrollment_manager === true || me?.is_privileged === true
+    || roleCode === "ADMIN" || roleCode === "HR_HEAD"
   );
 
   const prevOrgUnitRef = React.useRef<string>(orgUnitId);
@@ -370,9 +445,10 @@ export default function EmployeesPageClient(props: Props) {
       org_unit_id: inactiveStatus ? null : orgUnitId || null,
       include_children: !inactiveStatus && Boolean(orgUnitId),
       include_applicants: false,
+      has_login: hasLogin,
       q: qText || null,
     };
-  }, [status, departmentId, positionId, orgGroupId, orgUnitId, qText]);
+  }, [status, departmentId, positionId, orgGroupId, orgUnitId, qText, hasLogin]);
 
   React.useEffect(() => setExportMessage(null), [employeeFilters]);
 
@@ -393,10 +469,28 @@ export default function EmployeesPageClient(props: Props) {
     }
   }
 
+  async function handleReconciliationExport() {
+    if (!showStaffExport || reconciliationExporting) return;
+    setExportMessage(null);
+    setReconciliationExporting(true);
+    try {
+      await exportStaffReconciliationExcel();
+    } catch (e) {
+      setExportMessage(e instanceof Error ? e.message : "Не удалось выгрузить общий список для сверки.");
+    } finally {
+      setReconciliationExporting(false);
+    }
+  }
+
   const loadItems = React.useCallback(async () => {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
+    const submittedQuery = qText.trim();
+    if (isStaffRoute) {
+      setSearchStatus(submittedQuery ? { query: submittedQuery, phase: "loading" } : null);
+      if (submittedQuery) setData({ items: [], total: 0 });
+    }
 
     try {
       const json = await getEmployees({
@@ -407,18 +501,21 @@ export default function EmployeesPageClient(props: Props) {
 
       if (seq !== loadSeqRef.current) return;
 
-      setData({
-        items: Array.isArray(json?.items) ? (json.items as EmployeeDTO[]) : [],
-        total: Number(json?.total ?? 0),
-      });
+      const items = Array.isArray(json?.items) ? (json.items as EmployeeDTO[]) : [];
+      const total = Number(json?.total ?? items.length);
+      setData({ items, total });
+      if (isStaffRoute && submittedQuery) {
+        setSearchStatus({ query: submittedQuery, phase: total > 0 ? "found" : "empty", count: total });
+      }
     } catch (e) {
       if (seq !== loadSeqRef.current) return;
       setError(mapApiErrorToMessage(e));
       setData({ items: [], total: 0 });
+      if (isStaffRoute && submittedQuery) setSearchStatus({ query: submittedQuery, phase: "error" });
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [employeeFilters, limitNum, offsetNum]);
+  }, [employeeFilters, limitNum, offsetNum, qText, isStaffRoute]);
 
   React.useEffect(() => {
     void loadItems();
@@ -426,23 +523,28 @@ export default function EmployeesPageClient(props: Props) {
 
   React.useEffect(() => {
     if (!deepLinkEmployeeId) return;
-    if (isStaffRoute) {
-      router.push(buildEmployeeCardHref(deepLinkEmployeeId));
-      return;
-    }
     setDrawerEmployeeId(deepLinkEmployeeId);
     setDrawerOpen(true);
-  }, [deepLinkEmployeeId, isStaffRoute, router]);
+  }, [deepLinkEmployeeId]);
 
   function applySearch() {
-    updateUrl({ q: search }, { resetOffset: true });
+    const submittedQuery = search.trim();
+    if (isStaffRoute) {
+      setSearchStatus(submittedQuery ? { query: submittedQuery, phase: "loading" } : null);
+      if (submittedQuery) {
+        setData({ items: [], total: 0 });
+        setLoading(true);
+      }
+    }
+    if (submittedQuery === qText.trim() && offsetNum === 0) {
+      void loadItems();
+    } else {
+      ++loadSeqRef.current;
+      updateUrl({ q: submittedQuery }, { resetOffset: true });
+    }
   }
 
   function handleOpenEmployee(id: string) {
-    if (isStaffRoute) {
-      router.push(buildEmployeeCardHref(id));
-      return;
-    }
     setDrawerEmployeeId(id);
     setDrawerOpen(true);
   }
@@ -471,36 +573,46 @@ export default function EmployeesPageClient(props: Props) {
 
   async function handleDeleteEmployee(item: EmployeeDTO | EmployeeListItem) {
     const row = item as any;
-    const employeeId = String(row?.employee_id ?? row?.employeeId ?? row?.id ?? "").trim();
+    const employeeId = Number(row?.employee_id ?? row?.employeeId ?? row?.id);
     const fio = String(row?.fio ?? row?.full_name ?? row?.fullName ?? row?.name ?? "сотрудника").trim();
-    if (!employeeId) return;
+    if (!Number.isInteger(employeeId) || employeeId <= 0) return;
+    // The kit dialog loads the authoritative preview, including blockers.
+    setTestCleanupDialog({ employeeId, fullName: fio, mode: "delete" });
+  }
 
-    const confirmed = window.confirm(
-      `Удалить сотрудника «${fio}»?\n\nСотрудник и все связанные данные будут удалены без возможности восстановления.`,
-    );
-    if (!confirmed) return;
-
-    setDeletingEmployeeId(employeeId);
-    setError(null);
-    try {
-      await deleteEmployee(employeeId);
-      setData((prev) => ({
-        items: prev.items.filter((row) => {
-          const rowId = String((row as any)?.employee_id ?? (row as any)?.employeeId ?? (row as any)?.id ?? "");
-          return rowId !== employeeId;
-        }),
-        total: Math.max(0, prev.total - 1),
-      }));
-    } catch (e) {
-      setError(mapApiErrorToMessage(e, "Не удалось удалить сотрудника."));
-    } finally {
-      setDeletingEmployeeId(null);
-    }
+  function handleTestEmployeeDeleted(result: TestEmployeeCleanupResult) {
+    setTestCleanupDialog(null);
+    setCleanupResult(result);
+    setDrawerOpen(false);
+    void loadItems();
   }
 
   function handleOpenStatusCorrection(item: EmployeeListItem) {
     setStatusCorrectionError(null);
     setStatusCorrectionEmployee(item);
+    setCorrectionAssignments([]);
+    setSelectedCorrectionAssignmentId(item.current_assignment_id ?? null);
+    setCorrectionAssignmentsError(null);
+    setCorrectionAssignmentsLoading(true);
+    const sequence = ++correctionAssignmentLoadRef.current;
+    const employeeId = String(item.id ?? "");
+    void getEmployee(employeeId, true).then((details) => {
+      if (sequence !== correctionAssignmentLoadRef.current) return;
+      const assignments = details.assignments ?? [];
+      const unitId = Number(item.org_unit?.unit_id ?? 0);
+      const matchingUnit = assignments.filter((assignment) => assignment.org_unit_id === unitId);
+      const preferred = assignments.find((assignment) => assignment.assignment_id === item.current_assignment_id)
+        ?? (matchingUnit.length === 1 ? matchingUnit[0] : null)
+        ?? (assignments.length === 1 ? assignments[0] : null);
+      setCorrectionAssignments(assignments);
+      setSelectedCorrectionAssignmentId(preferred?.assignment_id ?? null);
+    }).catch((cause) => {
+      if (sequence === correctionAssignmentLoadRef.current) {
+        setCorrectionAssignmentsError(mapApiErrorToMessage(cause));
+      }
+    }).finally(() => {
+      if (sequence === correctionAssignmentLoadRef.current) setCorrectionAssignmentsLoading(false);
+    });
   }
 
   async function handleStatusCorrection(values: EmployeeStatusCorrectionFormValues) {
@@ -518,6 +630,38 @@ export default function EmployeesPageClient(props: Props) {
       void loadItems();
     } catch (e) {
       setStatusCorrectionError(mapApiErrorToMessage(e));
+    } finally {
+      setStatusCorrectionSaving(false);
+    }
+  }
+
+  function handleNameCorrectionSaved(fullName: string) {
+    const employeeId = String(statusCorrectionEmployee?.id ?? "").trim();
+    if (!employeeId) return;
+    setStatusCorrectionEmployee((current) => current ? { ...current, fio: fullName } : null);
+    setData((current) => ({
+      ...current,
+      items: current.items.map((item) => String(item.id ?? "") === employeeId
+        ? { ...item, fio: fullName } : item),
+    }));
+    void loadItems();
+  }
+
+  async function handlePositionCorrection(values: { expected_assignment_id: number; expected_position_id: number; position_id: number; reason: string }) {
+    const employeeId = String(statusCorrectionEmployee?.id ?? "").trim();
+    if (!employeeId) return;
+    setStatusCorrectionSaving(true);
+    setStatusCorrectionError(null);
+    try {
+      const result = await correctEmployeePosition(employeeId, values);
+      setData((prev) => ({
+        ...prev,
+        items: prev.items.map((row) => String(row.id ?? "") === employeeId ? result.item : row),
+      }));
+      setStatusCorrectionEmployee(null);
+      void loadItems();
+    } catch (error) {
+      setStatusCorrectionError(mapApiErrorToMessage(error));
     } finally {
       setStatusCorrectionSaving(false);
     }
@@ -569,8 +713,37 @@ export default function EmployeesPageClient(props: Props) {
   }, [orgGroupId, orgUnitOptions, depList]);
 
   const departmentFilterValue = orgGroupId != null ? orgUnitId : departmentId;
+  const activeStaffPositionOptions =
+    staffPositionOptions?.key === positionOptionsKey ? staffPositionOptions : null;
+  const positionFilterOptions = isStaffRoute ? activeStaffPositionOptions?.items ?? [] : posList;
+  const selectedPositionFallback = positionId && !positionFilterOptions.some(p => String(p.id) === positionId)
+    ? posList.find(p => String(p.id) === positionId)?.name ?? `#${positionId}`
+    : null;
   const isPersonnelRoute = routeBase === "/directory/personnel";
   const showHrImportCardLink = isPersonnelRoute && !readOnly;
+
+  const staffSearchForm = (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        applySearch();
+      }}
+      className="flex flex-1 gap-2"
+    >
+      <input
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder={showStaffAdminDelete ? "Поиск по ФИО или ID сотрудника" : "Поиск по ФИО или табельному номеру"}
+        className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-900 dark:text-zinc-50 outline-none transition placeholder:text-zinc-600 focus:border-zinc-400"
+      />
+      <button
+        type="submit"
+        className="h-9 shrink-0 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-800 dark:text-zinc-200 transition hover:bg-zinc-200 dark:hover:bg-zinc-700"
+      >
+        Найти
+      </button>
+    </form>
+  );
 
   const pageContent = (
     <>
@@ -579,38 +752,21 @@ export default function EmployeesPageClient(props: Props) {
               <OrgScopeFilter
                 basePath={routeBase}
                 className="min-w-[240px]"
-                resetParamsOnChange={["offset", "department_id", "org_unit_id"]}
+                resetParamsOnChange={["offset", "department_id", "org_unit_id", ...(isStaffRoute ? ["position_id"] : [])]}
               />
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  applySearch();
-                }}
-                className="flex flex-1 gap-2"
-              >
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Поиск по ФИО или табельному номеру"
-                  className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-900 dark:text-zinc-50 outline-none transition placeholder:text-zinc-600 focus:border-zinc-400"
-                />
-                <button
-                  type="submit"
-                  className="h-9 shrink-0 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-800 dark:text-zinc-200 transition hover:bg-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  Найти
-                </button>
-              </form>
+              {!isStaffRoute ? staffSearchForm : null}
 
               <select
                 value={departmentFilterValue}
                 onChange={(e) => {
                   const value = e.target.value;
+                  const positionReset = isStaffRoute ? { position_id: "" } : {};
+                  if (isStaffRoute) setCatalogUnit(null);
                   if (orgGroupId != null) {
-                    updateUrl({ org_unit_id: value, department_id: "" }, { resetOffset: true });
+                    updateUrl({ org_unit_id: value, department_id: "", ...positionReset }, { resetOffset: true });
                   } else {
-                    updateUrl({ department_id: value, org_unit_id: "" }, { resetOffset: true });
+                    updateUrl({ department_id: value, org_unit_id: "", ...positionReset }, { resetOffset: true });
                   }
                 }}
                 className="h-9 min-w-[220px] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-900 dark:text-zinc-50 outline-none transition focus:border-zinc-400"
@@ -629,15 +785,36 @@ export default function EmployeesPageClient(props: Props) {
 
               <select
                 value={positionId}
-                onChange={(e) => updateUrl({ position_id: e.target.value }, { resetOffset: true })}
+                aria-label="Должность"
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (value === "other") {
+                    setCatalogUnit(staffPositionUnit);
+                    return;
+                  }
+                  if (value === "unit") setCatalogUnit(null);
+                  updateUrl({ position_id: value === "unit" ? "" : value }, { resetOffset: true });
+                }}
                 className="h-9 min-w-[220px] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-3 text-[13px] text-zinc-900 dark:text-zinc-50 outline-none transition focus:border-zinc-400"
               >
                 <option value="">Все должности</option>
-                {posList.map((p) => (
+                {selectedPositionFallback && isStaffRoute ? (
+                  <option value={positionId}>{selectedPositionFallback}</option>
+                ) : null}
+                {isStaffRoute && !activeStaffPositionOptions ? <option disabled>Загрузка должностей…</option> : null}
+                {activeStaffPositionOptions?.error && isStaffRoute ? (
+                  <option disabled>Не удалось загрузить должности</option>
+                ) : null}
+                {positionFilterOptions.map((p) => (
                   <option key={p.id} value={String(p.id)} className="bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50">
                     {p.name ?? `#${p.id}`}
                   </option>
                 ))}
+                {isStaffRoute && staffPositionUnit > 0 ? (
+                  <option value={showPositionCatalog ? "unit" : "other"}>
+                    {showPositionCatalog ? "Должности отделения" : "Другое"}
+                  </option>
+                ) : null}
               </select>
 
               <select
@@ -656,25 +833,14 @@ export default function EmployeesPageClient(props: Props) {
                 </option>
               </select>
 
-              {isStaffRoute ? (
-                <button
-                  type="button"
-                  onClick={() => setControlListDialogOpen(true)}
-                  className="h-9 shrink-0 rounded-lg border border-zinc-300 bg-white px-3 text-[13px] font-medium text-zinc-900 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50 dark:hover:bg-zinc-900"
-                >
-                  + Из контр. списка
-                </button>
-              ) : null}
+              {isStaffRoute ? staffSearchForm : null}
 
-              {isStaffRoute ? (
-                <Link
-                  href="/directory/personnel/applicants"
-                  className="flex h-9 items-center rounded-lg border border-sky-300 bg-sky-50 px-3 text-[13px] text-sky-900 transition hover:bg-sky-100 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200"
-                  data-testid="staff-open-applicants-workplace"
-                >
-                  Претенденты
-                </Link>
-              ) : null}
+              {isStaffRoute ? <label className="flex h-9 items-center gap-2 text-[13px] text-zinc-900 dark:text-zinc-50">
+                <input type="checkbox" checked={hasLogin}
+                  onChange={(event) => updateUrl({ has_login: event.target.checked ? "true" : "" }, { resetOffset: true })}
+                  data-testid="staff-has-login-filter" />
+                Логин
+              </label> : null}
 
               <button
                 type="button"
@@ -684,7 +850,7 @@ export default function EmployeesPageClient(props: Props) {
                 Обновить
               </button>
 
-              {!readOnly ? (
+              {!isStaffRoute && canManualCreate ? (
                 <button
                   type="button"
                   onClick={handleOpenCreateDrawer}
@@ -696,8 +862,20 @@ export default function EmployeesPageClient(props: Props) {
             </div>
           </div>
 
+          {isStaffRoute && searchStatus ? (
+            <p role="status" aria-live="polite" data-testid="staff-search-status" className={`px-4 pt-3 text-sm ${searchStatus.phase === "error" ? "text-red-700 dark:text-red-300" : "text-zinc-700 dark:text-zinc-300"}`}>
+              {searchStatus.phase === "loading"
+                ? `Ищем сотрудников по запросу „${searchStatus.query}“…`
+                : searchStatus.phase === "found"
+                  ? `По запросу „${searchStatus.query}“ найдено сотрудников: ${searchStatus.count}`
+                  : searchStatus.phase === "empty"
+                    ? `По запросу „${searchStatus.query}“ сотрудники не найдены`
+                    : "Не удалось выполнить поиск. Повторите попытку"}
+            </p>
+          ) : null}
+
           <div className="px-4 py-3">
-            {!!error && (
+            {!!error && !(isStaffRoute && searchStatus?.phase === "error") && (
               <div className="mb-3 rounded-xl border border-red-200 dark:border-red-900/55 bg-red-50 dark:bg-red-950/35 px-4 py-3 text-sm text-red-800 dark:text-red-200">
                 {error}
               </div>
@@ -706,17 +884,40 @@ export default function EmployeesPageClient(props: Props) {
             <div className="mb-2 flex flex-wrap items-center gap-3 text-xs text-zinc-600 dark:text-zinc-400">
               <span>Всего: {data.total} · Показано: {data.items.length}</span>
               {showStaffExport ? (
-                <button
-                  type="button"
-                  onClick={() => void handleExport()}
-                  disabled={loading || exporting || !!error}
-                  className={EXCEL_BUTTON_CLASS}
-                >
-                  {exporting ? "Выгрузка…" : "Выгрузить в Excel"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleExport()}
+                    disabled={loading || exporting || !!error}
+                    className={EXCEL_BUTTON_CLASS}
+                  >
+                    {exporting ? "Выгрузка…" : "Выгрузить в Excel"}
+                  </button>
+                  <button type="button" onClick={() => void handleReconciliationExport()}
+                    disabled={reconciliationExporting} className={EXCEL_BUTTON_CLASS}>
+                    {reconciliationExporting ? "Выгрузка…" : "Общий список для сверки (Excel)"}
+                  </button>
+                  <Link href="/directory/personnel/applicants"
+                    className="inline-flex items-center rounded-lg border border-sky-300 bg-sky-50 px-3 py-1 text-[13px] text-sky-900 hover:bg-sky-100 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200"
+                    data-testid="staff-open-applicants-workplace">Претенденты</Link>
+                </>
               ) : null}
             </div>
             {exportMessage ? <p role="status" className="mb-3 text-sm">{exportMessage}</p> : null}
+            {cleanupMessage ? <p role="status" className="mb-3 text-sm text-emerald-700">{cleanupMessage}</p> : null}
+
+            {isStaffRoute ? <div className="mb-3 flex flex-wrap items-center gap-2">
+              {canManualCreate ? <button
+                type="button"
+                onClick={handleOpenCreateDrawer}
+                className="rounded-lg border border-lime-400 bg-lime-200 px-4 py-2 text-sm font-semibold text-lime-950 transition hover:bg-lime-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-500 dark:border-lime-500 dark:bg-lime-700 dark:text-white dark:hover:bg-lime-600"
+              >Добавить сотрудника</button> : null}
+              <button
+                type="button"
+                onClick={() => setControlListDialogOpen(true)}
+                className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-900 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50 dark:hover:bg-zinc-900"
+              >Из контрольного списка</button>
+            </div> : null}
 
             <EmployeesTable
               items={data.items}
@@ -728,10 +929,9 @@ export default function EmployeesPageClient(props: Props) {
               onChangePage={setPageOffset}
               showCard2Button={showHrImportCardLink}
               directPersonalCardNav={isStaffRoute}
+              returnToHref={sp.toString() ? `${routeBase}?${sp.toString()}` : routeBase}
               managementView={managementView}
               showAdminDelete={showStaffAdminDelete}
-              deletingEmployeeId={deletingEmployeeId}
-              onDeleteEmployee={showStaffAdminDelete ? handleDeleteEmployee : undefined}
               onCorrectEmployeeStatus={canCorrectStaffStatus ? handleOpenStatusCorrection : undefined}
               sortable={false}
             />
@@ -764,8 +964,37 @@ export default function EmployeesPageClient(props: Props) {
           refreshToken={employeeRefreshToken}
         />
       )}
+      {isStaffRoute && drawerOpen ? <StaffEmployeeViewDrawer
+        key={drawerEmployeeId}
+        employeeId={drawerEmployeeId}
+        returnToHref={sp.toString() ? `${routeBase}?${sp.toString()}` : routeBase}
+        canCorrect={canCorrectStaffStatus}
+        canCreateFirstAssignment={me?.has_hr_enrollment_manager === true || me?.is_privileged === true}
+        canCheckTestCleanup={showStaffAdminDelete}
+        onFirstAssignmentChanged={() => void loadItems()}
+        onOpenTestCleanup={handleDeleteEmployee}
+        onClose={handleCloseDrawer}
+        onCorrect={(item) => {
+          handleCloseDrawer();
+          handleOpenStatusCorrection(item);
+        }}
+      /> : null}
 
-      {!readOnly ? (
+      {testCleanupDialog ? <TestEmployeeCleanupDialog
+        key={`${testCleanupDialog.mode}-${testCleanupDialog.employeeId}`}
+        employeeId={testCleanupDialog.employeeId}
+        fullName={testCleanupDialog.fullName}
+        mode={testCleanupDialog.mode}
+        allowMark={false}
+        onClose={() => setTestCleanupDialog(null)}
+        onMarked={() => {
+          void loadItems();
+        }}
+        onDeleted={handleTestEmployeeDeleted}
+      /> : null}
+      {cleanupResult ? <TestEmployeeCleanupResultDialog result={cleanupResult} onClose={() => setCleanupResult(null)} /> : null}
+
+      {canManualCreate ? (
         <EmployeeCreateDrawer
           open={createDrawerOpen}
           initialValues={createInitialValues}
@@ -790,17 +1019,37 @@ export default function EmployeesPageClient(props: Props) {
       ) : null}
       <EmployeeStatusCorrectionDrawer
         open={statusCorrectionEmployee != null}
+        employeeId={statusCorrectionEmployee?.id ?? null}
+        canEditPersonnelNumber={me?.is_privileged === true || me?.has_hr_enrollment_manager === true || me?.has_personnel_admin === true}
+        canConfirmIin={me?.is_privileged === true || me?.has_hr_enrollment_manager === true}
+        onPersonnelNumberSaved={() => void loadItems()}
         fullName={String(statusCorrectionEmployee?.fio ?? "").trim()}
+        nameCorrectionPersonId={me?.has_personnel_card_edit === true ? statusCorrectionEmployee?.person_id : null}
+        onNameSaved={me?.has_personnel_card_edit === true ? handleNameCorrectionSaved : undefined}
         currentStatus={String(statusCorrectionEmployee?.status ?? "active").toLowerCase() === "inactive" ? "not_working" : "working"}
+        currentAssignmentId={correctionAssignmentId}
+        currentRate={correctionRate}
+        currentOrderNumber={selectedCorrectionAssignment ? selectedCorrectionAssignment.appointment_order_number ?? null : statusCorrectionEmployee?.appointment_order_number ?? null}
+        currentOrderDate={selectedCorrectionAssignment ? selectedCorrectionAssignment.appointment_order_date ?? null : statusCorrectionEmployee?.appointment_order_date ?? null}
+        currentPositionId={selectedCorrectionAssignment?.position_id ?? (correctionAssignmentId == null ? null : statusCorrectionEmployee?.position?.id ?? null)}
+        currentPositionName={selectedCorrectionAssignment?.position?.name ?? (correctionAssignmentId == null ? null : statusCorrectionEmployee?.position?.name ?? null)}
+        assignmentOptions={correctionAssignments}
+        assignmentsLoading={correctionAssignmentsLoading}
+        assignmentsError={correctionAssignmentsError}
+        onSelectAssignment={setSelectedCorrectionAssignmentId}
         saving={statusCorrectionSaving}
         error={statusCorrectionError}
         onClose={() => {
           if (!statusCorrectionSaving) {
+            correctionAssignmentLoadRef.current += 1;
             setStatusCorrectionEmployee(null);
+            setCorrectionAssignments([]);
+            setSelectedCorrectionAssignmentId(null);
             setStatusCorrectionError(null);
           }
         }}
         onSubmit={handleStatusCorrection}
+        onSavePosition={handlePositionCorrection}
       />
     </>
   );
