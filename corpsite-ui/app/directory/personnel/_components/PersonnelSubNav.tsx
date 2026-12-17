@@ -14,6 +14,7 @@ import { canSeeHrProcessesNav, canSeePersonnelJournalNav } from "@/lib/personnel
 
 const BASE_ITEMS = [
   { href: "/directory/personnel/journal", title: "Кадровый журнал", prefixes: ["/directory/personnel/journal"] },
+  { href: "/directory/personnel/timesheets", title: "Табели", prefixes: ["/directory/personnel/timesheets"] },
   {
     href: "/directory/personnel/lk",
     title: "Личные карточки",
