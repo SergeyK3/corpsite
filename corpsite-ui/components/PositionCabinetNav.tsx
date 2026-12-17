@@ -2,7 +2,10 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
+import WorkingUnitSwitch from "./WorkingUnitSwitch";
+import { apiFetchJson } from "@/lib/api";
 
 import {
   getPositionCabinetTabLabel,
@@ -19,18 +22,26 @@ function tabClassName(active: boolean): string {
   ].join(" ");
 }
 
-export default function PositionCabinetNav() {
+export default function PositionCabinetNav({ showTraining = false }: { showTraining?: boolean }) {
   const pathname = usePathname() || "/tasks";
   const activeSection = resolvePositionCabinetSection(pathname);
+  const [economist, setEconomist] = useState(false);
+  useEffect(() => {
+    apiFetchJson<{ roles: string[] }>("/directory/timesheet-review-roles")
+      .then((data) => setEconomist(data.roles.includes("economist")))
+      .catch(() => setEconomist(false));
+  }, []);
 
   return (
+    <div className="space-y-2">
+    <WorkingUnitSwitch />
     <div
       className="flex flex-wrap items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 p-1"
       role="tablist"
       aria-label="Разделы личного кабинета должности"
       data-testid="position-cabinet-nav"
     >
-      {POSITION_CABINET_NAV_ITEMS.map((item) => {
+      {POSITION_CABINET_NAV_ITEMS.filter((item) => item.id !== ("training" as string) || showTraining).map((item) => {
         const label = getPositionCabinetTabLabel(item.id);
         const active = activeSection === item.id;
 
@@ -48,6 +59,10 @@ export default function PositionCabinetNav() {
           </Link>
         );
       })}
+      {economist && <Link href="/economics" role="tab" aria-selected={pathname.startsWith("/economics")}
+        aria-current={pathname.startsWith("/economics") ? "page" : undefined}
+        className={tabClassName(pathname.startsWith("/economics"))}>Экономическое планирование</Link>}
+    </div>
     </div>
   );
 }

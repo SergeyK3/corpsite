@@ -16,24 +16,28 @@ describe("positionCabinetNav", () => {
       "dashboards",
       "personal_card",
       "orders",
+      "documents",
     ]);
     expect(POSITION_CABINET_NAV_ITEMS.map((item) => item.label)).toEqual([
       "Мои задачи",
       "Дашборды",
       "Личная карточка",
       "Кадровые приказы",
+      "Документы",
     ]);
     expect(POSITION_CABINET_NAV_ITEMS.map((item) => item.title)).toEqual([
       "Мои задачи",
       "Дашборды",
       "Личная карточка",
       "Кадровые приказы",
+      "Документы",
     ]);
     expect(POSITION_CABINET_TAB_LABELS).toEqual({
       tasks: "Мои задачи",
       dashboards: "Дашборды",
       personal_card: "Личная карточка",
       orders: "Кадровые приказы",
+      documents: "Документы",
     });
     expect(getPositionCabinetTabLabel("dashboards")).toBe("Дашборды");
     expect(getPositionCabinetTabLabel("personal_card")).toBe("Личная карточка");
