@@ -8,6 +8,8 @@ import {
   buildPersonnelSidebarNavItems,
   buildVisibilityDirectoryNavItems,
   canSeeContactsDirectoryNav,
+  canSeeEconomicsNav,
+  isEconomicsRoute,
   canSeeHrProcessesNav,
   canSeePersonnelJournalNav,
   canSeePersonnelDirectoryNav,
@@ -184,7 +186,8 @@ describe("personnelNav", () => {
         "Производственные приказы",
         "Контакты",
         "Должности",
-      ]);
+        "Тип",
+    ]);
     });
 
     it("shows Incoming Information only for the canonical aggregate projection", () => {
@@ -237,4 +240,12 @@ describe("personnelNav", () => {
       );
     });
   });
+});
+
+it("shows economist navigation only with the economist grant or system admin role", () => {
+  expect(canSeeEconomicsNav({ has_economist_workspace: true })).toBe(true);
+  expect(canSeeEconomicsNav({ is_system_admin: true })).toBe(true);
+  expect(canSeeEconomicsNav({ role_id: 3 })).toBe(false);
+  expect(isEconomicsRoute("/economics/approval")).toBe(true);
+  expect(isEconomicsRoute("/economics-other")).toBe(false);
 });

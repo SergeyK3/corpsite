@@ -29,6 +29,7 @@ import {
   buildVisibilityDirectoryNavItems,
   HR_PROCESSES_NAV_ITEM,
   isHrProcessesRoute,
+  isEconomicsRoute,
   isPersonnelDirectoryRoute,
   PERSONNEL_DIRECTORY_NAV_ITEM,
   shouldShowPrimaryAdminNavItem,
@@ -358,6 +359,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     directoryNavItems.length > 0 &&
     (isHrProcessesRoute(pathname) ||
       isPersonnelDirectoryRoute(pathname) ||
+      isEconomicsRoute(pathname) ||
       isOperationalOrdersRoute(pathname) ||
       isIncomingInformationRoute(pathname));
 
@@ -365,7 +367,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     !loading &&
     !!me &&
     !canAccessDirectoryRoute(pathname, me) &&
-    (isIncomingInformationRoute(pathname) || isForbiddenAdminRoute(pathname, me));
+    (isIncomingInformationRoute(pathname) || isEconomicsRoute(pathname) || isForbiddenAdminRoute(pathname, me));
 
   const privilegedSysadminOnly =
     !isAdmin &&

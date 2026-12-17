@@ -60,6 +60,11 @@ export function isPersonnelDirectoryRoute(pathname: string): boolean {
   );
 }
 
+/** Card opened from Personnel; the API checks subject scope. */
+export function isPersonnelCardRoute(pathname: string): boolean {
+  return /^\/directory\/personnel\/persons\/\d+\/card\/?$/.test(pathname);
+}
+
 export function isHrProcessesRoute(pathname: string): boolean {
   return (
     pathname === "/directory/personnel" ||
@@ -98,6 +103,20 @@ export const HR_PROCESSES_NAV_ITEM: PersonnelNavItem = {
   matchPrefixes: ["/directory/personnel"],
 };
 
+export const ECONOMICS_NAV_ITEM: PersonnelNavItem = {
+  href: "/economics",
+  title: "Экономическое планирование",
+  matchPrefixes: ["/economics"],
+};
+
+export function canSeeEconomicsNav(me: MeInfo | null | undefined): boolean {
+  return me?.has_economist_workspace === true || me?.is_system_admin === true;
+}
+
+export function isEconomicsRoute(pathname: string): boolean {
+  return pathname === "/economics" || pathname.startsWith("/economics/");
+}
+
 export const PERSONNEL_JOURNAL_NAV_ITEM: PersonnelNavItem = {
   href: HR_PROCESSES_NAV_HREF,
   title: "Кадровый журнал",
@@ -132,6 +151,7 @@ export function buildPersonnelSidebarNavItems(me: MeInfo | null | undefined): Pe
   if (canSeePersonnelDirectoryNav(me)) items.push(PERSONNEL_DIRECTORY_NAV_ITEM);
   if (canSeeHrProcessesNav(me)) items.push(HR_PROCESSES_NAV_ITEM);
   else if (canSeePersonnelJournalNav(me)) items.push(PERSONNEL_JOURNAL_NAV_ITEM);
+  if (canSeeEconomicsNav(me)) items.push(ECONOMICS_NAV_ITEM);
   if (canSeePprMigrationNav(me)) items.push(PPR_MIGRATION_NAV_ITEM);
   return items;
 }
@@ -213,6 +233,7 @@ export function shouldShowPrimaryAdminNavItem(
   if (item.href === "/admin/system") return opts.showSysadminNav;
   if (isPersonnelDirectoryNavItem(item)) return canSeePersonnelDirectoryNav(me);
   if (isHrProcessesNavItem(item)) return canSeePersonnelJournalNav(me);
+  if (item.href === ECONOMICS_NAV_ITEM.href) return canSeeEconomicsNav(me);
   if (isOperationalOrdersNavItem(item)) return canSeeOperationalOrdersNav(me);
   if (isIncomingInformationNavItem(item)) return canSeeIncomingInformationNav(me);
   return opts.isAdmin;

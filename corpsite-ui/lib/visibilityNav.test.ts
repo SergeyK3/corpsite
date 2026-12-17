@@ -34,7 +34,7 @@ describe("visibilityNav", () => {
 
   it("HR head on position cabinet gets personnel sidebar items without sysadmin extras", () => {
     const items = buildVisibilityDirectoryNavItems(hrHead);
-    expect(items.map((item) => item.title)).toEqual(["Персонал", "Кадровые процессы"]);
+    expect(items.map((item) => item.title)).toEqual(["Персонал", "Кадровые процессы", "Миграция личных карточек", "Контакты"]);
     expect(shouldShowOrgUnitsPanel("/tasks", hrHead)).toBe(true);
     expect(canAccessDirectoryRoute("/directory/personnel/journal", hrHead)).toBe(true);
     expect(canAccessDirectoryRoute("/directory/staff", hrHead)).toBe(true);
@@ -86,4 +86,9 @@ describe("visibilityNav", () => {
       }),
     ).toBe(true);
   });
+});
+
+it("gates the economist route by the dedicated grant", () => {
+  expect(canAccessDirectoryRoute("/economics", { has_economist_workspace: true })).toBe(true);
+  expect(canAccessDirectoryRoute("/economics", { role_id: 3 })).toBe(false);
 });

@@ -5,8 +5,11 @@ import { canSeeAdminShell } from "./adminNav";
 import { isPositionCabinetRoute } from "./positionCabinetNav";
 import {
   canSeeHrProcessesNav,
+  canSeeEconomicsNav,
   canSeePersonnelDirectoryNav,
   isHrProcessesRoute,
+  isEconomicsRoute,
+  isPersonnelCardRoute,
   isPersonnelDirectoryRoute,
   PERSONNEL_DIRECTORY_NAV_ITEM,
 } from "./personnelNav";
@@ -38,10 +41,12 @@ export function canViewPersonnelTasksReadOnly(me: MeInfo | null | undefined): bo
 }
 
 export function canAccessDirectoryRoute(pathname: string, me: MeInfo | null | undefined): boolean {
+  if (isEconomicsRoute(pathname)) return canSeeEconomicsNav(me);
   if (isTestPersonnelApprovalsRoute(pathname)) return canSeeTestPersonnelApprovals(me);
   if (isIncomingInformationRoute(pathname)) return canAccessIncomingInformationRoute(me);
   if (canSeeAdminShell(me)) return true;
 
+  if (isPersonnelCardRoute(pathname)) return me?.has_personnel_card_read === true;
   if (isHrProcessesRoute(pathname)) return canSeeHrProcessesNav(me);
   if (isPersonnelDirectoryRoute(pathname)) return canSeePersonnelDirectoryNav(me);
   if (isOperationalOrdersRoute(pathname)) return canSeeOperationalOrdersNav(me);

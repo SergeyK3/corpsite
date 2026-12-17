@@ -2,9 +2,11 @@
 import type { MeInfo } from "./types";
 import {
   canSeeHrProcessesNav,
+  canSeeEconomicsNav,
   canSeePersonnelJournalNav,
   canSeePersonnelDirectoryNav,
   isHrProcessesRoute,
+  isEconomicsRoute,
   isPersonnelDirectoryRoute,
 } from "./personnelNav";
 import { hasPersonnelVisibility } from "./visibilityNav";
@@ -72,6 +74,7 @@ export function isForbiddenAdminRoute(
   pathname: string,
   me: MeInfo | null | undefined,
 ): boolean {
+  if (isEconomicsRoute(pathname)) return !canSeeEconomicsNav(me);
   if (isTestPersonnelAdminRoute(pathname)) {
     return !canSeeTestPersonnelAdmin(me);
   }
