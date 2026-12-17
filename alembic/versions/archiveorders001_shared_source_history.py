@@ -1,7 +1,7 @@
 """Stable archive order identity and historical archive facts.
 
 Revision ID: archiveorders001
-Revises: ooar001return
+Revises: manualbatch001
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy import text
 
 revision = "archiveorders001"
-down_revision = "ooar001return"
+down_revision = "manualbatch001"
 branch_labels = None
 depends_on = None
 

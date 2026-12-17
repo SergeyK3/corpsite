@@ -42,6 +42,7 @@ export type MeInfo = {
   has_personnel_events_read?: boolean;
   /** WP-ACCESS-002: exact effective permission for read-only employee access state. */
   has_user_access_admin?: boolean;
+  has_economist_workspace?: boolean;
   /** ADR-043 C4.2 — override approve/reject (ADMIN or HR_ENROLLMENT_MANAGER). */
   has_hr_governance?: boolean;
   /** Exact effective permission used by manual assignment change. */
@@ -56,6 +57,7 @@ export type MeInfo = {
   has_personnel_orders_restore?: boolean;
   /** ADR-042 E1 — personnel directory / org sidebar visibility. */
   has_personnel_visibility?: boolean;
+  has_personnel_card_read?: boolean;
   has_personnel_card_edit?: boolean;
   show_org_sidebar?: boolean;
   personnel_visibility?: PersonnelVisibilityInfo;

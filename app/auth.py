@@ -290,6 +290,7 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
         HR_ENROLLMENT_MANAGER_CODE,
         PERSONNEL_EVENTS_READ,
         USER_ACCESS_ADMIN,
+        ECONOMIST_WORKSPACE,
         PPR_MIGRATION_STATUS_READ_PERMISSION,
         TECHNICAL_PERSONNEL_ORDER_CLEANUP,
         has_admin_permission,
@@ -308,7 +309,7 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
             "is_sysadmin_assistant": is_assistant(out), "is_privileged": False,
             "is_system_admin": False, "has_sysadmin_api": False,
             "has_personnel_admin": False, "has_personnel_card_edit": False,
-            "has_user_access_admin": False, "has_hr_governance": False,
+            "has_user_access_admin": False, "has_economist_workspace": False, "has_hr_governance": False,
             "has_hr_enrollment_manager": False, "can_hard_delete_employee": False,
             "can_view_all_tasks": False, "has_personnel_events_read": True,
             "has_personnel_visibility": True, "show_org_sidebar": True,
@@ -331,6 +332,7 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
         out["has_personnel_admin"] or has_admin_permission(uid, PERSONNEL_EVENTS_READ)
     )
     out["has_user_access_admin"] = has_admin_permission(uid, USER_ACCESS_ADMIN)
+    out["has_economist_workspace"] = has_admin_permission(uid, ECONOMIST_WORKSPACE)
     out["has_hr_governance"] = out["has_sysadmin_api"] or has_hr_governance_permission(uid)
     out["has_hr_enrollment_manager"] = has_admin_permission(uid, HR_ENROLLMENT_MANAGER_CODE)
     out["has_control_list_export"] = has_admin_permission(
@@ -373,6 +375,16 @@ def _enrich_user_context(user: Dict[str, Any]) -> Dict[str, Any]:
     from app.services.tasks_service import can_view_team_tasks
 
     out = enrich_user_with_personnel_visibility(out)
+
+    # Card navigation mirrors the role gate; the target API still checks scope.
+    from app.services.ppr_query_access_service import require_personnel_card_reader
+    try:
+        require_personnel_card_reader(out)
+        out["has_personnel_card_read"] = True
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        out["has_personnel_card_read"] = False
 
     can_view_all_tasks = False
     role_id = int(out.get("role_id") or 0)

@@ -1,12 +1,12 @@
 """Allow independent application templates of the same type.
 
 Revision ID: appvariant001
-Revises: apptpl002 (f944ff8d branch)
+Revises: concurrentapp001
 """
 from alembic import op
 
 revision = "appvariant001"
-down_revision = "apptpl002"
+down_revision = "concurrentapp001"
 branch_labels = None
 depends_on = None
 
