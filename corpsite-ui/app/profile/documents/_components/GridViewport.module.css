@@ -1,0 +1,84 @@
+.topScroll {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  width: 100%;
+  height: 18px;
+  background: #e4e4e7;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.topThumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border: 1px solid #52525b;
+  border-radius: 7px;
+  background: #71717a;
+  cursor: grab;
+}
+
+.topScroll:active .topThumb {
+  cursor: grabbing;
+}
+
+:global(.dark) .topScroll {
+  background: #3f3f46;
+}
+
+:global(.dark) .topThumb {
+  border-color: #d4d4d8;
+  background: #a1a1aa;
+}
+
+.topScroll:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: -2px;
+}
+
+.viewport {
+  width: 100%;
+  min-width: 0;
+  max-height: 72vh;
+  overflow: auto;
+  isolation: isolate;
+}
+
+.viewport::-webkit-scrollbar:horizontal {
+  height: 0;
+}
+
+.viewport thead {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+
+.viewport thead th {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+
+.viewport thead th[data-grid-pinned] {
+  z-index: 40;
+}
+
+.viewport thead th:not([class*="bg-"]) {
+  background-color: #f4f4f5;
+}
+
+:global(.dark) .viewport thead th:not([class*="bg-"]) {
+  background-color: #27272a;
+}
+
+.viewport tbody tr[data-selected="true"] > :is(th, td) {
+  background-color: #ddf1db;
+  color: #111827;
+}
+
+.viewport tbody tr[data-selected="true"] > td > input {
+  background-color: transparent;
+  color: #111827;
+}
